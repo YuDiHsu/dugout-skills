@@ -10,7 +10,7 @@ An instruction file is loaded into every task, so each line costs context every 
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §2.1, §2.2, §2.3, §2.4, §2.5, §2.6, §2.7, §3.1, §4.5.
 
 ## Project adapter
-Read the project's existing AGENTS.md and the adapter (default `.agents/adapters/writing-agents-md/adapter.md`). If an item is missing, discover it from the repository (manifests, scripts, hooks, docs); if it is still unknown, ask the user once. Never invent a path or a command.
+First read the adapter (default `.agents/adapters/writing-agents-md/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. If an item is missing, discover it from the repository (manifests, scripts, hooks, docs); if it is still unknown, ask the user once. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
 - The tools that read the file and the smallest combined size cap among them.

@@ -10,7 +10,7 @@ Goal: a local environment that matches where the code actually runs, with checks
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §2.7, §3.2, §4.1, §4.3, §4.5.
 
 ## Project adapter
-Read the adapter (default `.agents/adapters/setting-up-project-env/adapter.md`). If an item is missing, discover it from the repository and the running deployment target; if it is still unknown, ask the user once. Never invent a version, a path or a command.
+First read the adapter (default `.agents/adapters/setting-up-project-env/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. If an item is missing, discover it from the repository and the running deployment target; if it is still unknown, ask the user once. Never invent a version, a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
 - Every runtime the code runs on and how its version was verified.

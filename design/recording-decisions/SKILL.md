@@ -10,7 +10,7 @@ A decision record exists because the owner answered. It is short, numbered, neve
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §1.4, §1.8, §4.4, §3.2.
 
 ## Project adapter
-Read this skill's entry in the project's AGENTS.md (root and the nearest nested file), then the adapter it names (default `.agents/adapters/recording-decisions/adapter.md`). The adapter supplies the items under "Needs from the adapter". If an item is missing, discover it from the repository (manifests, scripts, existing files); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
+First read the adapter (default `.agents/adapters/recording-decisions/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. The adapter supplies the items under "Needs from the adapter". If an item is missing, discover it from the repository (manifests, scripts, existing files); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
 - The record scope: which kinds of decisions get a record (default: product and system decisions only).

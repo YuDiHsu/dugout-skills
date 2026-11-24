@@ -10,7 +10,7 @@ A fact has one home. Everything else links to it or is generated from it. A mirr
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §1.2, §1.3, §1.4, §1.6, §1.9, §3.2.
 
 ## Project adapter
-Read this skill's entry in the project's AGENTS.md (root and the nearest nested file), then the adapter it names (default `.agents/adapters/keeping-docs-consistent/adapter.md`). The adapter supplies the items under "Needs from the adapter". If an item is missing, discover it from the repository (manifests, scripts, existing files); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
+First read the adapter (default `.agents/adapters/keeping-docs-consistent/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. The adapter supplies the items under "Needs from the adapter". If an item is missing, discover it from the repository (manifests, scripts, existing files); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
 - The authority order between documents, data and code.

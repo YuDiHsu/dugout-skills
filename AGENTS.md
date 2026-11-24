@@ -1,6 +1,9 @@
 # AGENTS.md
 
-This repository holds portable agent skills, grouped in top-level category folders (`design/` today; more categories such as development may be added). `PRINCIPLES.md` at the root states the principles every skill in every category cites. Installing: [INSTALL.md](INSTALL.md). Folder listings are not repeated here; list the category folders.
+This repository holds portable agent skills, grouped in top-level category folders (`design/`, `design/game/`, `development/`). `PRINCIPLES.md` at the root states the principles every skill in every category cites. Installing: [INSTALL.md](INSTALL.md). Folder listings are not repeated here; list the category folders.
+
+## Skills
+- `writing-skills`: read `development/writing-skills/SKILL.md` before adding, generalising or revising any skill here. Adapter: `.agents/adapters/writing-skills/adapter.md`.
 
 ## Authoring rules
 - Skills live at `<category>/<skill>/` or `<category>/<sub>/<skill>/` (e.g. `design/game/<skill>/`). Any visible top-level folder except `scripts/` is a category; the installer and validator discover them automatically. Folder names are unique across the repo because installs flatten them.
@@ -11,7 +14,7 @@ This repository holds portable agent skills, grouped in top-level category folde
 - Each SKILL.md links `references/PRINCIPLES.md` and cites the sections it relies on (`§1.2`). That file does not exist in the source tree: the installer copies the root `PRINCIPLES.md` there. Do not duplicate it by hand and do not edit `PRINCIPLES.md` without the owner.
 - Scripts: Python 3.9+, standard library only, `--help`, mentioned in the owning SKILL.md, actionable errors. Only portable scripts belong here; project-bound ones stay in the project.
 - No fixed documentation size limit is stated in skill content; a size threshold is an optional project value in the adapter.
-- Do not add a CLAUDE.md here; AGENTS.md is the single instruction file.
+- No hand-written CLAUDE.md or other harness file here; AGENTS.md is the single instruction source (PRINCIPLES §2.5).
 
 ## Validate before committing
 - `python scripts/validate.py` must exit 0 (layout, front matter, name equals folder, description and body size, denylist, references and principles citations, scripts answer `--help`).

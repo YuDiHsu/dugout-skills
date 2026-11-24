@@ -10,8 +10,9 @@ a SKILL.md it checks:
   - body length at most --max-body-lines (default 150);
   - no forbidden project-specific token (denylist file plus --deny) in any text file of the skill;
   - references resolve: relative markdown links and backticked `references/`, `scripts/`, `assets/` paths exist;
-  - the skill documents its adapter: a `## Project adapter` section, `Needs from the adapter`, and
-    `assets/adapter-template.md`;
+  - the skill documents its adapter: a `## Project adapter` section whose first paragraph names the adapter path
+    `.agents/adapters/<name>/adapter.md` and tells the agent to read every AGENTS.md from the project root down to the
+    folders it will change (PRINCIPLES §3.2), `Needs from the adapter`, and `assets/adapter-template.md`;
   - principles: the root PRINCIPLES.md exists; each SKILL.md links `references/PRINCIPLES.md` (a virtual path: the
     installer copies PRINCIPLES.md there) and cites the sections it relies on as §N.M, all of which must exist;
   - every `scripts/*.py` compiles and answers `--help` with exit status 0 (skip with --no-run-scripts) and is
@@ -179,8 +180,15 @@ def validate_skill(skill_md: Path, root: Path, opts: argparse.Namespace, deny: l
             err(f"SKILL.md: cites §{sec}.{item}, which does not exist in PRINCIPLES.md")
 
     # Adapter contract.
-    if not re.search(r"^## Project adapter\s*$", text, re.M):
+    section = re.search(r"^## Project adapter\s*\n+(.+?)(?:\n\s*\n|\Z)", text, re.M | re.S)
+    if not section:
         err("SKILL.md: missing `## Project adapter` section")
+    else:
+        first = section.group(1)
+        if f".agents/adapters/{skill_dir.name}/adapter.md" not in first:
+            err(f"SKILL.md: `## Project adapter` must first name `.agents/adapters/{skill_dir.name}/adapter.md`")
+        if not re.search(r"every AGENTS\.md from the project root down to the folders", first):
+            err("SKILL.md: `## Project adapter` must say to read every AGENTS.md from the project root down to the folders it will change (PRINCIPLES §3.2)")
     if "Needs from the adapter" not in text:
         err("SKILL.md: missing `Needs from the adapter` list")
     if not (skill_dir / "assets" / "adapter-template.md").is_file():

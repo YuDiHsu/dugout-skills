@@ -10,7 +10,7 @@ Copy is tied to a concrete subject from the game's own lore, carries no numbers,
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §1.2, §1.6, §4.4, §3.2.
 
 ## Project adapter
-Read this skill's entry in the project's AGENTS.md (root and the nearest nested file), then the adapter it names (default `.agents/adapters/writing-game-copy/adapter.md`). The adapter supplies the items under "Needs from the adapter". If an item is missing, discover it from the repository (manifests, scripts, existing docs); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
+First read the adapter (default `.agents/adapters/writing-game-copy/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. The adapter supplies the items under "Needs from the adapter". If an item is missing, discover it from the repository (manifests, scripts, existing docs); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
 - The language, register and voice; how the player is addressed.

@@ -10,7 +10,7 @@ Rules that matter are enforced by tools; prose only explains why. This skill wir
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §2.7, §3.2, §3.5, §4.3, §4.5.
 
 ## Project adapter
-Read this skill's entry in the project's AGENTS.md, then the adapter it names (default `.agents/adapters/guarding-repository/adapter.md`). If an item is missing, discover it from the repository (pre-commit config, manifests, existing hooks); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
+First read the adapter (default `.agents/adapters/guarding-repository/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. If an item is missing, discover it from the repository (pre-commit config, manifests, existing hooks); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
 - Where hook scripts live in the project and the pre-commit config path.
