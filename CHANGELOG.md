@@ -14,6 +14,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Shared principles, an agent-readable INSTALL.md, and scripts that install, verify, update, remove and validate skills.
 
 ### Changed
+- Skill entries go in the nearest AGENTS.md covering the paths the skill acts on; only repository-wide skills sit in the root file. The installer prints entries with a project-trigger placeholder instead of the skill description.
 - Principles are omp-first: AGENTS.md is the single hand-written instruction source, other harness files are generated import-only targets, and skill copies, size caps and hard rules are handled per harness.
 - Principles refined: accepted decision records change only in status, back-link or a typo fix; rules state scope and reason; only notable changes go in the changelog; scripts use explicit UTF-8; checks are project-declared.
 - The forbidden-token list is a local, ignored file with a committed template; validation warns when it is empty.
