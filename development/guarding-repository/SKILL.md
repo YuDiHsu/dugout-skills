@@ -25,6 +25,7 @@ All in `scripts/` (Python 3.9+, standard library only, `--help`):
 - `scripts/check_secrets.py`: staged environment files, secret-looking assignments, keys, disabled TLS verification in Python.
 - `scripts/check_guardrails.py`: new `noqa`/`type: ignore`, removed test functions, deleted test files, workstation paths.
 - `scripts/check_licenses.py`: licences of installed dependencies against an allow-list and a JSON exceptions file.
+- `scripts/check_skills_lock.py`: offline check that skills pinned under `.agents/skills/` still match `.agents/skills.lock.json` (catches hand edits; no clone or network needed). Newer upstream versions are checked when skills are updated, not in this hook.
 
 Copy the scripts into the project's hook folder (hooks must work on machines without this skill) and wire them as in `assets/pre-commit-config.example.yaml`. Keep project values in flags, not in edited copies.
 

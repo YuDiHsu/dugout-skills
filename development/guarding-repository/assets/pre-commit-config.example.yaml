@@ -21,6 +21,12 @@ repos:
         language: system
         pass_filenames: false
         files: (requirements.*\.txt|<exceptions file>)$
+      - id: skills-lock
+        name: pinned skills match their lock
+        entry: python <hooks>/check_skills_lock.py
+        language: system
+        pass_filenames: false
+        files: ^\.agents/
       - id: commit-msg
         name: commit message format
         entry: python <hooks>/check_commit_msg.py --summary-script <none|cjk|latin>
