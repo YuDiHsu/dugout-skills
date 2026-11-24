@@ -4,7 +4,7 @@ This repository holds portable agent skills, grouped in top-level category folde
 
 ## Authoring rules
 - Skills live at `<category>/<skill>/` or `<category>/<sub>/<skill>/` (e.g. `design/game/<skill>/`). Any visible top-level folder except `scripts/` is a category; the installer and validator discover them automatically. Folder names are unique across the repo because installs flatten them.
-- Skills are generic. No project names, paths, commands, numbers or languages hard-coded. Project facts come from the using project's AGENTS.md and its adapter `.agents/adapters/<skill>/adapter.md`; each skill lists what the adapter must declare ("Needs from the adapter") and ships `assets/adapter-template.md`. The forbidden project tokens are in `scripts/denylist.txt`.
+- Skills are generic. No project names, paths, commands, numbers or languages hard-coded. Project facts come from the using project's AGENTS.md and its adapter `.agents/adapters/<skill>/adapter.md`; each skill lists what the adapter must declare ("Needs from the adapter") and ships `assets/adapter-template.md`. Forbidden project tokens are a local, gitignored `scripts/denylist.txt` that each maintainer fills from `scripts/denylist.example.txt` with the names of their own projects (or pass `--deny TOKEN`); never commit project names here.
 - `name` in SKILL.md front matter equals the folder name (lowercase, hyphens, at most 64 characters).
 - `description` is at most 1024 characters, says what the skill does and when to activate it, and is quoted or free of `: ` (strict YAML).
 - SKILL.md body at most 150 lines; details go to `references/` (one level deep), tools to `scripts/`, templates to `assets/`.

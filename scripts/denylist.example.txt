@@ -1,0 +1,11 @@
+# Template for scripts/denylist.txt (local, gitignored), read by scripts/validate.py.
+# List the names of the projects whose facts must never leak into these generic skills:
+# project and product names, repository names, project-only commands, document titles.
+# Copy this file to scripts/denylist.txt and replace the examples. Each maintainer keeps their own list;
+# one-off tokens can also be passed with `validate.py --deny TOKEN`.
+# One token per line; case-insensitive substring; `re:` starts a regular expression; `#` starts a comment.
+#
+# my-game-title
+# my-company-repo
+# npm run my-project-only-script
+# re:\bMYPROJ-\d+\b

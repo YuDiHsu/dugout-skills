@@ -268,6 +268,12 @@ def main() -> int:
         print(f"error: no SKILL.md under {', '.join(str(b) for b in bases)}", file=sys.stderr)
         return 2
     deny = load_denylist(opts.denylist, opts.deny)
+    if not deny:
+        print(
+            f"warning: no forbidden tokens ({opts.denylist} missing and no --deny); copy scripts/denylist.example.txt "
+            "to scripts/denylist.txt and list your project names so they cannot leak into skills",
+            file=sys.stderr,
+        )
     principles_path = root / "PRINCIPLES.md"
     principles = parse_principles(principles_path)
     if principles is None:
