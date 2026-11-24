@@ -2,8 +2,10 @@
 """Install, verify and remove the skills of this repository (Python 3.9+, standard library only; works on Windows,
 macOS and Linux).
 
-The repository keeps skills nested (`design/<skill>/`, `design/game/<skill>/`). Agent tools scan one level
-(`<skills dir>/<name>/SKILL.md`), so this script flattens them: every skill is copied to a folder named after the skill.
+The repository keeps skills nested under top-level category folders (`<category>/<skill>/`, `<category>/<sub>/<skill>/`,
+e.g. `design/<skill>/`, `design/game/<skill>/`). Agent tools scan one level (`<skills dir>/<name>/SKILL.md`), so this
+script flattens them: every skill is copied to a folder named after the skill, plus the root PRINCIPLES.md as
+`references/PRINCIPLES.md`.
 
 Subcommands
   list                    show the skills in this repository and their groups
@@ -12,8 +14,8 @@ Subcommands
   verify                  list installed skills, check front-matter name == folder name and lock hashes
   uninstall               remove installed skills (only ones this tool put there, unless --force)
 
-Selection: --select takes names or groups: `all` (default), `design` (the general design skills), `design/game`
-(the game-design skills) or skill names; several values may be given. Use --dry-run to print what would happen
+Selection: --select takes names or groups: `all` (default), a group folder such as `design` (skills directly in it)
+or `design/game`, or skill names; several values may be given. Use --dry-run to print what would happen
 without writing anything.
 
 Exit status: 0 success, 1 conflict or verification failure, 2 precondition or usage error.
@@ -31,11 +33,16 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-SKILLS_ROOT = REPO / "design"
+NON_CATEGORY = {"scripts"}
 DEFAULT_SOURCE = "https://github.com/YuDiHsu/package-skills.git"
 SKIP_NAMES = {"__pycache__", ".git", ".DS_Store", ".pytest_cache"}
 LOCK_NAME = "skills.lock.json"
-PRINCIPLES = SKILLS_ROOT / "PRINCIPLES.md"
+PRINCIPLES = REPO / "PRINCIPLES.md"
+
+
+def categories() -> list[Path]:
+    """Top-level folders that hold skills (every visible folder except scripts/)."""
+    return sorted(p for p in REPO.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name not in NON_CATEGORY)
 
 
 # ----------------------------------------------------------------------------------------------- discovery
@@ -45,16 +52,21 @@ class Skill:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.name = path.name
-        self.group = path.parent.relative_to(REPO).as_posix()  # "design" or "design/game"
+        self.group = path.parent.relative_to(REPO).as_posix()  # e.g. "design" or "design/game"
         self.rel = path.relative_to(REPO).as_posix()
 
 
 def discover() -> list[Skill]:
-    if not SKILLS_ROOT.is_dir():
-        fail(f"no design/ folder next to scripts/ (looked in {REPO})")
     if not PRINCIPLES.is_file():
         fail(f"{PRINCIPLES} is missing; every installed skill gets it as references/PRINCIPLES.md")
-    skills = [Skill(p.parent) for p in sorted(SKILLS_ROOT.rglob("SKILL.md")) if not set(p.parts) & SKIP_NAMES]
+    skills = [
+        Skill(p.parent)
+        for cat in categories()
+        for p in sorted(cat.rglob("SKILL.md"))
+        if not set(p.parts) & SKIP_NAMES
+    ]
+    if not skills:
+        fail(f"no SKILL.md under any category folder in {REPO}")
     names = [s.name for s in skills]
     dup = sorted({n for n in names if names.count(n) > 1})
     if dup:
@@ -70,12 +82,13 @@ def select(skills: list[Skill], tokens: list[str] | None) -> list[Skill]:
             tok = tok.strip("/")
             if tok == "all":
                 hits = skills
-            elif tok in {s.group for s in skills} or tok in ("design", "design/game"):
+            elif tok in {s.group for s in skills}:
                 hits = [s for s in skills if s.group == tok]
             else:
                 hits = [s for s in skills if s.name == tok]
                 if not hits:
-                    fail(f"unknown selection {tok!r}; available: all, design, design/game, {', '.join(s.name for s in skills)}")
+                    groups = ", ".join(sorted({s.group for s in skills}))
+                    fail(f"unknown selection {tok!r}; available: all, {groups}, {', '.join(s.name for s in skills)}")
             for s in hits:
                 chosen[s.name] = s
     return [chosen[n] for n in sorted(chosen)]
@@ -120,7 +133,7 @@ def git(*args: str) -> str | None:
 def git_info() -> dict:
     commit = git("rev-parse", "HEAD")
     source = git("remote", "get-url", "origin") or DEFAULT_SOURCE
-    dirty = bool(git("status", "--porcelain", "--", "design"))
+    dirty = bool(git("status", "--porcelain", "--", "PRINCIPLES.md", *[c.name for c in categories()]))
     return {"source": source, "commit": commit, "dirty": dirty}
 
 
@@ -283,7 +296,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         return 1
     lock = load_lock(lock_path)
     locked = lock.get("skills", {})
-    repo_skills = {s.name: s for s in discover()} if SKILLS_ROOT.is_dir() else {}
+    repo_skills = {s.name: s for s in discover()} if PRINCIPLES.is_file() else {}
     found = {}
     for child in sorted(dest_dir.iterdir()):
         skill_md = child / "SKILL.md"

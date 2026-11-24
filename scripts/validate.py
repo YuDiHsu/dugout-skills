@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Validate every skill in this repository (Python 3.9+, standard library only).
 
-For each folder under `design/` (recursively) that holds a SKILL.md it checks:
-  - the folder sits at `design/<skill>` or `design/game/<skill>`; skill names are unique across the repo
+For each folder under a top-level category folder (every visible folder except `scripts/`, e.g. `design/`) that holds
+a SKILL.md it checks:
+  - the folder sits at `<category>/<skill>` or `<category>/<sub>/<skill>`; skill names are unique across the repo
     (installers flatten the tree);
   - front matter: starts with `---`, only known keys, `name` is lowercase-hyphen, at most 64 characters and equal
     to the folder name, `description` is 1..1024 characters and (plain scalar) safe for strict YAML parsers;
@@ -11,8 +12,8 @@ For each folder under `design/` (recursively) that holds a SKILL.md it checks:
   - references resolve: relative markdown links and backticked `references/`, `scripts/`, `assets/` paths exist;
   - the skill documents its adapter: a `## Project adapter` section, `Needs from the adapter`, and
     `assets/adapter-template.md`;
-  - principles: design/PRINCIPLES.md exists; each SKILL.md links `references/PRINCIPLES.md` (a virtual path: the installer
-    copies design/PRINCIPLES.md there) and cites the sections it relies on as §N.M, all of which must exist;
+  - principles: the root PRINCIPLES.md exists; each SKILL.md links `references/PRINCIPLES.md` (a virtual path: the
+    installer copies PRINCIPLES.md there) and cites the sections it relies on as §N.M, all of which must exist;
   - every `scripts/*.py` compiles and answers `--help` with exit status 0 (skip with --no-run-scripts) and is
     mentioned in SKILL.md.
 
@@ -93,7 +94,7 @@ def load_denylist(path: Path | None, extra: list[str]) -> list[tuple[str, re.Pat
 
 
 def parse_principles(path: Path) -> dict[int, int] | None:
-    """Return {section number: number of numbered items} for design/PRINCIPLES.md, or None when it is missing."""
+    """Return {section number: number of numbered items} for the root PRINCIPLES.md, or None when it is missing."""
     if not path.is_file():
         return None
     sections: dict[int, int] = {}
@@ -109,7 +110,7 @@ def parse_principles(path: Path) -> dict[int, int] | None:
 
 
 def path_exists(skill_dir: Path, target: Path) -> bool:
-    """True when target exists. `references/PRINCIPLES.md` is virtual: the installer copies design/PRINCIPLES.md there."""
+    """True when target exists. `references/PRINCIPLES.md` is virtual: the installer copies the root PRINCIPLES.md there."""
     if target.resolve() == (skill_dir / "references" / "PRINCIPLES.md").resolve():
         return True
     return target.exists()
@@ -124,11 +125,9 @@ def validate_skill(skill_md: Path, root: Path, opts: argparse.Namespace, deny: l
     def err(msg: str) -> None:
         errors.append(f"{rel}: {msg}")
 
-    parts = skill_dir.relative_to(root / opts.skills_dir).parts
-    if len(parts) == 1 or (len(parts) == 2 and parts[0] == "game"):
-        pass
-    else:
-        err(f"skills live at {opts.skills_dir}/<skill> or {opts.skills_dir}/game/<skill>, not {rel}")
+    parts = skill_dir.relative_to(root).parts
+    if len(parts) not in (2, 3):
+        err(f"skills live at <category>/<skill> or <category>/<sub>/<skill>, not {rel}")
 
     text = skill_md.read_text(encoding="utf-8")
     meta, body_start, problems = read_front_matter(text)
@@ -246,7 +245,7 @@ def main() -> int:
         epilog="Exit status: 0 valid, 1 problems found, 2 usage error.",
     )
     p.add_argument("--root", type=Path, default=here.parent, help="repository root (default: the folder above scripts/)")
-    p.add_argument("--skills-dir", default="design", help="folder under the root that holds the skills (default design)")
+    p.add_argument("--skills-dir", action="append", metavar="DIR", help="category folder to scan (repeatable; default: every visible top-level folder except scripts/)")
     p.add_argument("--denylist", type=Path, default=here / "denylist.txt", help="forbidden-token file (default scripts/denylist.txt)")
     p.add_argument("--deny", action="append", default=[], metavar="TOKEN", help="extra forbidden token (repeatable; `re:` prefix for a regex)")
     p.add_argument("--max-body-lines", type=int, default=150, help="maximum SKILL.md body lines (default 150)")
@@ -255,16 +254,21 @@ def main() -> int:
     opts = p.parse_args()
 
     root = opts.root.resolve()
-    base = root / opts.skills_dir
-    if not base.is_dir():
-        print(f"error: {base} is not a directory", file=sys.stderr)
+    bases = [root / d for d in opts.skills_dir] if opts.skills_dir else sorted(
+        p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name != "scripts"
+    )
+    missing = [b for b in bases if not b.is_dir()]
+    if missing:
+        print(f"error: {missing[0]} is not a directory", file=sys.stderr)
         return 2
-    skills = sorted(path for path in base.rglob("SKILL.md") if not any(part in SKIP_DIRS for part in path.parts))
+    skills = sorted(
+        path for base in bases for path in base.rglob("SKILL.md") if not any(part in SKIP_DIRS for part in path.parts)
+    )
     if not skills:
-        print(f"error: no SKILL.md under {base}", file=sys.stderr)
+        print(f"error: no SKILL.md under {', '.join(str(b) for b in bases)}", file=sys.stderr)
         return 2
     deny = load_denylist(opts.denylist, opts.deny)
-    principles_path = root / opts.skills_dir / "PRINCIPLES.md"
+    principles_path = root / "PRINCIPLES.md"
     principles = parse_principles(principles_path)
     if principles is None:
         print(f"error: {principles_path} is missing; every skill cites it as references/PRINCIPLES.md", file=sys.stderr)

@@ -1,8 +1,8 @@
-# Installing the design skills (for coding agents)
+# Installing the skills (for coding agents)
 
 This file is written for an agent. Follow the steps in order; each step ends with a success check. Run commands yourself; no human step is needed except where a step says to ask the user.
 
-What gets installed: the skills under `design/` (general design work) and `design/game/` (game design), plus the shared `design/PRINCIPLES.md`, which every skill cites as `references/PRINCIPLES.md`. Tools scan one level (`<skills folder>/<name>/SKILL.md`), so the nested repository folders are flattened: every skill becomes a folder named after the skill, and `PRINCIPLES.md` is copied into each as `references/PRINCIPLES.md`.
+What gets installed: the skills in the category folders (today `design/` for general design work and `design/game/` for game design), plus the shared root `PRINCIPLES.md`, which every skill cites as `references/PRINCIPLES.md`. Tools scan one level (`<skills folder>/<name>/SKILL.md`), so the nested repository folders are flattened: every skill becomes a folder named after the skill, and `PRINCIPLES.md` is copied into each as `references/PRINCIPLES.md`.
 
 | Group | Folder in this repository | Skills |
 | :--- | :--- | :--- |
@@ -28,7 +28,7 @@ Choose `<REPO>`: Windows `%USERPROFILE%\src\package-skills`, macOS and Linux `~/
 git clone https://github.com/YuDiHsu/package-skills.git <REPO>      # first time
 git -C <REPO> pull --ff-only                                         # when it already exists
 ```
-Success: `git -C <REPO> rev-parse HEAD` prints a 40-character hash, and `<REPO>/design/PRINCIPLES.md` and `<REPO>/INSTALL.md` exist.
+Success: `git -C <REPO> rev-parse HEAD` prints a 40-character hash, and `<REPO>/PRINCIPLES.md` and `<REPO>/INSTALL.md` exist.
 
 Optional integrity check: `python <REPO>/scripts/validate.py` exits 0 and prints `validation passed: 7 skill(s)`.
 
@@ -67,7 +67,7 @@ foreach ($g in $Groups) {
     if (Test-Path $t) { if ($Force) { Remove-Item -Recurse -Force $t } else { Write-Warning "exists, skipped: $t"; return } }
     Copy-Item -Recurse $_.FullName $t
     New-Item -ItemType Directory -Force (Join-Path $t "references") | Out-Null
-    Copy-Item (Join-Path $Repo "design\PRINCIPLES.md") (Join-Path $t "references\PRINCIPLES.md") -Force
+    Copy-Item (Join-Path $Repo "PRINCIPLES.md") (Join-Path $t "references\PRINCIPLES.md") -Force
   }
 }
 ```
@@ -79,7 +79,7 @@ for f in "$REPO"/design/*/SKILL.md "$REPO"/design/game/*/SKILL.md; do   # drop o
   [ -e "$f" ] || continue
   src=$(dirname "$f"); name=$(basename "$src"); t="$DEST/$name"
   if [ -e "$t" ]; then if [ "$FORCE" = 1 ]; then rm -rf "$t"; else echo "exists, skipped: $t"; continue; fi; fi
-  cp -R "$src" "$t" && mkdir -p "$t/references" && cp "$REPO/design/PRINCIPLES.md" "$t/references/PRINCIPLES.md"
+  cp -R "$src" "$t" && mkdir -p "$t/references" && cp "$REPO/PRINCIPLES.md" "$t/references/PRINCIPLES.md"
 done
 ```
 Success: each selected skill has `<skills folder>/<name>/SKILL.md` and `<skills folder>/<name>/references/PRINCIPLES.md`.
@@ -87,7 +87,7 @@ Success: each selected skill has `<skills folder>/<name>/SKILL.md` and `<skills 
 ## 3. Pin a copy in a project (optional, recommended for shared projects)
 The project holds an exact copy so other machines, CI and remote sessions use the same skill versions. Project hooks and docs refer to `.agents/skills/<name>/...` inside the project, never to `~/.agents`. Do not edit the copies: change a skill upstream, or put project facts in an adapter.
 
-Preconditions: `<PROJECT>` is the project root (a folder that exists); the repository at `<REPO>` has no uncommitted changes under `design/` and has a commit, because the lock records the commit.
+Preconditions: `<PROJECT>` is the project root (a folder that exists); the repository at `<REPO>` has no uncommitted changes to `PRINCIPLES.md` or the category folders and has a commit, because the lock records the commit.
 
 Script:
 ```sh
@@ -179,7 +179,7 @@ Success: the skill folders are gone and `verify` no longer lists them.
 
 ## Success criteria in one place
 - Prerequisites: git and (for the script) Python 3.9+ answer `--version`.
-- Repository: `HEAD` hash printed; `design/PRINCIPLES.md` present.
+- Repository: `HEAD` hash printed; `PRINCIPLES.md` present at the root.
 - User install: each selected skill folder has `SKILL.md` and `references/PRINCIPLES.md`; `verify` exits 0.
 - Project pin: the lock file lists every installed skill with repository URL and a 40-character commit; `verify --project` exits 0.
 - Adapters: filled, registered in AGENTS.md.
