@@ -45,7 +45,7 @@ Detailed procedure and verification: [references/split-and-move.md](references/s
 Add one only when all hold: the rule depends on the path; an agent cannot infer it from the folder's files, tests or tool messages; no lint, test or hook can enforce it (if one can, enforce it there). Typical valid content: a generated folder (never hand-edit, which command regenerates), a precedence between sources, a rule no test can see. A folder index, an overview or a summary never qualifies.
 - Evidence: a study of repository context files found that overviews and structure descriptions do not help agents find files, generated context files did not improve success and raised cost, and only non-standard conventions and requirements not stated elsewhere helped ([Gloaguen et al.](https://arxiv.org/html/2602.11988)).
 - Keep each nested file to tens of lines; it adds to its parents, never repeats or contradicts them. The whole chain from root to folder stays under the smallest tool cap in use.
-- Writing or trimming the file itself is the job of the user-level `agents-md` skill; this skill only decides whether a folder needs one. Do not generate instruction files here. Details: [references/nested-agents-md.md](references/nested-agents-md.md).
+- Writing or trimming the file itself is the job of the `writing-agents-md` skill; this skill only decides whether a folder needs one. Do not generate instruction files here. Details: [references/nested-agents-md.md](references/nested-agents-md.md).
 
 ## Report back
 Old to new paths, files created or retired, address changes (none expected), lint and check commands with exit status, and anything the owner must decide.

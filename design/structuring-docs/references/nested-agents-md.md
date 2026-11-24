@@ -1,6 +1,6 @@
 # Deciding on a nested AGENTS.md
 
-This file is the decision aid. Writing or trimming the file belongs to the user-level `agents-md` skill (activate it for the writing); do not duplicate its guidance and do not generate instruction files from this skill.
+This file is the decision aid. Writing or trimming the file belongs to the `writing-agents-md` skill (activate it for the writing); do not duplicate its guidance and do not generate instruction files from this skill.
 
 ## The four conditions
 Add a folder-level AGENTS.md only if every one is true:
