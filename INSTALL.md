@@ -2,12 +2,13 @@
 
 This file is written for an agent. Follow the steps in order; each step ends with a success check. Run commands yourself; no human step is needed except where a step says to ask the user.
 
-What gets installed: the skills in the category folders (today `design/` for general design work and `design/game/` for game design), plus the shared root `PRINCIPLES.md`, which every skill cites as `references/PRINCIPLES.md`. Tools scan one level (`<skills folder>/<name>/SKILL.md`), so the nested repository folders are flattened: every skill becomes a folder named after the skill, and `PRINCIPLES.md` is copied into each as `references/PRINCIPLES.md`.
+What gets installed: the skills in the category folders (today `design/` for general design work, `design/game/` for game design and `development/` for software development), plus the shared root `PRINCIPLES.md`, which every skill cites as `references/PRINCIPLES.md`. Tools scan one level (`<skills folder>/<name>/SKILL.md`), so the nested repository folders are flattened: every skill becomes a folder named after the skill, and `PRINCIPLES.md` is copied into each as `references/PRINCIPLES.md`.
 
 | Group | Folder in this repository | Skills |
 | :--- | :--- | :--- |
 | `design` | `design/<skill>/` | `maintaining-changelog-roadmap`, `recording-decisions`, `keeping-docs-consistent`, `structuring-docs` |
 | `design/game` | `design/game/<skill>/` | `tuning-balance-with-simulation`, `designing-data-driven-content`, `writing-game-copy` |
+| `development` | `development/<skill>/` | `guarding-repository` |
 
 Choices to make before you start (ask the user only if the task does not say):
 - Which skills: all (default), one group, or named skills.
@@ -30,7 +31,7 @@ git -C <REPO> pull --ff-only                                         # when it a
 ```
 Success: `git -C <REPO> rev-parse HEAD` prints a 40-character hash, and `<REPO>/PRINCIPLES.md` and `<REPO>/INSTALL.md` exist.
 
-Optional integrity check: `python <REPO>/scripts/validate.py` exits 0 and prints `validation passed: 7 skill(s)`.
+Optional integrity check: `python <REPO>/scripts/validate.py` exits 0 and prints `validation passed: 8 skill(s)`.
 
 ## 2. Install at the user level
 Target folder, one folder per skill:
@@ -52,6 +53,7 @@ python <REPO>/scripts/install.py user --dry-run
 python <REPO>/scripts/install.py user                     # all skills
 python <REPO>/scripts/install.py user --select design     # the four general skills
 python <REPO>/scripts/install.py user --select design/game
+python <REPO>/scripts/install.py user --select development
 python <REPO>/scripts/install.py user --select writing-game-copy recording-decisions
 ```
 `--target DIR` installs into another skills folder (for tests). Success: exit 0 and one `[install]`, `[replace]` or `[unchanged]` line per selected skill.
@@ -59,7 +61,7 @@ python <REPO>/scripts/install.py user --select writing-game-copy recording-decis
 Manual, PowerShell (Windows):
 ```powershell
 $Repo = "$HOME\src\package-skills"; $Dest = Join-Path $HOME ".agents\skills"; $Force = $false
-$Groups = @("design", "design\game")      # keep one entry to install only that group
+$Groups = @("design", "design\game", "development")      # keep one entry to install only that group
 New-Item -ItemType Directory -Force $Dest | Out-Null
 foreach ($g in $Groups) {
   Get-ChildItem (Join-Path $Repo $g) -Directory | Where-Object { Test-Path (Join-Path $_.FullName "SKILL.md") } | ForEach-Object {
@@ -75,7 +77,7 @@ Manual, POSIX shell (macOS, Linux):
 ```sh
 REPO="$HOME/src/package-skills"; DEST="$HOME/.agents/skills"; FORCE=0
 mkdir -p "$DEST"
-for f in "$REPO"/design/*/SKILL.md "$REPO"/design/game/*/SKILL.md; do   # drop one glob to install one group only
+for f in "$REPO"/design/*/SKILL.md "$REPO"/design/game/*/SKILL.md "$REPO"/development/*/SKILL.md; do   # drop one glob to install one group only
   [ -e "$f" ] || continue
   src=$(dirname "$f"); name=$(basename "$src"); t="$DEST/$name"
   if [ -e "$t" ]; then if [ "$FORCE" = 1 ]; then rm -rf "$t"; else echo "exists, skipped: $t"; continue; fi; fi
