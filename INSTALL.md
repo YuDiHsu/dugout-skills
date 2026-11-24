@@ -8,7 +8,7 @@ What gets installed: the skills in the category folders (today `design/` for gen
 | :--- | :--- | :--- |
 | `design` | `design/<skill>/` | `maintaining-changelog-roadmap`, `recording-decisions`, `keeping-docs-consistent`, `structuring-docs` |
 | `design/game` | `design/game/<skill>/` | `tuning-balance-with-simulation`, `designing-data-driven-content`, `writing-game-copy` |
-| `development` | `development/<skill>/` | `guarding-repository`, `writing-engineering-records`, `working-on-windows` |
+| `development` | `development/<skill>/` | `guarding-repository`, `writing-engineering-records`, `working-on-windows`, `writing-agents-md`, `setting-up-project-env` |
 
 Choices to make before you start (ask the user only if the task does not say):
 - Which skills: all (default), one group, or named skills.
@@ -31,7 +31,7 @@ git -C <REPO> pull --ff-only                                         # when it a
 ```
 Success: `git -C <REPO> rev-parse HEAD` prints a 40-character hash, and `<REPO>/PRINCIPLES.md` and `<REPO>/INSTALL.md` exist.
 
-Optional integrity check: `python <REPO>/scripts/validate.py` exits 0 and prints `validation passed: 10 skill(s)`.
+Optional integrity check: `python <REPO>/scripts/validate.py` exits 0 and prints `validation passed: 12 skill(s)`.
 
 ## 2. Install at the user level
 Target folder, one folder per skill:
