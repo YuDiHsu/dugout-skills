@@ -39,7 +39,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 - Calm wording: no ALL-CAPS, CRITICAL or MUST, no "be concise" filler. Scope every prohibition: "do not" only for hard boundaries, "ask the user before" for decisions the owner keeps, and an explicit "without asking" list so caution does not pile up.
 - Describe the conventions and behaviour existing callers rely on. Refer to the person as "the user" unless they want a name.
 - Write in English unless the user says otherwise; keep quoted examples (such as commit summaries) in the project's language.
-- One file readable by several agents: AGENTS.md at the root. No tool-specific copy that shadows it (for example a CLAUDE.md or a tool's private AGENTS.md).
+- One file readable by several agents: AGENTS.md at the root is the single hand-written source; a tool-specific file only imports it (PRINCIPLES §2.5).
 
 ## Nested files
 Only for rules that depend on the path, cannot be inferred, cannot be enforced by a tool, and are short and stable. A nested file adds to its parent and never repeats or contradicts it. Cross-cutting hard rules also get one line in the root file.

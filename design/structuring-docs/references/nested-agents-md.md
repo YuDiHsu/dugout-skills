@@ -20,7 +20,7 @@ Tools differ, so write for the intersection:
 - AGENTS.md is plain Markdown; the nearest file is the most specific.
 - Some tools concatenate files from the root to the working folder and read later text as more specific; some load a subfolder file only after the agent opens a file there; some stop adding files at a combined size cap.
 - Therefore: a nested file adds to its parents and never contradicts or repeats them; a boundary that matters before the first edit (never hand-edit generated files) also gets one line in the root file.
-- Do not add a tool-specific file (for example a CLAUDE.md) next to AGENTS.md: some tools then read only that file and ignore every AGENTS.md.
+- AGENTS.md is the single hand-written source (PRINCIPLES §2.5). A tool-specific file next to it (for example a CLAUDE.md) may only be a generated file that imports AGENTS.md: some tools read only their own file and ignore every AGENTS.md.
 
 ## Typical valid content
 - Generated folder: do not hand-edit; the command that regenerates; what makes a file stale.
