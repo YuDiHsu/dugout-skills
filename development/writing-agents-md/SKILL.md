@@ -19,22 +19,27 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 
 ## Include only what the agent cannot find
 - Keep: environment traps, exact commands, boundaries on shared or external systems, decisions not visible in code (as pointers to decision records), git and commit rules.
-- Cut: overviews, folder indexes, file lists, values that live in config files, status logs, anything stated elsewhere. Point to the owning file instead.
+- Cut: overviews, folder indexes, file lists, values that live in config files (URLs, ports, versions: point to the file), status logs and test results (they go stale), anything stated elsewhere. Point to the owning file instead.
 - Procedures go into skills; AGENTS.md names the skill and when to use it.
 - A rule that a lint, test or hook can enforce gets that check; the file keeps one line with the reason.
+- Connected code-index or library-docs tools: one line each on when to use them; for tools that send queries to an outside service, say to send only library names and generic questions, never project data or secrets.
+- Rules for the human or an orchestrating bot (launch flags, credential handling by the human) do not belong in the coding agent's file.
+- Size: aim well under 200 lines; tens of lines is typical. When the project grows, add nested files per subproject instead of growing the root.
 
 ## Shape
 1. Environment and standard commands, with the mandatory checks in order.
 2. Red lines: hard boundaries, an "ask before" list and an explicit "without asking" list.
 3. High-risk blind spots: one line per decision record an agent must read before touching an area.
-4. Definition of done: evidence (commands, exit status, key lines, diff stat, what was not verified and why), changelog and decision-record duties.
+4. Definition of done: evidence (commands, exit status, key lines, diff stat, what was not verified and why), changelog and decision-record duties. Template: `assets/completion-evidence.md`.
 5. Git: commit format, push and history rules.
 6. Skills: one line per skill with its adapter.
 
 ## Wording
-- Concrete and exact commands; give the reason when it is not obvious.
-- Calm wording; scope every prohibition; "ask the user before" for decisions the owner keeps.
-- No tool-specific copy (for example a CLAUDE.md) next to AGENTS.md.
+- Concrete and exact commands (`<runner> scripts/x.py`, not "use the right interpreter"); a tool named in the file gets used. Give the reason when it is not obvious.
+- Calm wording: no ALL-CAPS, CRITICAL or MUST, no "be concise" filler. Scope every prohibition: "do not" only for hard boundaries, "ask the user before" for decisions the owner keeps, and an explicit "without asking" list so caution does not pile up.
+- Describe the conventions and behaviour existing callers rely on. Refer to the person as "the user" unless they want a name.
+- Write in English unless the user says otherwise; keep quoted examples (such as commit summaries) in the project's language.
+- One file readable by several agents: AGENTS.md at the root. No tool-specific copy that shadows it (for example a CLAUDE.md or a tool's private AGENTS.md).
 
 ## Nested files
 Only for rules that depend on the path, cannot be inferred, cannot be enforced by a tool, and are short and stable. A nested file adds to its parent and never repeats or contradicts it. Cross-cutting hard rules also get one line in the root file.
