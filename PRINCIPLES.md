@@ -10,7 +10,7 @@ Shared principles for every skill in this repository. Skills cite sections by nu
 5. Split files by who reads and changes them together, not by a fixed line count. When a split is needed, split by section and keep the section number in the file name. A size threshold, if any, is a project choice declared in the project's adapter.
 6. Generated files live only in a generated/ folder, carry a "do not edit" banner and a content hash, and are checked for freshness. Handwritten files never contain generator markers.
 7. Paths are ASCII kebab-case. Put the human-language title inside the file. No version numbers in folder or file names; versions live in git and the changelog.
-8. Decisions are ADRs: one file per decision, monotonically numbered, a short MADR-lite body (decision, consequences, how it is confirmed). An accepted ADR is never edited; a new ADR supersedes it and the two link to each other.
+8. Decisions are ADRs: one file per decision, monotonically numbered, a short MADR-lite body (decision, consequences, how it is confirmed). An accepted ADR is never edited; a new ADR supersedes it and the two link to each other. Records cover decisions about the product or system the project builds; tooling and documentation-process choices (skills, install scope, doc structure, record format, lint and hook setup) live in the instruction file, adapters and changelog. Each project states its record scope in its adapter.
 9. Precedence is written down once (for example: owner's latest decision > decisions > specs > content docs > derived docs), and every conflict is resolved by it.
 
 ## 2. Agent instruction files (AGENTS.md)

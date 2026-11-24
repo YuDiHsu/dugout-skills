@@ -2,6 +2,9 @@
 
 Copy to `.agents/adapters/recording-decisions/adapter.md` in the project and fill every line. Keep it under 60 lines.
 
+## Scope
+- Decisions that get a record: `<for example architecture, data, interfaces, security, deployment>`; not recorded (kept in AGENTS.md, adapters, changelog): `<tooling and documentation-process choices>`.
+
 ## Paths
 - Records folder: `<path>`; template: `<path or "assets/decision-template.md of the skill">`.
 - Open-questions file: `<path>`; question ids look like `<Q + number>` and are never reused.

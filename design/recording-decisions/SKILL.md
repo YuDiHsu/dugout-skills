@@ -1,6 +1,6 @@
 ---
 name: recording-decisions
-description: Records an owner's decision, or the answer to an open question, as a short immutable decision record (ADR, MADR-lite) and updates everything the decision affects. Use when the user states, changes, confirms or reverses a rule, answers a listed question, turns a proposed value into a confirmed one, or asks why something was decided; also to check or re-index the records folder.
+description: Records an owner's decision about the product or system the project builds, or the answer to an open question about it, as a short immutable decision record (ADR, MADR-lite) and updates everything the decision affects. Use when the user states, changes, confirms or reverses such a rule, answers a listed question, turns a proposed value into a confirmed one, or asks why something was decided; also to check or re-index the records folder.
 ---
 
 # Recording decisions
@@ -13,6 +13,7 @@ Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §1.4, §1.8, §4.4
 Read this skill's entry in the project's AGENTS.md (root and the nearest nested file), then the adapter it names (default `.agents/adapters/recording-decisions/adapter.md`). The adapter supplies the items under "Needs from the adapter". If an item is missing, discover it from the repository (manifests, scripts, existing files); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
+- The record scope: which kinds of decisions get a record (default: product and system decisions only).
 - The records folder, id prefix and digit width, slug language, the record template.
 - Required front-matter fields, status words, the date field.
 - The open-questions file and how a question id is written.
@@ -29,7 +30,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 - Removing a "proposed" marker from a value is itself a decision and gets a record.
 
 ## Steps
-1. Classify: new, amendment, supersession, answer to an open question, or confirmation of a proposal.
+1. Check the scope in the adapter. A tooling or documentation-process choice gets no record: update the instruction file or adapter that owns it and add a changelog entry instead. Otherwise classify: new, amendment, supersession, answer to an open question, or confirmation of a proposal.
 2. Allocate the id; copy `assets/decision-template.md` (or the adapter's template); fill the front matter and the three sections.
 3. In the same change: update every file the record affects, remove the proposal markers it resolves, update related consistency notes, delete the answered question, add the files to `affects`.
 4. On an old record only add the new status and the back-link.
