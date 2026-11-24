@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Validate every skill in this repository (Python 3.9+, standard library only).
+
+For each folder under `design/` (recursively) that holds a SKILL.md it checks:
+  - the folder sits at `design/<skill>` or `design/game/<skill>`; skill names are unique across the repo
+    (installers flatten the tree);
+  - front matter: starts with `---`, only known keys, `name` is lowercase-hyphen, at most 64 characters and equal
+    to the folder name, `description` is 1..1024 characters and (plain scalar) safe for strict YAML parsers;
+  - body length at most --max-body-lines (default 150);
+  - no forbidden project-specific token (denylist file plus --deny) in any text file of the skill;
+  - references resolve: relative markdown links and backticked `references/`, `scripts/`, `assets/` paths exist;
+  - the skill documents its adapter: a `## Project adapter` section, `Needs from the adapter`, and
+    `assets/adapter-template.md`;
+  - principles: design/PRINCIPLES.md exists; each SKILL.md links `references/PRINCIPLES.md` (a virtual path: the installer
+    copies design/PRINCIPLES.md there) and cites the sections it relies on as §N.M, all of which must exist;
+  - every `scripts/*.py` compiles and answers `--help` with exit status 0 (skip with --no-run-scripts) and is
+    mentioned in SKILL.md.
+
+Exit status: 0 all skills valid (warnings may print), 1 problems found, 2 usage error.
+
+Denylist file: one token per line, `#` starts a comment, matching is case-insensitive substring; a line starting with
+`re:` is a regular expression.
+"""
+
+from __future__ import annotations
+
+import argparse
+import py_compile
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ALLOWED_KEYS = {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
+NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+TEXT_SUFFIXES = {".md", ".py", ".json", ".txt", ".yaml", ".yml", ".toml", ".sh", ".ps1", ".js", ".ts", ".csv"}
+MD_LINK = re.compile(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+TICK_PATH = re.compile(r"`((?:references|scripts|assets)/[A-Za-z0-9._/-]+)`")
+SKIP_DIRS = {"__pycache__", ".git"}
+
+
+def read_front_matter(text: str) -> tuple[dict[str, str], int, list[str]]:
+    """Return (top-level scalar keys, line index where the body starts, problems). Nested maps are kept as ''."""
+    problems: list[str] = []
+    lines = text.replace("\r\n", "\n").split("\n")
+    if not lines or lines[0].strip() != "---":
+        return {}, 0, ["file must start with a `---` front-matter line"]
+    end = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+    if end is None:
+        return {}, 0, ["front matter is not closed by a `---` line"]
+    data: dict[str, str] = {}
+    key = None
+    block: list[str] | None = None
+    for line in lines[1:end]:
+        m = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", line)
+        if m and not line.startswith(" "):
+            key, value = m.group(1), m.group(2).strip()
+            block = None
+            if value in (">", "|", ">-", "|-"):
+                block = []
+                data[key] = ""
+                data["__block__" + key] = value
+            else:
+                data[key] = value
+        elif key and line.startswith((" ", "\t")):
+            if block is not None:
+                block.append(line.strip())
+                data[key] = (" " if data["__block__" + key].startswith(">") else "\n").join(block)
+        elif line.strip():
+            problems.append(f"cannot parse front-matter line {line!r}")
+    return data, end + 1, problems
+
+
+def unquote(value: str) -> tuple[str, bool]:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        return value[1:-1], True
+    return value, False
+
+
+def load_denylist(path: Path | None, extra: list[str]) -> list[tuple[str, re.Pattern[str]]]:
+    tokens = list(extra)
+    if path is not None and path.is_file():
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            raw = raw.strip()
+            if raw and not raw.startswith("#"):
+                tokens.append(raw)
+    compiled = []
+    for tok in tokens:
+        pattern = tok[3:] if tok.startswith("re:") else re.escape(tok)
+        compiled.append((tok, re.compile(pattern, re.IGNORECASE)))
+    return compiled
+
+
+def parse_principles(path: Path) -> dict[int, int] | None:
+    """Return {section number: number of numbered items} for design/PRINCIPLES.md, or None when it is missing."""
+    if not path.is_file():
+        return None
+    sections: dict[int, int] = {}
+    current = 0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        head = re.match(r"^## (\d+)\.", line)
+        if head:
+            current = int(head.group(1))
+            sections[current] = 0
+        elif current and re.match(r"^\d+\. ", line):
+            sections[current] += 1
+    return sections
+
+
+def path_exists(skill_dir: Path, target: Path) -> bool:
+    """True when target exists. `references/PRINCIPLES.md` is virtual: the installer copies design/PRINCIPLES.md there."""
+    if target.resolve() == (skill_dir / "references" / "PRINCIPLES.md").resolve():
+        return True
+    return target.exists()
+
+
+def validate_skill(skill_md: Path, root: Path, opts: argparse.Namespace, deny: list, seen: dict[str, Path], principles: dict[int, int]) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    warns: list[str] = []
+    skill_dir = skill_md.parent
+    rel = skill_dir.relative_to(root).as_posix()
+
+    def err(msg: str) -> None:
+        errors.append(f"{rel}: {msg}")
+
+    parts = skill_dir.relative_to(root / opts.skills_dir).parts
+    if len(parts) == 1 or (len(parts) == 2 and parts[0] == "game"):
+        pass
+    else:
+        err(f"skills live at {opts.skills_dir}/<skill> or {opts.skills_dir}/game/<skill>, not {rel}")
+
+    text = skill_md.read_text(encoding="utf-8")
+    meta, body_start, problems = read_front_matter(text)
+    for p in problems:
+        err(f"SKILL.md: {p}")
+    body_lines = text.replace("\r\n", "\n").split("\n")[body_start:]
+    while body_lines and not body_lines[-1].strip():
+        body_lines.pop()
+    if not problems:
+        unknown = sorted(k for k in meta if not k.startswith("__block__") and k not in ALLOWED_KEYS)
+        if unknown:
+            err(f"SKILL.md: unknown front-matter keys: {', '.join(unknown)}")
+        name, _ = unquote(meta.get("name", ""))
+        if not name:
+            err("SKILL.md: missing `name`")
+        else:
+            if len(name) > 64 or not NAME_RE.match(name):
+                err(f"SKILL.md: name {name!r} must be 1-64 chars of lowercase letters, digits and single hyphens")
+            if name != skill_dir.name:
+                err(f"SKILL.md: name {name!r} must equal the folder name {skill_dir.name!r}")
+            if name in seen:
+                err(f"name {name!r} is also used by {seen[name].relative_to(root).as_posix()}; installed names must be unique")
+            seen.setdefault(name, skill_dir)
+        raw_desc = meta.get("description", "")
+        desc, quoted = unquote(raw_desc)
+        if not desc:
+            err("SKILL.md: missing or empty `description`")
+        else:
+            if len(desc) > opts.max_description:
+                err(f"SKILL.md: description is {len(desc)} chars, limit {opts.max_description}")
+            if not quoted and "__block__description" not in meta:
+                if ": " in desc or " #" in desc or desc[0] in "[{&*!|>%@`":
+                    err("SKILL.md: plain description contains `: `, ` #` or starts with a YAML indicator; quote it or rephrase")
+            if not re.search(r"\bwhen\b", desc, re.I):
+                warns.append(f"{rel}: description should say when to activate the skill (no 'when' found)")
+        if "compatibility" in meta and len(unquote(meta["compatibility"])[0]) > 500:
+            err("SKILL.md: compatibility is longer than 500 chars")
+    if len(body_lines) > opts.max_body_lines:
+        err(f"SKILL.md: body is {len(body_lines)} lines, limit {opts.max_body_lines}; move detail into references/")
+
+    # Principles: cited through the virtual references/PRINCIPLES.md; each cited section number must exist.
+    if "](references/PRINCIPLES.md" not in text:
+        err("SKILL.md: must link [PRINCIPLES](references/PRINCIPLES.md) and cite the sections it relies on (§N.M)")
+    cited = re.findall(r"§(\d+)\.(\d+)", "\n".join(body_lines))
+    if not cited:
+        err("SKILL.md: cites no PRINCIPLES section (expected e.g. §1.2)")
+    for sec, item in cited:
+        if int(item) > principles.get(int(sec), 0) or int(item) < 1:
+            err(f"SKILL.md: cites §{sec}.{item}, which does not exist in PRINCIPLES.md")
+
+    # Adapter contract.
+    if not re.search(r"^## Project adapter\s*$", text, re.M):
+        err("SKILL.md: missing `## Project adapter` section")
+    if "Needs from the adapter" not in text:
+        err("SKILL.md: missing `Needs from the adapter` list")
+    if not (skill_dir / "assets" / "adapter-template.md").is_file():
+        err("missing assets/adapter-template.md")
+
+    # Files: top-level layout, denylist, references.
+    allowed_top = {"SKILL.md", "references", "scripts", "assets"}
+    for child in sorted(skill_dir.iterdir()):
+        if child.name in SKIP_DIRS:
+            continue
+        if child.name not in allowed_top:
+            warns.append(f"{rel}: unexpected top-level entry {child.name!r} (expected SKILL.md, references/, scripts/, assets/)")
+    for path in sorted(skill_dir.rglob("*")):
+        if not path.is_file() or any(part in SKIP_DIRS for part in path.parts) or path.suffix not in TEXT_SUFFIXES:
+            continue
+        content = path.read_text(encoding="utf-8", errors="replace")
+        for no, line in enumerate(content.splitlines(), 1):
+            for token, rx in deny:
+                if rx.search(line):
+                    errors.append(f"{path.relative_to(root).as_posix()}:{no}: forbidden project-specific token {token!r}")
+        if path.suffix == ".md":
+            for no, line in enumerate(content.splitlines(), 1):
+                for target in MD_LINK.findall(line):
+                    if target.startswith(("http://", "https://", "mailto:", "#")):
+                        continue
+                    clean = target.split("#", 1)[0]
+                    if clean and not path_exists(skill_dir, path.parent / clean):
+                        errors.append(f"{path.relative_to(root).as_posix()}:{no}: link target {target!r} does not exist")
+                for target in TICK_PATH.findall(line):
+                    if not path_exists(skill_dir, skill_dir / target):
+                        errors.append(f"{path.relative_to(root).as_posix()}:{no}: referenced path `{target}` does not exist in the skill")
+
+    # Scripts.
+    for script in sorted((skill_dir / "scripts").glob("*.py")) if (skill_dir / "scripts").is_dir() else []:
+        srel = script.relative_to(root).as_posix()
+        if f"scripts/{script.name}" not in text:
+            err(f"scripts/{script.name} is not mentioned in SKILL.md")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                py_compile.compile(str(script), cfile=str(Path(tmp) / "x.pyc"), doraise=True)
+        except py_compile.PyCompileError as exc:
+            errors.append(f"{srel}: does not compile: {exc.msg}")
+            continue
+        if opts.run_scripts:
+            try:
+                res = subprocess.run([sys.executable, str(script), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=30)
+            except subprocess.TimeoutExpired:
+                errors.append(f"{srel}: --help timed out")
+                continue
+            if res.returncode != 0 or not res.stdout.strip():
+                errors.append(f"{srel}: `--help` must exit 0 and print usage (exit {res.returncode})")
+    return errors, warns
+
+
+def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    here = Path(__file__).resolve().parent
+    p = argparse.ArgumentParser(
+        description=(__doc__ or "").split("\n\n")[0],
+        epilog="Exit status: 0 valid, 1 problems found, 2 usage error.",
+    )
+    p.add_argument("--root", type=Path, default=here.parent, help="repository root (default: the folder above scripts/)")
+    p.add_argument("--skills-dir", default="design", help="folder under the root that holds the skills (default design)")
+    p.add_argument("--denylist", type=Path, default=here / "denylist.txt", help="forbidden-token file (default scripts/denylist.txt)")
+    p.add_argument("--deny", action="append", default=[], metavar="TOKEN", help="extra forbidden token (repeatable; `re:` prefix for a regex)")
+    p.add_argument("--max-body-lines", type=int, default=150, help="maximum SKILL.md body lines (default 150)")
+    p.add_argument("--max-description", type=int, default=1024, help="maximum description characters (default 1024)")
+    p.add_argument("--no-run-scripts", dest="run_scripts", action="store_false", help="compile scripts but do not run `--help`")
+    opts = p.parse_args()
+
+    root = opts.root.resolve()
+    base = root / opts.skills_dir
+    if not base.is_dir():
+        print(f"error: {base} is not a directory", file=sys.stderr)
+        return 2
+    skills = sorted(path for path in base.rglob("SKILL.md") if not any(part in SKIP_DIRS for part in path.parts))
+    if not skills:
+        print(f"error: no SKILL.md under {base}", file=sys.stderr)
+        return 2
+    deny = load_denylist(opts.denylist, opts.deny)
+    principles_path = root / opts.skills_dir / "PRINCIPLES.md"
+    principles = parse_principles(principles_path)
+    if principles is None:
+        print(f"error: {principles_path} is missing; every skill cites it as references/PRINCIPLES.md", file=sys.stderr)
+        return 2
+    seen: dict[str, Path] = {}
+    all_errors: list[str] = []
+    all_warns: list[str] = []
+    for skill_md in skills:
+        errors, warns = validate_skill(skill_md, root, opts, deny, seen, principles)
+        label = skill_md.parent.relative_to(root).as_posix()
+        print(f"{'FAIL' if errors else 'ok  '} {label}")
+        all_errors += errors
+        all_warns += warns
+    for w in all_warns:
+        print(f"warning: {w}", file=sys.stderr)
+    if all_errors:
+        print(f"\nvalidation failed ({len(all_errors)} problem(s)):\n  " + "\n  ".join(all_errors), file=sys.stderr)
+        return 1
+    print(f"\nvalidation passed: {len(skills)} skill(s), {len(deny)} denylist token(s)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

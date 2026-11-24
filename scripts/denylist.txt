@@ -1,0 +1,8 @@
+# Forbidden project-specific tokens for skill content (scripts/validate.py).
+# One token per line; case-insensitive substring; `re:` starts a regular expression; `#` starts a comment.
+# Skills must stay generic: project facts belong in the project's AGENTS.md and adapter files.
+Fableveil
+蕭霧
+babyyeti
+pnpm balance
+職業框架

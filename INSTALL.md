@@ -1,0 +1,186 @@
+# Installing the design skills (for coding agents)
+
+This file is written for an agent. Follow the steps in order; each step ends with a success check. Run commands yourself; no human step is needed except where a step says to ask the user.
+
+What gets installed: the skills under `design/` (general design work) and `design/game/` (game design), plus the shared `design/PRINCIPLES.md`, which every skill cites as `references/PRINCIPLES.md`. Tools scan one level (`<skills folder>/<name>/SKILL.md`), so the nested repository folders are flattened: every skill becomes a folder named after the skill, and `PRINCIPLES.md` is copied into each as `references/PRINCIPLES.md`.
+
+| Group | Folder in this repository | Skills |
+| :--- | :--- | :--- |
+| `design` | `design/<skill>/` | `maintaining-changelog-roadmap`, `recording-decisions`, `keeping-docs-consistent`, `structuring-docs` |
+| `design/game` | `design/game/<skill>/` | `tuning-balance-with-simulation`, `designing-data-driven-content`, `writing-game-copy` |
+
+Choices to make before you start (ask the user only if the task does not say):
+- Which skills: all (default), one group, or named skills.
+- Where: user level (all projects on this machine), a project (pinned copy), or both. Default: user level; add a project pin when the user wants the project reproducible for other people, CI or remote sessions.
+
+The installer `scripts/install.py` (Python 3.9+, standard library) does every step below on Windows, macOS and Linux. Every step also has a manual form, so the script is optional.
+
+## 0. Prerequisites
+1. `git --version` prints a version. Success: exit status 0.
+2. For the script: `python --version` (Windows may need `py -3 --version`; macOS and Linux may need `python3 --version`) prints 3.9 or newer. Success: version at least 3.9. Without Python, use the manual commands.
+3. The target folder is writable. Success: you can create the folder in the next step.
+
+If a check fails, see "Failure handling".
+
+## 1. Get the repository
+Choose `<REPO>`: Windows `%USERPROFILE%\src\package-skills`, macOS and Linux `~/src/package-skills`.
+```sh
+git clone https://github.com/YuDiHsu/package-skills.git <REPO>      # first time
+git -C <REPO> pull --ff-only                                         # when it already exists
+```
+Success: `git -C <REPO> rev-parse HEAD` prints a 40-character hash, and `<REPO>/design/PRINCIPLES.md` and `<REPO>/INSTALL.md` exist.
+
+Optional integrity check: `python <REPO>/scripts/validate.py` exits 0 and prints `validation passed: 7 skill(s)`.
+
+## 2. Install at the user level
+Target folder, one folder per skill:
+
+| System | Skills folder | Example skill folder |
+| :--- | :--- | :--- |
+| Windows | `%USERPROFILE%\.agents\skills\` | `C:\Users\<you>\.agents\skills\recording-decisions\` |
+| macOS | `~/.agents/skills/` | `/Users/<you>/.agents/skills/recording-decisions/` |
+| Linux | `~/.agents/skills/` | `/home/<you>/.agents/skills/recording-decisions/` |
+
+Rules (the script and the manual commands follow the same ones):
+- Flatten: `design/game/writing-game-copy/` becomes `<skills folder>/writing-game-copy/`.
+- A skill that is not there is installed. One that is there with identical content is left alone. One that is there with different content is never overwritten silently: the script reports a conflict and exits 1; pass `--force` (or `FORCE=1` / `$Force = $true` in the manual commands) to replace it. Replacing removes the old folder first, so deleted files do not linger.
+- Nothing outside the skill folders is touched, except the lock file `<skills folder>/../skills.lock.json` that the script writes.
+
+Script (preview first; `--dry-run` writes nothing):
+```sh
+python <REPO>/scripts/install.py user --dry-run
+python <REPO>/scripts/install.py user                     # all skills
+python <REPO>/scripts/install.py user --select design     # the four general skills
+python <REPO>/scripts/install.py user --select design/game
+python <REPO>/scripts/install.py user --select writing-game-copy recording-decisions
+```
+`--target DIR` installs into another skills folder (for tests). Success: exit 0 and one `[install]`, `[replace]` or `[unchanged]` line per selected skill.
+
+Manual, PowerShell (Windows):
+```powershell
+$Repo = "$HOME\src\package-skills"; $Dest = Join-Path $HOME ".agents\skills"; $Force = $false
+$Groups = @("design", "design\game")      # keep one entry to install only that group
+New-Item -ItemType Directory -Force $Dest | Out-Null
+foreach ($g in $Groups) {
+  Get-ChildItem (Join-Path $Repo $g) -Directory | Where-Object { Test-Path (Join-Path $_.FullName "SKILL.md") } | ForEach-Object {
+    $t = Join-Path $Dest $_.Name
+    if (Test-Path $t) { if ($Force) { Remove-Item -Recurse -Force $t } else { Write-Warning "exists, skipped: $t"; return } }
+    Copy-Item -Recurse $_.FullName $t
+    New-Item -ItemType Directory -Force (Join-Path $t "references") | Out-Null
+    Copy-Item (Join-Path $Repo "design\PRINCIPLES.md") (Join-Path $t "references\PRINCIPLES.md") -Force
+  }
+}
+```
+Manual, POSIX shell (macOS, Linux):
+```sh
+REPO="$HOME/src/package-skills"; DEST="$HOME/.agents/skills"; FORCE=0
+mkdir -p "$DEST"
+for f in "$REPO"/design/*/SKILL.md "$REPO"/design/game/*/SKILL.md; do   # drop one glob to install one group only
+  [ -e "$f" ] || continue
+  src=$(dirname "$f"); name=$(basename "$src"); t="$DEST/$name"
+  if [ -e "$t" ]; then if [ "$FORCE" = 1 ]; then rm -rf "$t"; else echo "exists, skipped: $t"; continue; fi; fi
+  cp -R "$src" "$t" && mkdir -p "$t/references" && cp "$REPO/design/PRINCIPLES.md" "$t/references/PRINCIPLES.md"
+done
+```
+Success: each selected skill has `<skills folder>/<name>/SKILL.md` and `<skills folder>/<name>/references/PRINCIPLES.md`.
+
+## 3. Pin a copy in a project (optional, recommended for shared projects)
+The project holds an exact copy so other machines, CI and remote sessions use the same skill versions. Project hooks and docs refer to `.agents/skills/<name>/...` inside the project, never to `~/.agents`. Do not edit the copies: change a skill upstream, or put project facts in an adapter.
+
+Preconditions: `<PROJECT>` is the project root (a folder that exists); the repository at `<REPO>` has no uncommitted changes under `design/` and has a commit, because the lock records the commit.
+
+Script:
+```sh
+python <REPO>/scripts/install.py project <PROJECT> --dry-run
+python <REPO>/scripts/install.py project <PROJECT> [--select ...] [--scaffold-adapters]
+```
+This writes `<PROJECT>/.agents/skills/<name>/` for each selected skill and `<PROJECT>/.agents/skills.lock.json`. `--scaffold-adapters` also creates any missing `<PROJECT>/.agents/adapters/<name>/adapter.md` from the skill's template and prints the lines to add to the project's AGENTS.md. `--allow-uncommitted` pins even without a commit (the lock then records `commit: null` and is not reproducible; use only for tests).
+
+Manual: run the commands of step 2 with `$Dest = "<PROJECT>\.agents\skills"` / `DEST="<PROJECT>/.agents/skills"`, then write `<PROJECT>/.agents/skills.lock.json`:
+```json
+{
+  "source": "<output of: git -C <REPO> remote get-url origin>",
+  "commit": "<output of: git -C <REPO> rev-parse HEAD>",
+  "skills": { "<name>": { "path": "design/<name>" }, "<game-skill-name>": { "path": "design/game/<game-skill-name>" } }
+}
+```
+List every installed skill under `skills`. (The script also records a content `sha256` per skill, which lets `verify` detect edits to the copies.)
+
+Success: `<PROJECT>/.agents/skills.lock.json` exists, its `commit` is a 40-character hash, and every listed skill has a folder with `SKILL.md`. Commit the `.agents/` changes in the project through its normal review.
+
+### Adapters (once per project and skill)
+A skill is generic; the project's facts live in `.agents/adapters/<name>/adapter.md`.
+1. Copy `<skill folder>/assets/adapter-template.md` to `<PROJECT>/.agents/adapters/<name>/adapter.md` (`--scaffold-adapters` does this).
+2. Fill every line from the project's repository: manifests, scripts, existing documents. Ask the user once for anything you cannot find. Never invent a path or a command. Keep each adapter short; link to project documents instead of copying them.
+3. Register the skill in the project's root AGENTS.md, one line per skill: `` - `<name>`: <when to read it>. Adapter: `.agents/adapters/<name>/adapter.md`. ``
+Success: every registered skill has an adapter file without remaining `<placeholder>` text, and AGENTS.md names it.
+
+## 4. Verify
+Script:
+```sh
+python <REPO>/scripts/install.py verify                       # user level
+python <REPO>/scripts/install.py verify --select all          # also require every skill to be present
+python <REPO>/scripts/install.py verify --project <PROJECT>   # the project pin
+python <REPO>/scripts/install.py verify --against-source      # warn about skills older than <REPO>
+```
+It lists each installed skill and checks that the front-matter `name` equals the folder name and that content still matches the lock. Success: exit 0 and the last line starts with `verification passed`.
+
+Manual, PowerShell:
+```powershell
+Get-ChildItem $Dest -Directory | ForEach-Object {
+  $md = Join-Path $_.FullName "SKILL.md"
+  if (Test-Path $md) {
+    $n = (Select-String -Path $md -Pattern '^name:\s*(\S+)\s*$' | Select-Object -First 1).Matches.Groups[1].Value
+    "{0,-40} {1}" -f $_.Name, $(if ($n -eq $_.Name) { "ok" } else { "NAME MISMATCH ($n)" })
+  }
+}
+```
+Manual, POSIX shell:
+```sh
+for d in "$DEST"/*/; do [ -f "$d/SKILL.md" ] || continue; b=$(basename "$d")
+  n=$(sed -n 's/^name:[[:space:]]*//p' "$d/SKILL.md" | head -1 | tr -d '\r')
+  [ "$n" = "$b" ] && echo "ok  $b" || echo "NAME MISMATCH $b ($n)"; done
+```
+Success: every selected skill is listed with `ok`, and each has `references/PRINCIPLES.md`.
+
+## 5. Update
+1. `git -C <REPO> pull --ff-only`. Success: exit 0 (a non-fast-forward means the clone has local edits; do not discard them, ask the user).
+2. Preview: `python <REPO>/scripts/install.py user --dry-run` (or `project <PROJECT> --dry-run`). Lines marked `[replace]` would change; `CONFLICT` means the installed copy differs from the source.
+3. Apply with `--force`: `python <REPO>/scripts/install.py user --force`. For a project, run `project <PROJECT> --force`, then read the project's `git diff` for `.agents/` and commit it through normal review; the lock records the new commit.
+4. Run step 4. Success: `verification passed`, and `--against-source` prints no warning.
+Manual: repeat step 2 with `FORCE=1` / `$Force = $true`, then update `commit` in the lock.
+
+## 6. Uninstall
+Script (only folders this repository installed, or unmodified copies of its skills, are removed; use `--force` for modified ones):
+```sh
+python <REPO>/scripts/install.py uninstall --dry-run
+python <REPO>/scripts/install.py uninstall                         # user level, all skills
+python <REPO>/scripts/install.py uninstall --select design/game    # a group or named skills
+python <REPO>/scripts/install.py uninstall --project <PROJECT>
+```
+Manual: delete `<skills folder>/<name>/` for each skill (`Remove-Item -Recurse -Force` or `rm -rf`) and remove its entry from `skills.lock.json` (delete the file when no skills remain). Adapters under `<PROJECT>/.agents/adapters/` and AGENTS.md lines belong to the project; remove them only if the user asks.
+Success: the skill folders are gone and `verify` no longer lists them.
+
+## Failure handling
+| Symptom | Cause | Action |
+| :--- | :--- | :--- |
+| `git` not found | Not installed or not on PATH | Install git, reopen the shell, repeat step 0. |
+| Clone fails (network, authentication) | No access | Report the exact error to the user; do not retry blindly. A local copy of the repository can be used as `<REPO>`. |
+| `pull --ff-only` fails | Local edits or diverged history | Do not reset or discard anything; report and ask. |
+| Python missing or older than 3.9 | Environment | Use the manual commands. |
+| `CONFLICT (differs ...)`, exit 1 | A folder with that name exists with other content (an older version, a local edit, or an unrelated skill with the same name) | Look at the difference; if it is an old version of this skill, repeat with `--force`; if it is unrelated or edited, ask the user. |
+| `no commit yet` / `uncommitted changes`, exit 2 (project) | The pin would not describe a real version | Commit in `<REPO>` (or pull a committed version) and repeat. |
+| Permission denied | Folder not writable | Choose another `--target` or fix permissions; never run with elevated rights unless the user asks. |
+| `verify`: `NAME MISMATCH` | A folder was renamed or copied wrongly | Reinstall that skill with `--force`. |
+| `verify`: `MODIFIED` | The copy was edited after install | Restore it (`--force`) or move the change into the skill upstream or the project's adapter. |
+| `verify`: skill missing | Partial install | Repeat step 2 or 3 for it. |
+| Windows path too long or access denied on `.git` | Deep clone path | Clone closer to the drive root (for example `C:\src\package-skills`). |
+| Agent does not list the skills | The tool scans another folder or needs a restart | Check the tool's skills folder setting; restart the session. The folder layout here is the common `~/.agents/skills/<name>/SKILL.md`. |
+
+## Success criteria in one place
+- Prerequisites: git and (for the script) Python 3.9+ answer `--version`.
+- Repository: `HEAD` hash printed; `design/PRINCIPLES.md` present.
+- User install: each selected skill folder has `SKILL.md` and `references/PRINCIPLES.md`; `verify` exits 0.
+- Project pin: the lock file lists every installed skill with repository URL and a 40-character commit; `verify --project` exits 0.
+- Adapters: filled, registered in AGENTS.md.
+- Update: `verify --against-source` has no warnings. Uninstall: `verify` lists none of the removed skills.

@@ -1,0 +1,25 @@
+# Adapter: keeping-docs-consistent
+
+Copy to `.agents/adapters/keeping-docs-consistent/adapter.md` in the project and fill every line. Keep it under 60 lines; a long routing table goes into a companion file in the same folder.
+
+## Paths
+- Lint rules file: `<path>` (see `assets/lint-rules.example.json` in the skill). Docs root(s) it scans: `<paths>`.
+- Authority order, highest first: `<owner decisions, rule documents, data and code, derived documents, generated files>` with their paths.
+- Generated files and folders: `<paths>`; regenerate with `<commands>`.
+
+## Commands
+- Lint: `<python <skill>/scripts/lint_docs.py --rules <rules file>>`.
+- Checks that guard mirrors: `<test or generator commands>`.
+
+## Routing table
+| Topic | Owner | Must follow | Check |
+| :--- | :--- | :--- | :--- |
+| `<topic>` | `<document>` | `<files>` | `<command>` |
+
+## Rules
+- Mirrors allowed and what holds each equal: `<list>`.
+- Documents or folders that must never contain history narration: `<list>`.
+- Where a retired term may still appear (allow-list policy): `<policy>`.
+
+## See also
+- `<nested AGENTS.md of the docs folders>`.
