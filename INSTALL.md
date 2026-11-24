@@ -11,7 +11,7 @@ What gets installed: the skills in the category folders (today `design/` for gen
 
 Choices to make before you start (ask the user only if the task does not say):
 - Which skills: all (default), one group, or named skills.
-- Where: user level (all projects on this machine), a project (pinned copy), or both. Default: user level; add a project pin when the user wants the project reproducible for other people, CI or remote sessions.
+- Where: a project (pinned copy, the default), user level (all projects on this machine), or both. Default: pin into the project the user is working in; install at user level only when the user asks for it.
 
 The installer `scripts/install.py` (Python 3.9+, standard library) does every step below on Windows, macOS and Linux. Every step also has a manual form, so the script is optional.
 
