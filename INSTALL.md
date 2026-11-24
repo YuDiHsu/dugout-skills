@@ -114,7 +114,7 @@ Success: `<PROJECT>/.agents/skills.lock.json` exists, its `commit` is a 40-chara
 A skill is generic; the project's facts live in `.agents/adapters/<name>/adapter.md`.
 1. Copy `<skill folder>/assets/adapter-template.md` to `<PROJECT>/.agents/adapters/<name>/adapter.md` (`--scaffold-adapters` does this).
 2. Fill every line from the project's repository: manifests, scripts, existing documents. Ask the user once for anything you cannot find. Never invent a path or a command. Keep each adapter short; link to project documents instead of copying them.
-3. Register the skill in the project's root AGENTS.md, one line per skill: `` - `<name>`: <when to read it>. Adapter: `.agents/adapters/<name>/adapter.md`. ``
+3. Register the skill in the nearest AGENTS.md covering the paths it acts on (PRINCIPLES §3.1; the root file only for repository-wide skills), one line per skill: `` - `<name>`: <project-specific trigger>. Adapter: `.agents/adapters/<name>/adapter.md`. ``
 Success: every registered skill has an adapter file without remaining `<placeholder>` text, and AGENTS.md names it.
 
 ## 4. Verify

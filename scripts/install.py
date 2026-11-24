@@ -261,7 +261,7 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
     if pinned and args.scaffold_adapters:
         scaffold(Path(args.path).expanduser().resolve(), [s for s, a, _ in plan if a != "conflict"], args.dry_run)
     if pinned and not args.dry_run:
-        print("\nNext: register each skill in the project's AGENTS.md `## Skills` section and fill its adapter (see INSTALL.md, step 'Adapters').")
+        print("\nNext: register each skill in the nearest AGENTS.md covering the paths it acts on (root only for repository-wide skills) and fill its adapter (see INSTALL.md, step 'Adapters').")
     return 1 if conflicts else 0
 
 
@@ -277,11 +277,9 @@ def scaffold(project: Path, skills: list[Skill], dry: bool) -> None:
             if not dry:
                 adapter.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(template, adapter)
-        desc = re.search(r"^description:\s*(.+)$", (s.path / "SKILL.md").read_text(encoding="utf-8"), re.M)
-        use = re.search(r"(Use [^.]*\.)", desc.group(1)) if desc else None
-        lines.append(f"- `{s.name}`: {use.group(1)[:-1] if use else '<when to read this skill>'}. Adapter: `.agents/adapters/{s.name}/adapter.md`.")
+        lines.append(f"- `{s.name}`: <project-specific trigger>. Adapter: `.agents/adapters/{s.name}/adapter.md`.")
     if lines:
-        print("\nAdd to the project's AGENTS.md (edit the wording to the project):\n## Skills\n" + "\n".join(lines))
+        print("\nEntries to add, each to the nearest AGENTS.md covering the paths the skill acts on (PRINCIPLES §3.1):\n" + "\n".join(lines))
 
 
 # ----------------------------------------------------------------------------------------------- verify
