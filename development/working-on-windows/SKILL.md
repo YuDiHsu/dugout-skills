@@ -1,0 +1,28 @@
+---
+name: working-on-windows
+description: "Avoids the common Windows traps when an agent runs commands or writes scripts on a Windows workstation: PowerShell 5.1 command chaining, UTF-8 with BOM for non-ASCII scripts, the Microsoft Store Python stub, console encoding, shell-based hooks, argument quoting, long paths and line endings. Use when working in a Windows shell, writing PowerShell or hook scripts, or when a command fails only on Windows."
+---
+
+# Working on Windows
+
+Windows shells differ from POSIX shells in ways that break commands silently. Check the trap list before writing commands or scripts for a Windows workstation.
+
+Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §2.1, §2.7, §3.2.
+
+## Project adapter
+Read this skill's entry in the project's AGENTS.md, then the adapter it names (default `.agents/adapters/working-on-windows/adapter.md`). If an item is missing, discover it from the repository (`.gitattributes`, hook configuration, scripts); if it is still unknown, ask the user once. Never invent a path or a command.
+
+Needs from the adapter (template: `assets/adapter-template.md`):
+- The shell and its version, and how Python and tools are run.
+- The line-ending policy.
+- Where agent rules live, if the optional rule is used.
+
+## Steps
+1. Read the trap table: [references/traps.md](references/traps.md).
+2. Write commands for the adapter's shell; prefer the project's package manager over bare interpreters.
+3. Write hooks and helpers in Python, not shell, and set UTF-8 output before printing non-ASCII text.
+4. Save non-ASCII PowerShell scripts as UTF-8 with BOM; optionally install `assets/omp-rules/powershell-utf8-bom.md` into the agent's rules folder.
+5. When a command fails only on Windows, match the symptom against the table before changing code.
+
+## Report back
+Commands or scripts adjusted, which trap applied, and how the fix was verified on Windows.
