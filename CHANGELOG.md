@@ -5,6 +5,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ## [Unreleased]
 
 ### Added
+- posting-issues-and-prs: a platform-neutral skill for naming and labelling issues and pull or merge requests (Conventional Commits style title, `from:<team>` plus one `kind:*` label, survey the repository's conventions first), with an adapter template for platform calls and per-repository values.
 - writing-skills: a skill for writing, generalising, reviewing and revising portable skills, with a SKILL.md template, an adapter template and a review checklist.
 - Every skill's adapter step now reads the adapter and every AGENTS.md from the project root down to the folders it will change (PRINCIPLES §3.2), and validation checks that step.
 - This changelog, backfilled from the repository history, and a roadmap of open work.
