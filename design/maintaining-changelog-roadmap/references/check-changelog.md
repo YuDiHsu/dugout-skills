@@ -10,7 +10,7 @@ Changelog
 - Exactly one `## [Unreleased]`, first among the release headings.
 - Other headings match `## [x.y.z] - YYYY-MM-DD` (optional ` [YANKED]`), valid dates, strictly descending versions and non-increasing dates, no duplicates.
 - Change types are among the six standard ones, once each, in standard order, never empty; entries are one-line `- ` bullets.
-- Every release heading has an https link reference; link references sit together at the bottom.
+- Every release heading has an https link reference (skip with `--no-link-refs`); link references sit together at the bottom.
 
 Roadmap
 - Sections in order, then the optional owner-decision section.
@@ -23,6 +23,7 @@ Roadmap
 | `--entry-script none\|cjk\|latin` | `none` | Require entries to contain that script, to keep entries in the project's language. |
 | `--group-prefixes A,B` | off | Each entry starts with one of the prefixes and a colon (ASCII or full-width). |
 | `--no-intro-links` | links required | Skip the specification links check. |
+| `--no-link-refs` | references required | Skip the link-reference requirement, for a repository with no remote to link to. References that exist must still be https. |
 | `--roadmap-sections` | `Now,Next,Later` | Section headings in order. |
 | `--owner-section NAME` | off | Heading that must exist after the last section. |
 | `--roadmap-fields` | `Status,Goal,Deliverables,Done when,Depends on,Docs` | Required bullet names. |
