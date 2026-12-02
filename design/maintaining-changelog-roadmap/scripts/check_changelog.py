@@ -5,7 +5,8 @@ CHANGELOG: a `# ` title; an intro that links Keep a Changelog 1.1.0 and Semantic
 headings newest first: exactly one `## [Unreleased]` at the top, then `## [x.y.z] - YYYY-MM-DD` (optional ` [YANKED]`)
 in strictly descending version and date order. Under a release only the standard change types, once each, in the
 standard order (Added, Changed, Deprecated, Removed, Fixed, Security), none empty. One entry per line (`- ` bullets).
-Every release heading, `[Unreleased]` included, has an https link reference at the bottom of the file.
+Every release heading, `[Unreleased]` included, has an https link reference at the bottom of the file (skip with
+--no-link-refs for a repository that has no remote to link to).
 
 ROADMAP: the section headings (default Now, Next, Later) in order, then the optional owner-decision section. Every
 `###` item under the sections carries the configured field bullets (`- Field: text`, ASCII or full-width colon), the
@@ -132,7 +133,8 @@ def lint_changelog(text: str, name: str, opts: argparse.Namespace) -> list[str]:
             label = m.group(1)
         url = defs.get(label.lower())
         if url is None:
-            err(no, f"no link reference `[{label}]: <url>` for this heading")
+            if opts.link_refs:
+                err(no, f"no link reference `[{label}]: <url>` for this heading")
         elif not url.startswith("https://"):
             err(no, f"link reference for [{label}] must be an https URL")
     if first_def is not None:
@@ -260,6 +262,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="comma-separated group prefixes; each entry must start with one followed by ':' or '：' (default: no check)")
     p.add_argument("--no-intro-links", dest="intro_links", action="store_false",
                    help="do not require Keep a Changelog 1.1.0 and SemVer 2.0.0 links in the changelog intro")
+    p.add_argument("--no-link-refs", dest="link_refs", action="store_false",
+                   help="do not require a link reference per release heading (for a repository with no remote); references that exist must still be https")
     p.add_argument("--roadmap-sections", default="Now,Next,Later", help="comma-separated section headings in order (default Now,Next,Later)")
     p.add_argument("--owner-section", default="",
                    help="heading of the owner-decision section that must follow the last section (default: not required)")

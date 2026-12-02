@@ -18,7 +18,7 @@ The installer `scripts/install.py` (Python 3.9+, standard library) does every st
 
 ## 0. Prerequisites
 1. `git --version` prints a version. Success: exit status 0.
-2. For the script: `python --version` (Windows may need `py -3 --version`; macOS and Linux may need `python3 --version`) prints 3.9 or newer. Success: version at least 3.9. Without Python, use the manual commands.
+2. For the script: `python --version` (Windows may need `py -3 --version`, or `uv run --no-project python --version` when uv is installed; macOS and Linux may need `python3 --version`) prints 3.9 or newer. Success: version at least 3.9. Without Python, use the manual commands. On Windows `python` may be the Microsoft Store stub, which opens the Store or prints nothing; use `py -3` or `uv run --no-project python` in place of `python` in every command below.
 3. The target folder is writable. Success: you can create the folder in the next step.
 
 If a check fails, see "Failure handling".
@@ -31,7 +31,7 @@ git -C <REPO> pull --ff-only                                         # when it a
 ```
 Success: `git -C <REPO> rev-parse HEAD` prints a 40-character hash, and `<REPO>/PRINCIPLES.md` and `<REPO>/INSTALL.md` exist.
 
-Optional integrity check: `python <REPO>/scripts/validate.py` exits 0 and prints `validation passed: 12 skill(s)`.
+Optional integrity check: `python <REPO>/scripts/validate.py` exits 0 and prints `validation passed: N skill(s)`, N being the number of skills in the repository.
 
 ## 2. Install at the user level
 Target folder, one folder per skill:
@@ -170,6 +170,7 @@ Success: the skill folders are gone and `verify` no longer lists them.
 | Clone fails (network, authentication) | No access | Report the exact error to the user; do not retry blindly. A local copy of the repository can be used as `<REPO>`. |
 | `pull --ff-only` fails | Local edits or diverged history | Do not reset or discard anything; report and ask. |
 | Python missing or older than 3.9 | Environment | Use the manual commands. |
+| Windows: `python` opens the Microsoft Store or prints nothing | `python` is the Store stub | Use `py -3` or `uv run --no-project python` instead. |
 | `CONFLICT (differs ...)`, exit 1 | A folder with that name exists with other content (an older version, a local edit, or an unrelated skill with the same name) | Look at the difference; if it is an old version of this skill, repeat with `--force`; if it is unrelated or edited, ask the user. |
 | `no commit yet` / `uncommitted changes`, exit 2 (project) | The pin would not describe a real version | Commit in `<REPO>` (or pull a committed version) and repeat. |
 | Permission denied | Folder not writable | Choose another `--target` or fix permissions; never run with elevated rights unless the user asks. |

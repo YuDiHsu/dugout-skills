@@ -25,6 +25,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - PRINCIPLES.md moved to the repository root and applies to every category; scripts discover any top-level category folder.
 
 ### Fixed
+- Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
 [Unreleased]: https://github.com/YuDiHsu/package-skills/commits/main
