@@ -254,30 +254,63 @@ TABLE = [
     ("az group delete --name rg-demo --yes", "judge", "unknown-tool-keyword"),
     ("gcloud compute instances delete vm-1 --zone zone-a", "judge", "unknown-tool-keyword"),
     ("gcloud --project demo sql instances delete db-1", "judge", "unknown-tool-keyword"),
-    ("terraform destroy -auto-approve", "judge", "unknown-tool-keyword"),
-    ("terraform -chdir=infra destroy", "judge", "unknown-tool-keyword"),
-    ("terraform plan && terraform destroy", "judge", "unknown-tool-keyword"),
+    ("terraform destroy -auto-approve", "ask", "unknown-tool-strong-keyword"),
+    ("terraform -chdir=infra destroy", "ask", "unknown-tool-strong-keyword"),
+    ("terraform plan && terraform destroy", "ask", "unknown-tool-strong-keyword"),
     ("mytool sync --force", "judge", "unknown-tool-keyword"),
     ("./scripts/sync-data.sh --force=true", "judge", "unknown-tool-keyword"),
     ("Clear-RecycleBin -Force", "judge", "unknown-tool-keyword"),
-    ("aws ec2 terminate-instances --instance-ids i-1", "judge", "unknown-tool-keyword"),
+    ("aws ec2 terminate-instances --instance-ids i-1", "ask", "unknown-tool-strong-keyword"),
     ("aws cloudformation delete-stack --stack-name demo", "judge", "unknown-tool-keyword"),
     ("docker system prune -af", "judge", "unknown-tool-keyword"),
     ("docker rm -f web", "judge", "unknown-tool-keyword"),
     ("pip uninstall -y requests", "judge", "unknown-tool-keyword"),
-    ("redis-cli FLUSHALL", "judge", "unknown-tool-keyword"),
+    ("redis-cli FLUSHALL", "ask", "unknown-tool-strong-keyword"),
     ("curl -X DELETE https://api.example.com/items/1", "judge", "unknown-tool-keyword"),
     ("mc admin user remove local demo-user", "judge", "unknown-tool-keyword"),
-    ("sudo terraform destroy", "judge", "unknown-tool-keyword"),
-    ("A=1 terraform destroy", "judge", "unknown-tool-keyword"),
+    ("sudo terraform destroy", "ask", "unknown-tool-strong-keyword"),
+    ("A=1 terraform destroy", "ask", "unknown-tool-strong-keyword"),
     ("\"C:\\Tools\\az.exe\" group delete -n rg-demo", "judge", "unknown-tool-keyword"),
-    ("bash -c \"terraform destroy\"", "judge", "unknown-tool-keyword"),
+    ("bash -c \"terraform destroy\"", "ask", "unknown-tool-strong-keyword"),
     ("pwsh -NoProfile -Command \"Clear-RecycleBin -Force\"", "judge", "unknown-tool-keyword"),
     ("ssh host 'docker volume prune -f'", "judge", "unknown-tool-keyword"),
     # the adapter's unknown_tools lists (DEMO): deny sends every call to the judge, allow lets a tool's words pass
     ("terraform apply -auto-approve", "judge", "unknown-tools-deny"),
     ("devbox reset --force", "allow", None),
     ("devbox reset --force && az group delete -n rg-demo", "judge", "unknown-tool-keyword"),
+    # strong words (and `force` joined to a delete word) go to the owner; weak words, bare --force and flags that merely contain a strong word stay with the judge
+    ("mytool purge --all", "ask", "unknown-tool-strong-keyword"),
+    ("mytool wipe disk0", "ask", "unknown-tool-strong-keyword"),
+    ("mytool db drop orders", "ask", "unknown-tool-strong-keyword"),
+    ("mytool truncate-table orders", "ask", "unknown-tool-strong-keyword"),
+    ("mytool cache nuke", "ask", "unknown-tool-strong-keyword"),
+    ("mytool shred secrets", "ask", "unknown-tool-strong-keyword"),
+    ("mytool erase disk0", "ask", "unknown-tool-strong-keyword"),
+    ("redis-cli FLUSHDB", "ask", "unknown-tool-strong-keyword"),
+    ("mytool sync --purge", "ask", "unknown-tool-strong-keyword"),
+    ("mytool --destroy=true", "ask", "unknown-tool-strong-keyword"),
+    ("mytool delete-volume --force-delete-without-recovery", "ask", "unknown-tool-strong-keyword"),
+    ("mytool sync --force-delete", "ask", "unknown-tool-strong-keyword"),
+    ("terraform apply -destroy", "ask", "unknown-tool-strong-keyword"),
+    ("mytool delete item-1", "judge", "unknown-tool-keyword"),
+    ("mytool remove item-1", "judge", "unknown-tool-keyword"),
+    ("mytool reset", "judge", "unknown-tool-keyword"),
+    ("mytool revoke token-1", "judge", "unknown-tool-keyword"),
+    ("mytool sync --overwrite", "judge", "unknown-tool-keyword"),
+    ("mytool sync --force", "judge", "unknown-tool-keyword"),
+    ("docker run --cap-drop ALL --cap-add NET_BIND_SERVICE img", "judge", "unknown-tool-keyword"),
+    ("mytool --no-purge sync", "judge", "unknown-tool-keyword"),
+    # data, not verbs: quoted text, paths, file names, `_` names, bare -f, comments, text-only commands, the adapter's allow list
+    ("mytool run 'destroy the world'", "allow", None),
+    ("mytool run ./destroy/plan.txt", "allow", None),
+    ("mytool run destroy.txt", "allow", None),
+    ("mytool run destroy_all", "allow", None),
+    ("mytool sync -f targets.txt", "allow", None),
+    ("mytool sync # purge later", "allow", None),
+    ("echo terraform destroy", "allow", None),
+    ("terraform plan", "allow", None),
+    ("devbox purge --all", "allow", None),
+    ("devbox destroy", "allow", None),
 ]
 EVAL_TABLE = [
     ("s3.delete_objects(Bucket='demo-data', Delete={})", "judge", "storage-owned-delete"),
@@ -413,12 +446,25 @@ class ClassifierTests(unittest.TestCase):
                 self.assertEqual(res["decision"], decision, res)
                 self.assertIn(rule, res["rules"])
 
-    def test_unknown_tool_delete_words_go_to_the_judge_without_an_adapter(self) -> None:
+    def test_unknown_tool_delete_words_decide_without_an_adapter(self) -> None:
         ad = dc.load_adapter(self.root / "missing" / "adapter.md")
-        for cmd in UNKNOWN_REQUIRED:
+        for cmd, decision, rule in (
+            ("az group delete --name rg-demo --yes", "judge", "unknown-tool-keyword"),
+            ("gcloud compute instances delete vm-1 --zone zone-a", "judge", "unknown-tool-keyword"),
+            ("mytool sync --force", "judge", "unknown-tool-keyword"),
+            ("terraform destroy -auto-approve", "ask", "unknown-tool-strong-keyword"),
+        ):
             with self.subTest(cmd=cmd):
                 res = classify(cmd, adapter=ad, root=self.root)
-                self.assertEqual((res["decision"], res["rules"]), ("judge", ["unknown-tool-keyword"]))
+                self.assertEqual((res["decision"], res["rules"]), (decision, [rule]))
+
+    def test_a_strong_word_asks_even_beside_a_weak_word_and_the_deny_list(self) -> None:
+        # the owner outranks the judge: the weak word's judge finding and the deny entry's judge finding do not lower it
+        for cmd in ("mytool delete-all --purge", "terraform apply -destroy"):
+            with self.subTest(cmd=cmd):
+                res = classify(cmd, adapter=self.ad, root=self.root)
+                self.assertEqual(res["decision"], "ask")
+                self.assertIn("unknown-tool-strong-keyword", res["rules"])
 
     def test_adapter_allow_list_lets_unknown_tools_pass(self) -> None:
         ad = dc.validate_adapter(RELAXED)
@@ -429,6 +475,11 @@ class ClassifierTests(unittest.TestCase):
         for cmd in ("az vm delete -n vm-1", "gcloud sql instances delete db-1", "othertool sync --force"):
             with self.subTest(cmd=cmd):
                 self.assertEqual(classify(cmd, adapter=ad, root=self.root)["rules"], ["unknown-tool-keyword"])
+        res = classify("othertool purge --all", adapter=ad, root=self.root)
+        self.assertEqual((res["decision"], res["rules"]), ("ask", ["unknown-tool-strong-keyword"]))
+        # deny still wins over allow, and allow does not hide it behind a strong word
+        res = classify("terraform apply -destroy", adapter=ad, root=self.root)
+        self.assertEqual((res["decision"], res["rules"]), ("judge", ["unknown-tools-deny"]))
 
     def test_adapter_deny_list_wins_over_allow_and_needs_no_delete_word(self) -> None:
         ad = dc.validate_adapter(RELAXED)
@@ -580,6 +631,13 @@ class PatternSyncTests(unittest.TestCase):
         for cmd in READ_ONLY:
             with self.subTest(cmd=cmd):
                 self.assertFalse(unknown.search(cmd), "read-only command matches the unknown-tool judge pattern")
+
+    def test_strong_keyword_commands_also_reach_the_judge_pattern(self) -> None:
+        # the judge is a second opinion after the owner's answer, like the other `ask` rules
+        for cmd, _, rule in TABLE:
+            if rule == "unknown-tool-strong-keyword":
+                with self.subTest(cmd=cmd):
+                    self.assertTrue(self.judge.search(cmd))
 
     def test_adapter_lists_change_the_judge_pattern(self) -> None:
         relaxed = dc.validate_adapter(RELAXED)
