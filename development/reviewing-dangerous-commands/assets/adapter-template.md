@@ -17,6 +17,7 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
   "sql": {"protected_databases": ["<database name>"]},
   "kafka": {"owned_topics": ["<topic or glob this project owns>"], "protected_topics": ["<topic it must never touch>"]},
   "qdrant": {"owned_collections": ["<collection or glob this project owns>"], "protected_collections": ["<collection it must never touch>"]},
+  "unknown_tools": {"allow": [], "deny": []},
   "rules": []
 }
 ```
@@ -24,6 +25,11 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
 ## Rules (optional, in the json block above)
 - Each rule: `{"id": "<kebab-id>", "pattern": "<portable regex, case-insensitive>", "decision": "allow|judge|ask|block", "why": "<reason shown to the agent>", "use": "<the supported command, optional>"}`.
 - `allow` lowers `judge` and `ask` findings in the matching command segment; it never lifts a `block`.
+
+## Unknown-tool lists (optional, in the json block above)
+- A command whose tool the classifier does not model goes to the judge when it carries a delete or write word (`delete`, `destroy`, `--force`, ...).
+- `allow`: plain command words such as `"terraform"` or `"az group"` whose delete words may pass in this project (a local dev tool, a test runner). Each entry is a prefix of the command's words. Ask the owner before adding one.
+- `deny`: plain command words such as `"terraform apply"` that go to the judge on every call, with or without a delete word. Deny wins over allow. For `ask` or `block`, write a rule instead.
 
 ## Where things live
 - Extension: `.omp/extensions/danger-review.ts`; judge rule: `.omp/config.yml` (`toolInterceptor`); log: `.omp/logs/danger-review.jsonl`.

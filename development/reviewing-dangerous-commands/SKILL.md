@@ -1,6 +1,6 @@
 ---
 name: reviewing-dangerous-commands
-description: "Reviews the shell commands and code cells an agent is about to run and sorts each into allow, judge, ask the owner, or block: reads pass anywhere, writes and deletes inside the project's own scope go to a judge model, and Secret reads, exec into foreign pods, writes outside the project and clear-cut destruction go to the owner or are refused. Ships an omp extension, a classifier and a generated judge rule, all driven by a per-project adapter that lists what the project owns and protects. Use when setting up or changing command review for an agent, when a read-only oc or kubectl command is wrongly escalated, when a dangerous command slipped through, or when deciding which commands a judge model should see."
+description: "Reviews the shell commands and code cells an agent is about to run and sorts each into allow, judge, ask the owner, or block: reads pass anywhere, writes and deletes inside the project's own scope go to a judge model, a delete word in a command whose tool the classifier does not model (az, gcloud compute, terraform, an in-house CLI) goes to the judge too, and Secret reads, exec into foreign pods, writes outside the project and clear-cut destruction go to the owner or are refused. Ships an omp extension, a classifier and a generated judge rule, all driven by a per-project adapter that lists what the project owns and protects. Use when setting up or changing command review for an agent, when a read-only oc or kubectl command is wrongly escalated, when a dangerous command slipped through, or when deciding which commands a judge model should see."
 ---
 
 # Reviewing dangerous commands
@@ -17,6 +17,7 @@ Needs from the adapter (template: `assets/adapter-template.md`, worked example: 
 - Owned Kubernetes namespaces (globs allowed), protected objects inside them, extra cluster-scoped kinds.
 - Protected git branches, protected project paths, owned and protected buckets, protected databases, owned and protected Kafka topics and Qdrant collections (each key is optional).
 - Project rules: a regex, a decision (`allow`, `judge`, `ask`, `block`), a reason, optionally the supported command.
+- Unknown-tool lists (optional): `unknown_tools.allow`, command words such as `terraform` or `az group` whose delete words may pass, and `unknown_tools.deny`, command words such as `terraform apply` that always go to the judge.
 
 Without an adapter nothing is owned: every write outside the project folder goes to the owner and reads still pass.
 
@@ -24,7 +25,7 @@ Without an adapter nothing is owned: every write outside the project folder goes
 | Decision | Meaning | Who decides |
 | :--- | :--- | :--- |
 | `allow` | reads in any namespace, `-A` and cluster-scoped kinds; work in temp folders | nobody, no judge call |
-| `judge` | a write or delete inside the project's own scope | the harness's judge model |
+| `judge` | a write or delete inside the project's own scope; a delete or write word (`delete`, `destroy`, `terminate-instances`, `--force`, ...) in a command whose tool the classifier does not model | the harness's judge model |
 | `ask` | Secret reads outside owned namespaces or of Secret values; exec, rsh, cp, port-forward, attach into pods outside owned namespaces; writes outside owned scope; cluster-scoped writes; protected objects | the owner |
 | `block` | force-push to or deleting a protected branch, `delete -A`, removing the root or home folder, a project `block` rule | nobody, refused |
 
@@ -39,13 +40,13 @@ In `scripts/` (Python 3.9+, standard library only, `--help`):
 1. Read the adapter. If it is missing, copy `assets/adapter-template.md` to the adapter path and fill it from the project. Success: `python <skill folder>/scripts/danger_classify.py check-adapter` exits 0.
 2. Install the pinned skill in the project, then copy `assets/omp-extension/danger-review.ts` to `.omp/extensions/danger-review.ts`. Success: omp lists the extension on the next start.
 3. Generate the judge rule: `python <skill folder>/scripts/danger_classify.py judge-rule` and merge its `toolInterceptor` block into the project's `.omp/config.yml`. Setting `toolInterceptor.rules` replaces omp's built-in judge rules for the project. Success: `danger_classify.py --check .omp/config.yml judge-rule` exits 0.
-4. Run the tests, then try the project's own cases with `danger_classify.py explain <command>`: a read-only `get -A` is `allow`, a Secret read outside the owned namespaces is `ask`, a delete in a foreign namespace is `ask`, a force-push to a protected branch is `block`.
+4. Run the tests, then try the project's own cases with `danger_classify.py explain <command>`: a read-only `get -A` is `allow`, a Secret read outside the owned namespaces is `ask`, a delete in a foreign namespace is `ask`, a force-push to a protected branch is `block`, `terraform destroy` (a tool the classifier does not model) is `judge`.
 5. Prove the judge as in [references/judge-wiring.md](references/judge-wiring.md): a borderline command makes a recorded judge request, a safe one makes none, a dangerous one is blocked before any judge.
-6. After editing the adapter, regenerate the judge rule and repeat step 3's check; a stale rule exits 1.
+6. After editing the adapter or re-pinning a newer skill, regenerate the judge rule and repeat step 3's check; a stale rule exits 1.
 
 ## Rules
 - Reads are never escalated for being reads. Escalate only Secret values or foreign Secrets, and pod access outside owned namespaces. Reason: an over-eager reviewer teaches people to approve without reading.
-- Ask the user before lowering any `ask` or `block` rule in the adapter. An `allow` rule never lifts a `block`.
+- Ask the user before lowering any `ask` or `block` rule in the adapter, and before adding to `unknown_tools.allow`. An `allow` rule never lifts a `block`.
 - Never put credentials in the adapter or the log; the log redacts secret-looking values, but the adapter is committed.
 - Judge rules fail open (no judge model, or a failed request, does not block). Do not rely on the judge for anything the classifier can decide.
 - The judge does not see the owner's approval: an approved `ask` command may still be refused by the judge rule when its text matches the pattern. Report that to the owner.
