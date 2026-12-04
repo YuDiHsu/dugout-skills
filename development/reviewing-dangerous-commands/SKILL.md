@@ -15,7 +15,7 @@ First read the adapter (default `.agents/adapters/reviewing-dangerous-commands/a
 Needs from the adapter (template: `assets/adapter-template.md`, worked example: `assets/adapter-example.md`):
 - Who decides escalated commands (`owner`).
 - Owned Kubernetes namespaces (globs allowed), protected objects inside them, extra cluster-scoped kinds.
-- Protected git branches, protected project paths, owned and protected buckets, protected databases.
+- Protected git branches, protected project paths, owned and protected buckets, protected databases, owned and protected Kafka topics and Qdrant collections (each key is optional).
 - Project rules: a regex, a decision (`allow`, `judge`, `ask`, `block`), a reason, optionally the supported command.
 
 Without an adapter nothing is owned: every write outside the project folder goes to the owner and reads still pass.

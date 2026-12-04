@@ -37,6 +37,8 @@ DEMO = {
     "filesystem": {"protected_paths": ["data/raw"]},
     "storage": {"owned_buckets": ["demo-data"], "protected_buckets": ["shared-backups"]},
     "sql": {"protected_databases": ["billing"]},
+    "kafka": {"owned_topics": ["demo.*"], "protected_topics": ["demo.audit", "shared-events"]},
+    "qdrant": {"owned_collections": ["demo_*"], "protected_collections": ["shared_index"]},
     "rules": [
         {"id": "no-prod-deploy", "pattern": r"deploy\.sh\s+--env\s+prod", "decision": "ask", "why": "production deploys need the owner", "use": "deploy.sh --env staging"},
         {"id": "reindex-judge", "pattern": r"\breindex\.sh\b", "decision": "judge", "why": "reindexing rewrites the search index"},
@@ -185,6 +187,48 @@ TABLE = [
     ("wipe-all", "block", "no-wipe"),
     ("oc -n other delete pod tmp-1", "allow", None),
     ("git push --force origin main && echo wipe-all", "block", "git-force-protected"),
+    # database-style cluster kind is namespaced, not cluster-wide
+    ("oc -n demo-app delete clusters.db.example.io demo-db-restore-test", "judge", "k8s-owned-write"),
+    ("oc get clusters.db.example.io -A", "allow", None),
+    ("oc -n demo-app get secret db -o go-template='{{.data}}'", "ask", "k8s-secret-values"),
+    # table-format maintenance and inline interpreter code
+    ("psql -c 'CALL demo.system.expire_snapshots(table => 1)'", "judge", "sql-destructive"),
+    ("python -c \"run('CALL demo.system.remove_orphan_files(table => 1)')\"", "judge", "sql-destructive"),
+    ("uv run python -c \"q('DROP DATABASE x')\"", "ask", "sql-drop-database"),
+    ("python -c \"print('DROP TABLE x')\"", "judge", "sql-destructive"),
+    ("python script.py 'DROP TABLE x'", "allow", None),
+    # tool caches rebuild themselves
+    ("rm -rf .pytest_cache", "allow", None),
+    ("rm -rf src/pkg/__pycache__", "allow", None),
+    # object-storage writes and bucket creation
+    ("aws s3 cp x.bin s3://shared-backups/x.bin", "ask", "storage-protected"),
+    ("aws s3 cp x.bin s3://other/x.bin", "ask", "storage-foreign-write"),
+    ("aws s3 cp x.bin s3://demo-data/x.bin", "allow", None),
+    ("aws s3 cp s3://other/x.bin ./x.bin", "allow", None),
+    ("aws s3 mb s3://new-bucket", "ask", "storage-foreign-write"),
+    ("aws s3api put-object --bucket other --key k --body f", "ask", "storage-foreign-write"),
+    ("aws s3 cp x.bin s3://$BUCKET/x.bin", "ask", "storage-unknown-bucket"),
+    ("mc cp x.bin local/other/x.bin", "ask", "storage-foreign-write"),
+    ("rclone copy ./x remote:other/x", "ask", "storage-foreign-write"),
+    # kafka
+    ("kafka-topics --bootstrap-server b:9092 --delete --topic demo.dlq", "judge", "kafka-owned-change"),
+    ("kafka-topics --bootstrap-server b:9092 --delete --topic shared-events", "ask", "kafka-protected"),
+    ("kafka-topics --bootstrap-server b:9092 --delete --topic other.topic", "ask", "kafka-foreign"),
+    ("kafka-configs --bootstrap-server b:9092 --alter --entity-name other.topic --add-config x=1", "ask", "kafka-foreign"),
+    ("echo x | kafka-console-producer --bootstrap-server b:9092 --topic shared-events", "ask", "kafka-protected"),
+    ("echo x | kafka-console-producer --bootstrap-server b:9092 --topic demo.in", "allow", None),
+    ("kafka-topics --bootstrap-server b:9092 --list", "allow", None),
+    ("kafka-console-consumer --bootstrap-server b:9092 --topic shared-events --from-beginning", "allow", None),
+    # qdrant over REST
+    ("curl -X DELETE http://vec:6333/collections/shared_index", "ask", "qdrant-protected"),
+    ("curl -X DELETE http://vec:6333/collections/other", "ask", "qdrant-foreign"),
+    ("curl -X DELETE http://vec:6333/collections/demo_chunks", "judge", "qdrant-owned-delete"),
+    ("curl -X POST http://vec:6333/collections/demo_chunks/points/delete -d @x.json", "judge", "qdrant-owned-delete"),
+    ("curl -X PUT http://vec:6333/collections/shared_index/points -d @x.json", "ask", "qdrant-protected"),
+    ("curl -X PUT http://vec:6333/collections/demo_chunks/points -d @x.json", "allow", None),
+    ("curl -X POST http://vec:6333/collections/shared_index/points/search -d @q.json", "allow", None),
+    ("curl http://vec:6333/collections/shared_index", "allow", None),
+    ("curl -X POST http://vec:6333/collections/aliases -d @a.json", "ask", "qdrant-alias"),
 ]
 EVAL_TABLE = [
     ("s3.delete_objects(Bucket='demo-data', Delete={})", "judge", "storage-owned-delete"),
@@ -196,6 +240,16 @@ EVAL_TABLE = [
     ("cur.execute('DELETE FROM t')", "judge", "sql-destructive"),
     ("cur.execute('DROP DATABASE x')", "ask", "sql-drop-database"),
     ("print('kubectl delete ns x')", "allow", None),
+    ("client.delete_collection('shared_index')", "ask", "qdrant-protected"),
+    ("client.delete_collection(collection_name='demo_old')", "judge", "qdrant-owned-delete"),
+    ("client.upsert(collection_name='other', points=p)", "ask", "qdrant-foreign"),
+    ("client.upsert(collection_name='demo_chunks', points=p)", "allow", None),
+    ("admin.delete_topics(['shared-events'])", "ask", "kafka-protected"),
+    ("producer.produce('demo.in', b'x')", "allow", None),
+    ("s3.put_object(Bucket='other', Key='k', Body=b'x')", "ask", "storage-foreign-write"),
+    ("s3.put_object(Bucket='demo-data', Key='k', Body=b'x')", "allow", None),
+    ("s3.put_object(Bucket=name, Key='k', Body=b'x')", "judge", "storage-unknown-write"),
+    ("run('CALL demo.system.expire_snapshots(table => 1)')", "judge", "sql-destructive"),
     ("x = 1 + 1", "allow", None),
 ]
 
@@ -238,6 +292,28 @@ class ClassifierTests(unittest.TestCase):
                 self.assertEqual(res["decision"], decision, res)
                 if rule:
                     self.assertIn(rule, res["rules"])
+
+    def test_load_of_a_file_reviews_the_file_not_the_command(self) -> None:
+        (self.root / "danger.py").write_text("s3.delete_objects(Bucket='other', Delete={})\n", encoding="utf-8")
+        (self.root / "fine.py").write_text("x = 1\n", encoding="utf-8")
+        res = classify("%load danger.py", tool="eval", adapter=self.ad, root=self.root)
+        self.assertEqual((res["decision"], res["rules"]), ("ask", ["storage-foreign"]))
+        self.assertEqual(classify("%load fine.py", tool="eval", adapter=self.ad, root=self.root)["decision"], "allow")
+        missing = classify("%load nope.py", tool="eval", adapter=self.ad, root=self.root)
+        self.assertEqual((missing["decision"], missing["rules"]), ("ask", ["eval-load-unreadable"]))
+
+    def test_an_unexpected_error_fails_closed_to_ask(self) -> None:
+        res = dc.classify("bash", "oc get pods", {"owner": "o"}, self.root)  # an adapter missing its sections
+        self.assertEqual((res["decision"], res["rules"], res["owner"]), ("ask", ["classifier-error"], "o"))
+
+    def test_adapter_lists_for_kafka_and_qdrant_are_validated(self) -> None:
+        ad = dc.validate_adapter({"kafka": {"owned_topics": ["a.*"]}, "qdrant": {"protected_collections": ["x"]}})
+        self.assertEqual(ad["kafka"]["owned_topics"], ["a.*"])
+        self.assertEqual(ad["qdrant"]["protected_collections"], ["x"])
+        for bad, expect in (({"kafka": {"topics": []}}, "kafka: unknown key(s) topics"), ({"qdrant": {"owned_collections": "x"}}, "qdrant.owned_collections must be a list")):
+            with self.assertRaises(dc.AdapterError) as ctx:
+                dc.validate_adapter(bad)
+            self.assertIn(expect, str(ctx.exception))
 
     def test_a_storage_rm_is_not_read_as_a_file_system_rm(self) -> None:
         res = classify("aws s3 rm s3://demo-data/x --recursive", adapter=self.ad, root=self.root)
