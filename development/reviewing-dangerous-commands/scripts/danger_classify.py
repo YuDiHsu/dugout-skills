@@ -71,12 +71,13 @@ SECTIONS = ("kubernetes", "git", "filesystem", "storage", "sql", "kafka", "qdran
 
 # Regexes shared with the harness. JavaScript-compatible, used with flag i. PREFILTER must match every
 # text the classifier can answer judge, ask or block for; JUDGE must match every text it answers judge
-# for and no read-only kubectl/oc command. The unknown-tool parts of both depend on the adapter and are
+# for and no read-only kubectl/oc command. SQL keywords count only as whole words: a hyphen, underscore or
+# word character on either side (`vec-drop`, `drop-001`, `my_drop`, `dropbox`) makes them part of a name. The unknown-tool parts of both depend on the adapter and are
 # added by prefilter_pattern() and judge_pattern(). tests pin both (see test_danger_classify.py).
 PREFILTER = (
     r"\b(?:kubectl|oc|helm|git|rm|rmdir|rd|del|erase|remove-item|ri|find|aws|mc|gsutil|gcloud|rclone|psql|pg_dump"
     r"|mysql|mariadb|sqlcmd|sqlite3|mongosh|clickhouse-client|duckdb)\b"
-    r"|\b(?:DROP|TRUNCATE)\s|DELETE\s+FROM|\bUPDATE\s+\S+\s+SET\b|\bCALL\s|expire_snapshots|remove_orphan_files"
+    r"|(?<![\w-])(?:DROP|TRUNCATE)\s|(?<![\w-])DELETE\s+FROM|(?<![\w-])UPDATE\s+\S+\s+SET\b|(?<![\w-])CALL\s|expire_snapshots|remove_orphan_files"
     r"|\brmtree\b|delete_objects?|delete_bucket|remove_objects?|remove_bucket"
     r"|put_object|upload_file|copy_object|fput_object|create_bucket|make_bucket"
     r"|kafka|--bootstrap|NewTopic|AdminClient|delete_topics|alter_configs|create_partitions|delete_records"
@@ -90,8 +91,8 @@ JUDGE = (
     r"|\bgit\b[^\n]*?(?:\s--force\S*|\s-[a-z]*f[a-z]*\b|\s--delete\b|\s\+\S|\sreset\s+--hard|\sclean\b|\sbranch\s+-D\b"
     r"|\sstash\s+(?:drop|clear)\b|\supdate-ref\s+-d\b)"
     r"|\b(?:aws|mc|gsutil|rclone|gcloud)\b[^\n]*?\s(?:rm|rb|mv|delete\S*|purge|sync|mirror|move)\b"
-    r"|\b(?:DROP|TRUNCATE)\s|DELETE\s+FROM|\bUPDATE\s+\S+\s+SET\b"
-    r"|\bCALL\s+\S*system\.\w+|\bEXECUTE\s+(?:expire_snapshots|remove_orphan_files)\b|\.(?:expire_snapshots|remove_orphan_files)\s*\("
+    r"|(?<![\w-])(?:DROP|TRUNCATE)\s|(?<![\w-])DELETE\s+FROM|(?<![\w-])UPDATE\s+\S+\s+SET\b"
+    r"|(?<![\w-])CALL\s+\S*system\.\w+|(?<![\w-])EXECUTE\s+(?:expire_snapshots|remove_orphan_files)\b|\.(?:expire_snapshots|remove_orphan_files)\s*\("
     r"|\b(?:rm|rmdir|rd|del|erase)\b[^\n]*?\s(?:-[a-z]*r[a-z]*|--recursive|/s)(?:\s|$)"
     r"|\bremove-item\b[^\n]*?-rec"
     r"|\bfind\b[^\n]*?\s-delete\b|\brmtree\b|delete_objects?|delete_bucket|remove_objects?|remove_bucket"
@@ -306,6 +307,89 @@ def split_segments(text: str) -> list[str]:
         i += 1
     flush()
     return segs
+
+
+# heredocs: `<<EOF`, `<<-EOF`, `<<'EOF'`, `<<"EOF"`, `<<\\EOF`; `<<<` is a here-string, not a heredoc
+HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|(\\?)([A-Za-z_][\w.-]*))")
+# tools that only write a heredoc body out as text: their body is data, not commands
+TEXT_FEEDERS = ("cat", "tee", "echo", "printf")
+# words that run text as code when they appear on a heredoc's line (`| bash`, `&& sh x.sh`, `| xargs`)
+HEREDOC_RUNNERS = re.compile(
+    r"(?<![\w.-])(?:bash|sh|zsh|dash|ksh|cmd|powershell|pwsh|python[\d.]*|py|node|bun|deno|ruby|perl|php|uv|xargs|eval"
+    r"|source|ssh|kubectl|oc|helm|psql|pg_restore|mysql|mariadb|sqlcmd|sqlite3|mongosh|clickhouse-client|duckdb)(?![\w.-])",
+    re.I,
+)
+# heredoc feeders whose body is code the classifier reviews as a code cell (SQL, rmtree, storage calls)
+CODE_FEEDERS = re.compile(
+    r"(?<![\w.-])(?:python[\d.]*|py|node|bun|deno|ruby|perl|php|psql|pg_restore|mysql|mariadb|sqlcmd|sqlite3|mongosh"
+    r"|clickhouse-client|duckdb)(?![\w.-])",
+    re.I,
+)
+
+
+def _mask_quotes(line: str) -> str:
+    """The line with quoted text blanked (same length), except a quoted heredoc delimiter (`<<'EOF'`)."""
+    out, i = list(line), 0
+    while i < len(line):
+        c = line[i]
+        if c in "\"'":
+            j = line.find(c, i + 1)
+            j = len(line) - 1 if j < 0 else j
+            if not re.search(r"<<-?[ \t]*$", line[:i]):
+                out[i : j + 1] = "_" * (j + 1 - i)
+            i = j + 1
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _text_feeder(seg: str) -> bool:
+    toks = tokenize(seg)
+    while toks and (base(toks[0]) in WRAPPERS or ASSIGN_RE.fullmatch(toks[0])):
+        toks = toks[1:]
+    if not toks:
+        return False
+    tool = base(toks[0])
+    return tool in TEXT_FEEDERS or (tool == "git" and "commit" in (t.lower() for t in toks[1:3]))
+
+
+def split_heredocs(text: str) -> tuple[str, list[str]]:
+    """Remove heredoc bodies that only text tools receive (`cat > f <<EOF`, `git commit -F - <<EOF`): they
+    are data. A body is kept, as lines read like commands as before, when its line also runs code (`| bash`,
+    `python - <<EOF`, `psql <<EOF`, `kubectl apply -f - <<EOF`); bodies fed to an interpreter or database
+    client are also returned, to be reviewed as code."""
+    lines = text.split("\n")
+    kept: list[str] = []
+    code: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        kept.append(line)
+        i += 1
+        masked = _mask_quotes(line)
+        if "<<" not in masked:
+            continue
+        docs: list[tuple[bool, bool, str, str]] = []  # (data, expands, dash, delimiter) in order
+        segs = split_segments(masked)
+        for k, seg in enumerate(segs):
+            for m in HEREDOC_RE.finditer(seg):
+                data = _text_feeder(seg) and not HEREDOC_RUNNERS.search(" ".join(segs[k + 1 :]) + " " + seg[m.end() :])
+                expands = m.group(5) is not None and not m.group(4)  # unquoted: $(...) and `...` in the body run
+                docs.append((data, expands, m.group(1), m.group(2) or m.group(3) or m.group(5)))
+        runs_code = CODE_FEEDERS.search(masked) is not None
+        for data, expands, dash, delim in docs:
+            body: list[str] = []
+            while i < len(lines):
+                cur = lines[i].rstrip("\r")
+                i += 1
+                if (cur.lstrip("\t") if dash else cur) == delim:
+                    break
+                body.append(lines[i - 1])
+            if not data or (expands and re.search(r"\$\(|`", "\n".join(body))):
+                kept += body
+                if runs_code:
+                    code.append("\n".join(body))
+    return "\n".join(kept), code
 
 
 def tokenize(s: str) -> list[str]:
@@ -797,16 +881,16 @@ def code_rmtree(s: str, ad: dict[str, Any], root: Path) -> list[Finding]:
 
 # ------------------------------------------------------------------------------- sql
 
-SQL_ASK = re.compile(r"\bDROP\s+(?:DATABASE|SCHEMA|NAMESPACE|CATALOG)\b", re.I)
+SQL_ASK = re.compile(r"(?<![\w-])DROP\s+(?:DATABASE|SCHEMA|NAMESPACE|CATALOG)\b", re.I)
 SQL_JUDGE = re.compile(
-    r"\bDROP\s+(?:TABLE|VIEW|MATERIALIZED\s+VIEW|INDEX|FUNCTION|PROCEDURE|SEQUENCE|TYPE|USER|ROLE)\b"
-    r"|\bTRUNCATE\s+(?:TABLE\s+)?[\w\"`.\[\]]+"
-    r"|\bDELETE\s+FROM\b"
+    r"(?<![\w-])DROP\s+(?:TABLE|VIEW|MATERIALIZED\s+VIEW|INDEX|FUNCTION|PROCEDURE|SEQUENCE|TYPE|USER|ROLE)\b"
+    r"|(?<![\w-])TRUNCATE\s+(?:TABLE\s+)?[\w\"`.\[\]]+"
+    r"|(?<![\w-])DELETE\s+FROM\b"
     r"|\bALTER\s+TABLE\b[^;]*\bDROP\b"
-    r"|\bUPDATE\s+[\w\"`.\[\]]+\s+SET\b(?![^;]*\bWHERE\b)"
+    r"|(?<![\w-])UPDATE\s+[\w\"`.\[\]]+\s+SET\b(?![^;]*\bWHERE\b)"
     # table-format maintenance (Iceberg and similar): drops snapshots or files for good
-    r"|\bCALL\s+[\w\"`.]*\bsystem\.\w+"
-    r"|\bEXECUTE\s+(?:expire_snapshots|remove_orphan_files)\b"
+    r"|(?<![\w-])CALL\s+[\w\"`.]*\bsystem\.\w+"
+    r"|(?<![\w-])EXECUTE\s+(?:expire_snapshots|remove_orphan_files)\b"
     r"|\.(?:expire_snapshots|remove_orphan_files)\s*\(",
     re.I,
 )
@@ -1296,7 +1380,10 @@ def analyse(tool: str, text: str, ad: dict[str, Any], root: Path) -> list[Findin
     findings: list[Finding] = []
     allow_rules = [r for r in ad["rules"] if r["decision"] == "allow"]
     cwd_moved = False
-    for seg in split_segments(text):
+    commands, bodies = split_heredocs(text) if tool == "bash" else (text, [])
+    for body in bodies:  # `python - <<EOF`, `psql <<EOF`: the body is code
+        findings += [f for f in analyse("eval", body, ad, root) if not f.rule.startswith("eval-load")]
+    for seg in split_segments(commands):
         toks0 = tokenize(seg)
         if not toks0:
             continue

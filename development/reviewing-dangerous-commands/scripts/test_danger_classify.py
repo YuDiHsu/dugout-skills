@@ -311,6 +311,29 @@ TABLE = [
     ("terraform plan", "allow", None),
     ("devbox purge --all", "allow", None),
     ("devbox destroy", "allow", None),
+    # heredoc bodies and messages for text-only tools are data; bodies fed to a shell, interpreter or client are not
+    ("git commit -F - <<'EOF'\nfix: drop stale rows\n\nNothing to destroy or purge.\nEOF", "allow", None),
+    ("git commit -m 'drop the purge step'", "allow", None),
+    ("cat >> notes.md <<EOF\nDROP TABLE users;\nwe purge caches\nEOF", "allow", None),
+    ("tee out.txt <<-EOF\n\tmytool wipe disk0\n\tEOF", "allow", None),
+    ("cat > plan.md <<'EOF'\n$(mytool purge)\nEOF", "allow", None),
+    ("cat > plan.md <<EOF\n$(mytool purge --all)\nEOF", "ask", "unknown-tool-strong-keyword"),
+    ("cat <<EOF | bash\nterraform destroy\nEOF", "ask", "unknown-tool-strong-keyword"),
+    ("cat > run.sh <<EOF && bash run.sh\nmytool purge --all\nEOF", "ask", "unknown-tool-strong-keyword"),
+    ("bash <<EOF\nterraform destroy -auto-approve\nEOF", "ask", "unknown-tool-strong-keyword"),
+    ("cat > notes.md <<EOF\npurge\nEOF\nmytool wipe disk0", "ask", "unknown-tool-strong-keyword"),
+    ("python - <<'EOF'\nimport sqlite3\nsqlite3.connect('x.db').execute('DROP TABLE x')\nEOF", "judge", "sql-destructive"),
+    ("psql <<EOF\nDROP TABLE x;\nEOF", "judge", "sql-destructive"),
+    ("psql -c 'DROP TABLE x'", "judge", "sql-destructive"),
+    ("kubectl apply -f - <<EOF\nkind: ConfigMap\nmetadata:\n  name: x\n  namespace: other\nEOF", "ask", None),
+    # SQL keywords count only as whole words; a strong word in a name still goes to the owner by the keyword rule
+    ("uv run python scripts/job_submit.py manifests/job/docproc.yaml -- vec-drop --setting eg2-768-001 --confirm <collection> --run-id drop-001", "ask", "unknown-tool-strong-keyword"),
+    ("psql -c 'select 1' -v name=vec-drop", "allow", None),
+    ("psql -c 'drop table x'", "judge", "sql-destructive"),
+    ("psql -c 'select 1;DROP TABLE x'", "judge", "sql-destructive"),
+    ("psql -c 'TRUNCATE x'", "judge", "sql-destructive"),
+    ("psql -c 'DROP SCHEMA s'", "ask", "sql-drop-database"),
+    ("psql -c \"select 1\nDROP DATABASE d\"", "ask", "sql-drop-database"),
 ]
 EVAL_TABLE = [
     ("s3.delete_objects(Bucket='demo-data', Delete={})", "judge", "storage-owned-delete"),
@@ -652,6 +675,29 @@ class PatternSyncTests(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertTrue(judge.search(cmd))
                 self.assertTrue(prefilter.search(cmd))
+
+    def test_sql_keywords_in_the_judge_pattern_are_whole_words(self) -> None:
+        sql_part = re.compile(dc.JUDGE, re.I)
+        prefilter_part = re.compile(dc.PREFILTER, re.I)
+        names = (
+            "uv run python scripts/job_submit.py manifests/job/docproc.yaml -- vec-drop --setting eg2-768-001 --confirm <collection> --run-id drop-001",
+            "mytool vec-drop x", "mytool drop-active x", "docker run --cap-drop ALL img", "mytool no-drop x",
+            "mytool my_drop x", "mytool dropbox x", "mytool re-truncate x", "mytool vec-delete from x",
+            "mytool auto-update x set y", "mytool re-call x system.y",
+        )
+        for cmd in names:
+            with self.subTest(cmd=cmd):
+                self.assertFalse(sql_part.search(cmd))
+                self.assertFalse(prefilter_part.search(cmd))
+        sql = (
+            "DROP TABLE t", "drop table t", "DROP SCHEMA s", "DROP DATABASE d", "TRUNCATE TABLE t", "TRUNCATE x",
+            "psql -c 'select 1;DROP TABLE t'", "psql -c \"x\nDROP TABLE t\"", "psql -c 'DROP TABLE t'",
+            "DELETE FROM t", "UPDATE t SET a = 1", "CALL cat.system.expire_snapshots('t')",
+        )
+        for cmd in sql:
+            with self.subTest(cmd=cmd):
+                self.assertTrue(sql_part.search(cmd))
+                self.assertTrue(prefilter_part.search(cmd))
 
     def test_patterns_compile_as_javascript_regexes(self) -> None:
         node = shutil.which("node")

@@ -28,6 +28,7 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
 
 ## Unknown-tool lists (optional, in the json block above)
 - A command whose tool the classifier does not model goes to the judge when it carries a weak delete or write word (`delete`, `remove`, `--force`, ...) and to the owner when it carries a strong one (`destroy`, `purge`, `wipe`, `drop`, ...).
+- Heredoc bodies and commit messages that only `cat`, `tee`, `echo`, `printf` or `git commit` receive are data; a body fed to a shell, interpreter or database client is still reviewed. A name such as `vec-drop` is not SQL, but as an argument of an unmodelled tool it still carries the strong word `drop`; list the tool in `allow` if the owner agrees.
 - `allow`: plain command words such as `"terraform"` or `"az group"` whose delete words, strong ones too, may pass in this project (a local dev tool, a test runner). Each entry is a prefix of the command's words. Ask the owner before adding one.
 - `deny`: plain command words such as `"terraform apply"` that go to the judge on every call, with or without a delete word. Deny wins over allow; a strong word that allow does not cover still asks. For `ask` or `block` on other words, write a rule instead.
 
