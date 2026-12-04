@@ -1,0 +1,36 @@
+# Adapter: reviewing-dangerous-commands (example)
+
+A filled adapter for an invented project, `demo-app`. Every name below is made up; copy the shape, not the values. The first json block is the machine-read part.
+
+## Facts
+```json
+{
+  "owner": "the demo-app maintainer",
+  "kubernetes": {
+    "owned_namespaces": ["demo-app", "demo-app-*"],
+    "protected": [
+      {"kind": "secret", "name": "demo-db-credentials", "namespace": "demo-app", "why": "database root credentials"},
+      {"kind": "deployment", "name": "demo-db", "namespace": "demo-app", "why": "holds the only copy of the data"}
+    ],
+    "cluster_scoped_kinds": ["consoleplugin"]
+  },
+  "git": {"protected_branches": ["main", "release/*"]},
+  "filesystem": {"protected_paths": ["data/raw", "backups"]},
+  "storage": {"owned_buckets": ["demo-data"], "protected_buckets": ["shared-backups"]},
+  "sql": {"protected_databases": ["billing"]},
+  "rules": [
+    {"id": "no-prod-deploy", "pattern": "deploy\\.sh\\s+--env\\s+prod", "decision": "ask", "why": "production deploys need the maintainer", "use": "scripts/deploy.sh --env staging"},
+    {"id": "reindex-judge", "pattern": "\\breindex\\.sh\\b", "decision": "judge", "why": "reindexing rewrites the search index"}
+  ]
+}
+```
+
+## Reading the example
+- Reads (`oc get`, `describe`, `logs`, `auth can-i`, `api-resources`, ...) pass anywhere without a rule here: they are generic.
+- `owned_namespaces` accepts globs. Writes there go to the judge; writes elsewhere go to the owner.
+- `protected` objects stay with the owner even inside an owned namespace.
+- `rules` add project facts the generic rules cannot know. A `judge` rule is also added to the generated `toolInterceptor` pattern, so regenerate the block after editing it.
+
+## Where things live
+- Extension `.omp/extensions/danger-review.ts`, judge rule in `.omp/config.yml`, log `.omp/logs/danger-review.jsonl`.
+- Escalations go to the demo-app maintainer in the team chat.

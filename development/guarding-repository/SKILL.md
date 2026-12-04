@@ -34,7 +34,7 @@ Copy the scripts into the project's hook folder (hooks must work on machines wit
 2. Copy the needed scripts; add the pre-commit entries with the adapter's flags.
 3. Add the crafted-input tests described in [references/testing-hooks.md](references/testing-hooks.md) to the project's test suite.
 4. Run `pre-commit run --all-files`; fix real findings in the code, not in the hook.
-5. Optional agent rule: copy `assets/omp-rules/git-safety.md` into the agent's rules folder and test one blocked and one allowed command.
+5. Optional agent rule: copy `assets/omp-rules/git-safety.md` into the agent's rules folder and test one blocked and one allowed command. For review of every kind of risky command (reads versus writes, owned scope, a judge model), use `reviewing-dangerous-commands` instead of growing this rule.
 6. Record in the adapter what hooks cannot cover (they run locally and can be skipped); server-side protection is the owner's decision.
 
 ## Rules
