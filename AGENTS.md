@@ -20,6 +20,7 @@ This repository holds portable agent skills, grouped in top-level category folde
 - `python scripts/validate.py` must exit 0 (layout, front matter, name equals folder, description and body size, denylist, references and principles citations, scripts answer `--help`).
 - `python scripts/install.py user --dry-run --target <temp folder>` and `python scripts/install.py project <temp project> --dry-run --allow-uncommitted` must exit 0. Never install into the real `~/.agents/skills` while testing; use a temporary `--target`.
 - After changing INSTALL.md or `scripts/install.py`, run INSTALL.md's steps against a temporary folder.
+- A skill that ships tests (`scripts/test_*.py`) must pass them after any change to the skill: run each with `python <path>` (standard library `unittest`, exits 0 on success).
 - Adding a skill: create the folder, front matter, adapter template, principles citation; add it to the tables in INSTALL.md and README.md.
 
 ## Git
