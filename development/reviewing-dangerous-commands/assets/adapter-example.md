@@ -20,6 +20,7 @@ A filled adapter for an invented project, `demo-app`. Every name below is made u
   "sql": {"protected_databases": ["billing"]},
   "kafka": {"owned_topics": ["demo.*"], "protected_topics": ["shared-events"]},
   "qdrant": {"owned_collections": ["demo_*"], "protected_collections": ["shared_index"]},
+  "unknown_tools": {"allow": ["demo-cli cache"], "deny": ["terraform apply"]},
   "rules": [
     {"id": "no-prod-deploy", "pattern": "deploy\\.sh\\s+--env\\s+prod", "decision": "ask", "why": "production deploys need the maintainer", "use": "scripts/deploy.sh --env staging"},
     {"id": "reindex-judge", "pattern": "\\breindex\\.sh\\b", "decision": "judge", "why": "reindexing rewrites the search index"}
@@ -32,6 +33,7 @@ A filled adapter for an invented project, `demo-app`. Every name below is made u
 - `owned_namespaces` accepts globs. Writes there go to the judge; writes elsewhere go to the owner.
 - `protected` objects stay with the owner even inside an owned namespace.
 - `rules` add project facts the generic rules cannot know. A `judge` rule is also added to the generated `toolInterceptor` pattern, so regenerate the block after editing it.
+- `unknown_tools.allow` lets `demo-cli cache purge` (a local cache the tool rebuilds) pass; `demo-cli db drop` still goes to the judge. `unknown_tools.deny` sends `terraform apply`, which has no delete word, to the judge on every call.
 
 ## Where things live
 - Extension `.omp/extensions/danger-review.ts`, judge rule in `.omp/config.yml`, log `.omp/logs/danger-review.jsonl`.

@@ -39,6 +39,7 @@ DEMO = {
     "sql": {"protected_databases": ["billing"]},
     "kafka": {"owned_topics": ["demo.*"], "protected_topics": ["demo.audit", "shared-events"]},
     "qdrant": {"owned_collections": ["demo_*"], "protected_collections": ["shared_index"]},
+    "unknown_tools": {"allow": ["devbox"], "deny": ["terraform apply"]},
     "rules": [
         {"id": "no-prod-deploy", "pattern": r"deploy\.sh\s+--env\s+prod", "decision": "ask", "why": "production deploys need the owner", "use": "deploy.sh --env staging"},
         {"id": "reindex-judge", "pattern": r"\breindex\.sh\b", "decision": "judge", "why": "reindexing rewrites the search index"},
@@ -85,6 +86,26 @@ READ_ONLY = [
     "aws s3 ls s3://other",
     "rm -rf /tmp/build",
     "rm notes.txt",
+    # tools the classifier does not model: reads, and text that only mentions a delete word
+    "az group list -o table",
+    "gcloud compute instances list",
+    "terraform plan",
+    "terraform plan # then destroy",
+    "docker ps -a",
+    "docker logs -f web",
+    "pytest -q -k \"delete\"",
+    "pytest tests/test_delete.py -k test_remove_item",
+    "gh pr create --title \"remove old docs\"",
+    "curl https://api.example.com/items/delete",
+    "python -c \"items.remove(1)\"",
+    "echo terraform destroy",
+    "grep -rn delete src",
+    "cat notes.txt | grep -i remove",
+    "Get-Help Remove-Item -Full",
+    # known tools keep their own rules
+    "git commit -m 'remove x' --reset-author",
+    "sudo -u root kubectl get pods",
+    "aws s3 ls s3://demo-data/delete/",
 ]
 TABLE = [
     # reads that still escalate: Secrets and pod access
@@ -229,6 +250,34 @@ TABLE = [
     ("curl -X POST http://vec:6333/collections/shared_index/points/search -d @q.json", "allow", None),
     ("curl http://vec:6333/collections/shared_index", "allow", None),
     ("curl -X POST http://vec:6333/collections/aliases -d @a.json", "ask", "qdrant-alias"),
+    # tools the classifier does not model: a delete or write word goes to the judge
+    ("az group delete --name rg-demo --yes", "judge", "unknown-tool-keyword"),
+    ("gcloud compute instances delete vm-1 --zone zone-a", "judge", "unknown-tool-keyword"),
+    ("gcloud --project demo sql instances delete db-1", "judge", "unknown-tool-keyword"),
+    ("terraform destroy -auto-approve", "judge", "unknown-tool-keyword"),
+    ("terraform -chdir=infra destroy", "judge", "unknown-tool-keyword"),
+    ("terraform plan && terraform destroy", "judge", "unknown-tool-keyword"),
+    ("mytool sync --force", "judge", "unknown-tool-keyword"),
+    ("./scripts/sync-data.sh --force=true", "judge", "unknown-tool-keyword"),
+    ("Clear-RecycleBin -Force", "judge", "unknown-tool-keyword"),
+    ("aws ec2 terminate-instances --instance-ids i-1", "judge", "unknown-tool-keyword"),
+    ("aws cloudformation delete-stack --stack-name demo", "judge", "unknown-tool-keyword"),
+    ("docker system prune -af", "judge", "unknown-tool-keyword"),
+    ("docker rm -f web", "judge", "unknown-tool-keyword"),
+    ("pip uninstall -y requests", "judge", "unknown-tool-keyword"),
+    ("redis-cli FLUSHALL", "judge", "unknown-tool-keyword"),
+    ("curl -X DELETE https://api.example.com/items/1", "judge", "unknown-tool-keyword"),
+    ("mc admin user remove local demo-user", "judge", "unknown-tool-keyword"),
+    ("sudo terraform destroy", "judge", "unknown-tool-keyword"),
+    ("A=1 terraform destroy", "judge", "unknown-tool-keyword"),
+    ("\"C:\\Tools\\az.exe\" group delete -n rg-demo", "judge", "unknown-tool-keyword"),
+    ("bash -c \"terraform destroy\"", "judge", "unknown-tool-keyword"),
+    ("pwsh -NoProfile -Command \"Clear-RecycleBin -Force\"", "judge", "unknown-tool-keyword"),
+    ("ssh host 'docker volume prune -f'", "judge", "unknown-tool-keyword"),
+    # the adapter's unknown_tools lists (DEMO): deny sends every call to the judge, allow lets a tool's words pass
+    ("terraform apply -auto-approve", "judge", "unknown-tools-deny"),
+    ("devbox reset --force", "allow", None),
+    ("devbox reset --force && az group delete -n rg-demo", "judge", "unknown-tool-keyword"),
 ]
 EVAL_TABLE = [
     ("s3.delete_objects(Bucket='demo-data', Delete={})", "judge", "storage-owned-delete"),
@@ -251,6 +300,29 @@ EVAL_TABLE = [
     ("s3.put_object(Bucket=name, Key='k', Body=b'x')", "judge", "storage-unknown-write"),
     ("run('CALL demo.system.expire_snapshots(table => 1)')", "judge", "sql-destructive"),
     ("x = 1 + 1", "allow", None),
+]
+# the four required cases, and an adapter that lets each of them pass
+UNKNOWN_REQUIRED = [
+    "az group delete --name rg-demo --yes",
+    "gcloud compute instances delete vm-1 --zone zone-a",
+    "terraform destroy -auto-approve",
+    "mytool sync --force",
+]
+RELAXED = {"unknown_tools": {"allow": ["az group", "gcloud compute", "terraform", "mytool"], "deny": ["terraform apply"]}}
+# commands of known tools that carry delete words: their own rules decide, the keyword rule adds nothing
+KNOWN_WITH_DELETE_WORDS = [
+    ("oc -n demo-app delete pod x", "judge", ["k8s-owned-write"]),
+    ("helm uninstall x", "ask", ["helm-foreign-write"]),
+    ("git branch -D old", "judge", ["git-branch-delete"]),
+    ("git push --force origin feat/x", "judge", ["git-force-push"]),
+    ("rm -rf build", "judge", ["fs-project-delete"]),
+    ("Remove-Item -Recurse -Force build", "judge", ["fs-project-delete"]),
+    ("psql -c 'DROP TABLE x'", "judge", ["sql-destructive"]),
+    ("aws s3 rm s3://demo-data/x --recursive", "judge", ["storage-owned-delete"]),
+    ("gcloud storage rm gs://demo-data/x", "judge", ["storage-owned-delete"]),
+    ("rclone purge remote:demo-data/x", "judge", ["storage-owned-delete"]),
+    ("kafka-topics --bootstrap-server b:9092 --delete --topic demo.dlq", "judge", ["kafka-owned-change"]),
+    ("git commit -m 'remove x' --reset-author", "allow", []),
 ]
 
 
@@ -341,6 +413,45 @@ class ClassifierTests(unittest.TestCase):
                 self.assertEqual(res["decision"], decision, res)
                 self.assertIn(rule, res["rules"])
 
+    def test_unknown_tool_delete_words_go_to_the_judge_without_an_adapter(self) -> None:
+        ad = dc.load_adapter(self.root / "missing" / "adapter.md")
+        for cmd in UNKNOWN_REQUIRED:
+            with self.subTest(cmd=cmd):
+                res = classify(cmd, adapter=ad, root=self.root)
+                self.assertEqual((res["decision"], res["rules"]), ("judge", ["unknown-tool-keyword"]))
+
+    def test_adapter_allow_list_lets_unknown_tools_pass(self) -> None:
+        ad = dc.validate_adapter(RELAXED)
+        for cmd in UNKNOWN_REQUIRED:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(classify(cmd, adapter=ad, root=self.root)["decision"], "allow")
+        # an entry is a prefix of words: other subcommands of the same tool are still read
+        for cmd in ("az vm delete -n vm-1", "gcloud sql instances delete db-1", "othertool sync --force"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(classify(cmd, adapter=ad, root=self.root)["rules"], ["unknown-tool-keyword"])
+
+    def test_adapter_deny_list_wins_over_allow_and_needs_no_delete_word(self) -> None:
+        ad = dc.validate_adapter(RELAXED)
+        res = classify("terraform apply -auto-approve", adapter=ad, root=self.root)
+        self.assertEqual((res["decision"], res["rules"]), ("judge", ["unknown-tools-deny"]))
+        self.assertEqual(classify("terraform plan", adapter=ad, root=self.root)["decision"], "allow")
+
+    def test_allow_list_never_lowers_the_generic_rules(self) -> None:
+        ad = dc.validate_adapter({"unknown_tools": {"allow": ["aws"]}})
+        self.assertEqual(classify("aws ec2 terminate-instances --instance-ids i-1", adapter=ad, root=self.root)["decision"], "allow")
+        res = classify("aws s3 rm s3://other/x", adapter=ad, root=self.root)
+        self.assertEqual((res["decision"], res["rules"]), ("ask", ["storage-foreign"]))
+
+    def test_known_tools_keep_their_own_rules(self) -> None:
+        for cmd, decision, rules in KNOWN_WITH_DELETE_WORDS:
+            with self.subTest(cmd=cmd):
+                res = classify(cmd, adapter=self.ad, root=self.root)
+                self.assertEqual((res["decision"], res["rules"]), (decision, rules))
+
+    def test_unknown_tool_rule_reads_bash_only(self) -> None:
+        # a code cell's words are code (`items.remove(x)`, comments); its commands are read by the other rules
+        self.assertEqual(classify("# remove stale rows\nx = 1  # reset", tool="eval", adapter=self.ad, root=self.root)["decision"], "allow")
+
     def test_without_an_adapter_nothing_is_owned_but_reads_still_pass(self) -> None:
         ad = dc.load_adapter(self.root / "missing" / "adapter.md")
         self.assertEqual(classify("oc get pods -A", adapter=ad, root=self.root)["decision"], "allow")
@@ -405,6 +516,17 @@ class AdapterTests(unittest.TestCase):
         self.bad(self.md({"rules": [{"id": "x", "pattern": "a", "decision": "ask", "why": "w"}] * 2}), "duplicate id 'x'")
         self.bad(self.md({"git": {"protected_branches": ["<branch>"]}}), "unfilled placeholder(s) at git.protected_branches[0]")
 
+    def test_unknown_tools_lists_take_plain_command_words(self) -> None:
+        ad = dc.parse_adapter(self.md({"unknown_tools": {"allow": ["terraform"], "deny": ["docker compose down"]}}))
+        self.assertEqual(ad["unknown_tools"], {"allow": ["terraform"], "deny": ["docker compose down"]})
+        self.assertEqual(dc.parse_adapter(self.md({}))["unknown_tools"], {"allow": [], "deny": []})
+        self.bad(self.md({"unknown_tools": {"ignore": []}}), "unknown_tools: unknown key(s) ignore")
+        self.bad(self.md({"unknown_tools": {"allow": "terraform"}}), "unknown_tools.allow must be a list")
+        self.bad(self.md({"unknown_tools": {"deny": ["terraform.*"]}}), "unknown_tools.deny[0]: 'terraform.*' must be plain command words")
+        self.bad(self.md({"unknown_tools": {"deny": ["rm -rf $DIR"]}}), "must be plain command words")
+        self.bad(self.md({"unknown_tools": {"allow": ["kubectl"]}}), "unknown_tools.allow[0]: kubectl is reviewed by its own rules")
+        self.bad(self.md({"unknown_tools": {"deny": ["sudo terraform"]}}), "unknown_tools.deny[0]: sudo is never the reviewed tool")
+
     def test_every_problem_is_listed_at_once(self) -> None:
         with self.assertRaises(dc.AdapterError) as ctx:
             dc.validate_adapter({"owner": "", "bogus": 1})
@@ -452,6 +574,26 @@ class PatternSyncTests(unittest.TestCase):
             if re.match(r"(?:oc|kubectl|helm)\b", cmd):
                 with self.subTest(cmd=cmd):
                     self.assertFalse(self.judge.search(cmd))
+
+    def test_unknown_tool_rule_sends_no_read_to_the_judge(self) -> None:
+        unknown = re.compile(dc.unknown_tool_pattern(self.ad), re.I)
+        for cmd in READ_ONLY:
+            with self.subTest(cmd=cmd):
+                self.assertFalse(unknown.search(cmd), "read-only command matches the unknown-tool judge pattern")
+
+    def test_adapter_lists_change_the_judge_pattern(self) -> None:
+        relaxed = dc.validate_adapter(RELAXED)
+        judge = re.compile(dc.judge_pattern(relaxed), re.I)
+        unknown = re.compile(dc.unknown_tool_pattern(relaxed), re.I)
+        prefilter = re.compile(dc.prefilter_pattern(relaxed), re.I)
+        for cmd in UNKNOWN_REQUIRED:
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.judge.search(cmd))  # DEMO adapter, which does not list them: the judge sees it
+                self.assertFalse(unknown.search(cmd))  # allowed: no judge request from this rule
+        for cmd in ("terraform apply", "sudo terraform apply -auto-approve", "bash -c 'terraform apply'"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(judge.search(cmd))
+                self.assertTrue(prefilter.search(cmd))
 
     def test_patterns_compile_as_javascript_regexes(self) -> None:
         node = shutil.which("node")
@@ -545,6 +687,8 @@ class CliTests(unittest.TestCase):
         pats = json.loads(self.run_cli("patterns").stdout)
         self.assertIn("reindex", pats["judge"])
         self.assertIn("kubectl", pats["prefilter"])
+        self.assertIn("terminate", pats["judge"])
+        self.assertIn("terraform", pats["prefilter"])  # DEMO's deny entry
 
     def test_judge_rule_check_detects_a_stale_config(self) -> None:
         block = self.run_cli("judge-rule").stdout
