@@ -2,7 +2,7 @@
 """Danger reviewer: classify one shell command or code cell before an agent runs it.
 
 Python 3.9+, standard library only. The generic rules live in this file; every project fact (owned
-namespaces and buckets, protected objects, project rules) comes from the project's adapter,
+namespaces, buckets, topics and collections, protected objects, project rules) comes from the project's adapter,
 `.agents/adapters/reviewing-dangerous-commands/adapter.md` (its first ```json block). Without an
 adapter nothing is owned, so every write that leaves the project folder goes to the owner.
 
@@ -59,8 +59,11 @@ DEFAULTS: dict[str, Any] = {
     "filesystem": {"protected_paths": []},
     "storage": {"owned_buckets": [], "protected_buckets": []},
     "sql": {"protected_databases": []},
+    "kafka": {"owned_topics": [], "protected_topics": []},
+    "qdrant": {"owned_collections": [], "protected_collections": []},
     "rules": [],
 }
+SECTIONS = ("kubernetes", "git", "filesystem", "storage", "sql", "kafka", "qdrant")
 
 # Regexes shared with the harness. JavaScript-compatible, used with flag i. PREFILTER must match every
 # text the classifier can answer judge, ask or block for; JUDGE must match every text it answers judge
@@ -68,8 +71,12 @@ DEFAULTS: dict[str, Any] = {
 PREFILTER = (
     r"\b(?:kubectl|oc|helm|git|rm|rmdir|rd|del|erase|remove-item|ri|find|aws|mc|gsutil|gcloud|rclone|psql|pg_dump"
     r"|mysql|mariadb|sqlcmd|sqlite3|mongosh|clickhouse-client|duckdb)\b"
-    r"|\b(?:DROP|TRUNCATE)\s|DELETE\s+FROM|\bUPDATE\s+\S+\s+SET\b"
+    r"|\b(?:DROP|TRUNCATE)\s|DELETE\s+FROM|\bUPDATE\s+\S+\s+SET\b|\bCALL\s|expire_snapshots|remove_orphan_files"
     r"|\brmtree\b|delete_objects?|delete_bucket|remove_objects?|remove_bucket"
+    r"|put_object|upload_file|copy_object|fput_object|create_bucket|make_bucket"
+    r"|kafka|--bootstrap|NewTopic|AdminClient|delete_topics|alter_configs|create_partitions|delete_records"
+    r"|6333|qdrant|delete_collection|recreate_collection|collection_aliases|create_alias|delete_alias|collection_name\s*="
+    r"|^\s*%load\b"
 )
 JUDGE = (
     r"\b(?:kubectl|oc)\b[^\n]*?\s(?:delete|apply|create|replace|patch|edit|scale|set|rollout\s+(?:restart|undo|pause|resume)|label|annotate|expose|run"
@@ -79,9 +86,15 @@ JUDGE = (
     r"|\sstash\s+(?:drop|clear)\b|\supdate-ref\s+-d\b)"
     r"|\b(?:aws|mc|gsutil|rclone|gcloud)\b[^\n]*?\s(?:rm|rb|mv|delete\S*|purge|sync|mirror|move)\b"
     r"|\b(?:DROP|TRUNCATE)\s|DELETE\s+FROM|\bUPDATE\s+\S+\s+SET\b"
+    r"|\bCALL\s+\S*system\.\w+|\bEXECUTE\s+(?:expire_snapshots|remove_orphan_files)\b|\.(?:expire_snapshots|remove_orphan_files)\s*\("
     r"|\b(?:rm|rmdir|rd|del|erase)\b[^\n]*?\s(?:-[a-z]*r[a-z]*|--recursive|/s)(?:\s|$)"
     r"|\bremove-item\b[^\n]*?-rec"
     r"|\bfind\b[^\n]*?\s-delete\b|\brmtree\b|delete_objects?|delete_bucket|remove_objects?|remove_bucket"
+    r"|put_object|upload_file|copy_object|fput_object"
+    r"|\bkafka-topics\b[^\n]*?\s--(?:delete|alter)\b|\bkafka-configs\b[^\n]*?\s--alter\b|\bkafka-delete-records\b"
+    r"|\b(?:delete_topics|alter_configs|create_partitions|delete_records)\b"
+    r"|-X\s*DELETE\b[^\n]*?/collections/|/collections/\S*/points/delete|\b(?:delete_collection|recreate_collection)\b"
+    r"|\.delete\s*\(\s*(?:collection_name|f?[\"'][^\"']*?/collections/)"
 )
 
 
@@ -183,7 +196,7 @@ def validate_adapter(data: Any, source: str = "adapter") -> dict[str, Any]:
             out["owner"] = data["owner"].strip()
         else:
             errors.append("owner must be a non-empty string")
-    for section in ("kubernetes", "git", "filesystem", "storage", "sql"):
+    for section in SECTIONS:
         if section not in data:
             continue
         sec = data[section]
@@ -358,6 +371,9 @@ CLUSTER_KINDS = {
 }
 # Verbs that only read; allowed in any namespace, with -A and on cluster-scoped kinds. Secrets are the
 # exception (see kube()).
+# namespaced kinds whose canonical name starts with "cluster" (database and messaging operators ship a
+# kind named Cluster); list such a kind under kubernetes.cluster_scoped_kinds to treat it as cluster-wide
+NAMESPACED_CLUSTER_NAMES = {"cluster"}
 KUBE_READ = {
     "get", "list", "describe", "api-resources", "api-versions", "explain", "version", "whoami", "logs", "top",
     "events", "wait", "status", "diff", "process", "cluster-info", "kustomize", "convert", "completion", "help",
@@ -495,7 +511,8 @@ def kube(cli: str, args: list[str], ad: dict[str, Any], root: Path) -> list[Find
     cluster_kinds = CLUSTER_KINDS | set(k8s["cluster_scoped_kinds"])
 
     def is_cluster(kind: str | None) -> bool:
-        return bool(kind) and (kind in cluster_kinds or str(kind).startswith("cluster"))
+        # cluster* names are cluster-scoped, except namespaced kinds that only start with the word
+        return bool(kind) and (kind in cluster_kinds or (str(kind).startswith("cluster") and kind not in NAMESPACED_CLUSTER_NAMES))
 
     def protected(kind: str | None, name: str | None, ns: str | None) -> dict[str, str] | None:
         for p in k8s["protected"]:
@@ -674,6 +691,8 @@ HOME_RE = re.compile(r"(?:~|\$home|\$\{home\}|\$env:userprofile|%userprofile%|%h
 RM_RECURSE = re.compile(r"-[a-zA-Z]*[rR][a-zA-Z]*|--recursive")
 COMMAND_PREFIXES = {"sudo", "xargs", "time", "command", "env", "nohup", "exec", "doas", "ssh", "powershell", "pwsh", "cmd", "bash", "sh", "-c", "/c", "&", "call"}
 PS_VALUE_FLAGS = {"-exclude", "-include", "-filter", "-credential", "-stream"}
+# tool caches that rebuild themselves; deleting them inside the project is routine
+CACHE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hypothesis", ".tox", ".nox", ".cache"}
 
 
 def _inside(path: str, folder: str) -> bool:
@@ -707,6 +726,8 @@ def path_finding(p: str, ad: dict[str, Any], root: Path, cwd_moved: bool, label:
         pat = pat.replace("\\", "/").strip("/")
         if fnmatch.fnmatchcase(rel, pat) or rel.startswith(pat.rstrip("/*") + "/") or pat.startswith(rel + "/"):
             return Finding("ask", "fs-protected", f"{label} of protected path {pat}", rel)
+    if any(part in CACHE_DIRS for part in rel.split("/")):
+        return None
     return Finding("judge", "fs-project-delete", f"{label} inside the project folder ({p}); recoverable only if git or a rebuild has it", rel)
 
 
@@ -775,18 +796,24 @@ SQL_JUDGE = re.compile(
     r"|\bTRUNCATE\s+(?:TABLE\s+)?[\w\"`.\[\]]+"
     r"|\bDELETE\s+FROM\b"
     r"|\bALTER\s+TABLE\b[^;]*\bDROP\b"
-    r"|\bUPDATE\s+[\w\"`.\[\]]+\s+SET\b(?![^;]*\bWHERE\b)",
+    r"|\bUPDATE\s+[\w\"`.\[\]]+\s+SET\b(?![^;]*\bWHERE\b)"
+    # table-format maintenance (Iceberg and similar): drops snapshots or files for good
+    r"|\bCALL\s+[\w\"`.]*\bsystem\.\w+"
+    r"|\bEXECUTE\s+(?:expire_snapshots|remove_orphan_files)\b"
+    r"|\.(?:expire_snapshots|remove_orphan_files)\s*\(",
     re.I,
 )
 SQL_CLIENT = re.compile(
     r"\b(?:psql|pg_dump|pg_dumpall|pg_restore|mysql|mysqldump|mariadb|sqlcmd|sqlite3|mongosh|clickhouse-client|duckdb)\b", re.I
 )
+# code handed to an interpreter on the command line (python -c, uv run python -c, node -e, ...)
+INLINE_CODE_RE = re.compile(r"\b(?:python[\d.]*|py|node|bun|deno|ruby|perl|php)(?:\.exe)?(?:\s+-[\w.]+)*?\s+-[ce]\b", re.I)
 
 
-def sql(s: str, tool: str, ad: dict[str, Any]) -> list[Finding]:
-    """SQL text in a code cell, or passed to a database client (text in other commands is not SQL)."""
+def sql(s: str, code: bool, ad: dict[str, Any]) -> list[Finding]:
+    """SQL text in code (a code cell or inline interpreter code), or passed to a database client."""
     client = SQL_CLIENT.search(s) is not None
-    if tool != "eval" and not client:
+    if not code and not client:
         return []
     out = []
     m = SQL_ASK.search(s)
@@ -795,7 +822,8 @@ def sql(s: str, tool: str, ad: dict[str, Any]) -> list[Finding]:
     else:
         m = SQL_JUDGE.search(s)
         if m:
-            out.append(Finding("judge", "sql-destructive", f"SQL {' '.join(m.group(0).split()[:3])} deletes or rewrites rows or objects", m.group(0)[:60]))
+            words = " ".join(m.group(0).split()[:3])
+            out.append(Finding("judge", "sql-destructive", f"SQL {words} deletes or rewrites rows, objects or table history", m.group(0)[:60]))
     if out or client:
         for db in ad["sql"]["protected_databases"]:
             if re.search(rf"(?<![\w.-]){re.escape(db)}(?![\w-])", s, re.I):
@@ -808,8 +836,17 @@ def sql(s: str, tool: str, ad: dict[str, Any]) -> list[Finding]:
 BUCKET_DELETE = "bucket-delete"
 
 
+def _bucket(name: str | None) -> str | None:
+    """A literal bucket name, or None when it is built from variables."""
+    return None if not name or re.search(r"[$%{]", name) else name
+
+
+def _url_bucket(url: str, scheme: str) -> str | None:
+    return _bucket(url[len(scheme):].split("/", 1)[0]) if url.startswith(scheme) else None
+
+
 def _storage_ops(toks: list[str]) -> list[tuple[str, str | None, str]]:
-    """(operation, bucket or None, tool) for delete-like object-storage commands in tokens."""
+    """(operation, bucket or None, tool) for object-storage commands that delete, write or create."""
     ops: list[tuple[str, str | None, str]] = []
     for i, t in enumerate(toks):
         b = base(t)
@@ -819,67 +856,227 @@ def _storage_ops(toks: list[str]) -> list[tuple[str, str | None, str]]:
         if b == "aws" and sub == "s3" and len(pos) > 1:
             op = pos[1]
             urls = [x for x in pos[2:] if x.startswith("s3://")]
-            buckets = [x[5:].split("/", 1)[0] for x in urls]
+            buckets = [_url_bucket(x, "s3://") for x in urls]
             if op == "rb":
                 ops += [(BUCKET_DELETE, bk, "aws s3 rb") for bk in buckets or [None]]
-            elif op in ("rm", "mv"):
-                ops += [("delete", bk, f"aws s3 {op}") for bk in (buckets[:1] if op == "mv" else buckets) or [None]]
-            elif op == "sync" and "--delete" in rest:
-                ops.append(("delete", buckets[-1] if urls and urls[-1] == pos[-1] else None, "aws s3 sync --delete"))
-        elif b == "aws" and sub == "s3api" and len(pos) > 1 and pos[1].startswith("delete-"):
-            bk = next((rest[k + 1] for k, x in enumerate(rest[:-1]) if x == "--bucket"), None)
-            ops.append((BUCKET_DELETE if pos[1] == "delete-bucket" else "delete", bk, f"aws s3api {pos[1]}"))
-        elif b == "mc" and sub in ("rm", "rb", "mv", "mirror") and (sub != "mirror" or "--remove" in rest):
+            elif op == "mb":
+                ops += [("create", bk, "aws s3 mb") for bk in buckets or [None]]
+            elif op == "rm":
+                ops += [("delete", bk, "aws s3 rm") for bk in buckets or [None]]
+            if op == "mv" and len(pos) > 2 and pos[2].startswith("s3://"):
+                ops.append(("delete", _url_bucket(pos[2], "s3://"), "aws s3 mv"))
+            if op == "sync" and "--delete" in rest and len(pos) > 3:
+                ops.append(("delete", _url_bucket(pos[3], "s3://") if pos[3].startswith("s3://") else None, "aws s3 sync --delete"))
+            if op in ("cp", "mv", "sync") and len(pos) > 3 and pos[3].startswith("s3://"):
+                ops.append(("write", _url_bucket(pos[3], "s3://"), f"aws s3 {op}"))
+        elif b == "aws" and sub == "s3api" and len(pos) > 1:
+            api = pos[1]
+            bk = _bucket(next((rest[k + 1] for k, x in enumerate(rest[:-1]) if x == "--bucket"), None))
+            if api.startswith("delete-"):
+                ops.append((BUCKET_DELETE if api == "delete-bucket" else "delete", bk, f"aws s3api {api}"))
+            elif api == "create-bucket":
+                ops.append(("create", bk, f"aws s3api {api}"))
+            elif api in ("put-object", "copy-object", "upload-part", "complete-multipart-upload") or api.startswith("put-bucket-"):
+                ops.append(("write", bk, f"aws s3api {api}"))
+        elif b == "mc" and sub in ("rm", "rb", "mv", "mirror", "cp", "mb"):
             paths = [x for x in pos[1:] if "/" in x]
-            buckets = [x.split("/")[1] if len(x.split("/")) > 1 and x.split("/")[1] else None for x in paths]
-            if sub == "mirror":
-                buckets = buckets[-1:]
-            elif sub == "mv":
-                buckets = buckets[:1]
-            ops += [(BUCKET_DELETE if sub == "rb" else "delete", bk, f"mc {sub}") for bk in buckets or [None]]
-        elif b == "gsutil" and (sub in ("rm", "rb") or (sub == "rsync" and "-d" in rest)):
-            buckets = [x[5:].split("/", 1)[0] for x in pos[1:] if x.startswith("gs://")]
-            ops += [(BUCKET_DELETE if sub == "rb" else "delete", bk, f"gsutil {sub}") for bk in buckets or [None]]
-        elif b == "gcloud" and sub == "storage" and len(pos) > 1 and (pos[1] == "rm" or pos[1:3] == ["buckets", "delete"]):
-            buckets = [x[5:].split("/", 1)[0] for x in pos if x.startswith("gs://")]
-            ops += [(BUCKET_DELETE if pos[1] == "buckets" else "delete", bk, "gcloud storage") for bk in buckets or [None]]
-        elif b == "rclone" and sub in ("delete", "deletefile", "purge", "sync", "move"):
+            buckets = [_bucket(x.split("/")[1]) if len(x.split("/")) > 1 else None for x in paths]
+            if sub == "rm" or (sub == "mirror" and "--remove" in rest):
+                ops += [("delete", bk, f"mc {sub}") for bk in (buckets[-1:] if sub == "mirror" else buckets) or [None]]
+            elif sub in ("rb", "mb"):
+                ops += [(BUCKET_DELETE if sub == "rb" else "create", bk, f"mc {sub}") for bk in buckets or [None]]
+            if sub == "mv" and len(paths) > 1:
+                ops.append(("delete", buckets[0], "mc mv"))
+            if sub in ("cp", "mv", "mirror") and len(pos) > 2 and "/" in pos[-1]:
+                ops.append(("write", buckets[-1], f"mc {sub}"))
+        elif b == "gsutil" and sub:
+            urls = [x for x in pos[1:] if x.startswith("gs://")]
+            buckets = [_url_bucket(x, "gs://") for x in urls]
+            if sub in ("rm", "rb") or (sub == "rsync" and "-d" in rest):
+                ops += [(BUCKET_DELETE if sub == "rb" else "delete", bk, f"gsutil {sub}") for bk in (buckets[-1:] if sub == "rsync" else buckets) or [None]]
+            elif sub == "mb":
+                ops += [("create", bk, "gsutil mb") for bk in buckets or [None]]
+            if sub in ("cp", "mv", "rsync") and len(pos) > 2 and pos[-1].startswith("gs://"):
+                ops.append(("write", _url_bucket(pos[-1], "gs://"), f"gsutil {sub}"))
+        elif b == "gcloud" and sub == "storage" and len(pos) > 1:
+            urls = [x for x in pos if x.startswith("gs://")]
+            if pos[1] == "rm" or pos[1:3] == ["buckets", "delete"]:
+                ops += [(BUCKET_DELETE if pos[1] == "buckets" else "delete", _url_bucket(u, "gs://"), "gcloud storage") for u in urls or ["gs://$"]]
+            elif pos[1:3] == ["buckets", "create"]:
+                ops += [("create", _url_bucket(u, "gs://"), "gcloud storage") for u in urls or ["gs://$"]]
+            elif pos[1] in ("cp", "mv", "rsync") and pos[-1].startswith("gs://"):
+                ops.append(("write", _url_bucket(pos[-1], "gs://"), f"gcloud storage {pos[1]}"))
+        elif b == "rclone" and sub:
             remotes = [x for x in pos[1:] if ":" in x and not re.match(r"^[A-Za-z]:[\\/]", x)]
-            target = remotes[:1] if sub == "move" else remotes[-1:]
-            buckets = [r.split(":", 1)[1].split("/", 1)[0] or None for r in target]
-            ops += [("delete", bk, f"rclone {sub}") for bk in buckets or [None]]
+            buckets = [_bucket(r.split(":", 1)[1].split("/", 1)[0]) for r in remotes]
+            if sub in ("delete", "deletefile", "purge", "sync", "move"):
+                target = buckets[:1] if sub == "move" else buckets[-1:]
+                ops += [("delete", bk, f"rclone {sub}") for bk in target or [None]]
+            if sub in ("copy", "copyto", "sync", "move", "moveto") and len(pos) > 2 and pos[-1] in remotes:
+                ops.append(("write", buckets[-1], f"rclone {sub}"))
     return ops
 
 
 CODE_DELETE_RE = re.compile(r"\.(delete_objects?|delete_bucket|remove_objects?|remove_bucket)\s*\(")
+CODE_WRITE_RE = re.compile(r"\.(put_object|upload_file|upload_fileobj|copy_object|fput_object|create_bucket|make_bucket)\s*\(")
 CODE_BUCKET_RE = re.compile(r"\b(?:Bucket|bucket_name|bucket)\s*=\s*[\"']([\w.-]+)[\"']")
 
 
 def storage(s: str, toks: list[str], ad: dict[str, Any]) -> list[Finding]:
     ops = _storage_ops(toks)
+    code_ops: list[tuple[str, str | None, str]] = []
     for m in CODE_DELETE_RE.finditer(s):
         bm = CODE_BUCKET_RE.search(s, m.end()) or CODE_BUCKET_RE.search(s)
-        ops.append((BUCKET_DELETE if "bucket" in m.group(1) else "delete", bm.group(1) if bm else None, m.group(1)))
+        code_ops.append((BUCKET_DELETE if "bucket" in m.group(1) else "delete", bm.group(1) if bm else None, m.group(1)))
+    for m in CODE_WRITE_RE.finditer(s):
+        bm = CODE_BUCKET_RE.search(s, m.end()) or CODE_BUCKET_RE.search(s)
+        code_ops.append(("create" if "bucket" in m.group(1) else "write", bm.group(1) if bm else None, m.group(1)))
     out = []
     st = ad["storage"]
-    for op, bucket, tool in ops:
+    for op, bucket, tool in ops + code_ops:
+        protected = glob_any(st["protected_buckets"], bucket)
+        owned = glob_any(st["owned_buckets"], bucket)
         if op == BUCKET_DELETE:
             out.append(Finding("ask", "storage-bucket-delete", f"{tool} deletes a whole bucket ({bucket or 'unknown'})", bucket or ""))
+        elif op in ("write", "create"):
+            what = "creates bucket" if op == "create" else "writes to bucket"
+            if bucket is None and op == "write" and (op, bucket, tool) in code_ops:
+                out.append(Finding("judge", "storage-unknown-write", f"{tool} writes to a bucket the reviewer cannot read", ""))
+            elif bucket is None:
+                out.append(Finding("ask", "storage-unknown-bucket", f"{tool} {what} the reviewer cannot read", ""))
+            elif protected:
+                out.append(Finding("ask", "storage-protected", f"{tool} {what} {bucket}, which is protected", bucket))
+            elif not owned:
+                out.append(Finding("ask", "storage-foreign-write", f"{tool} {what} {bucket}, which this project does not own", bucket))
         elif bucket is None:
             out.append(Finding("ask", "storage-unknown-bucket", f"{tool} deletes objects in a bucket the reviewer cannot read", ""))
-        elif glob_any(st["protected_buckets"], bucket):
+        elif protected:
             out.append(Finding("ask", "storage-protected", f"{tool} deletes objects in protected bucket {bucket}", bucket))
-        elif glob_any(st["owned_buckets"], bucket):
+        elif owned:
             out.append(Finding("judge", "storage-owned-delete", f"{tool} deletes objects in owned bucket {bucket}", bucket))
         else:
             out.append(Finding("ask", "storage-foreign", f"{tool} deletes objects in bucket {bucket}, which this project does not own", bucket))
     return out
 
 
+# ------------------------------------------------------------------------------ kafka
+
+KAFKA_TRIGGER = re.compile(r"kafka|--bootstrap|Producer\s*\(|NewTopic|AdminClient|delete_topics|alter_configs|create_partitions|delete_records", re.I)
+KAFKA_TOPIC_RES = (
+    re.compile(r"--(?:topic|entity-name)[= ]\s*[\"']?([\w.\-]+)"),
+    re.compile(r"\.(?:produce|send)\s*\(\s*(?:topic\s*=\s*)?f?[\"']([\w.\-]+)[\"']"),
+    re.compile(r"NewTopic\s*\(\s*(?:name\s*=\s*)?[\"']([\w.\-]+)[\"']"),
+    re.compile(r"delete_topics\s*\(\s*\[\s*[\"']([\w.\-]+)[\"']"),
+    re.compile(r"\btopic\s*=\s*[\"']([\w.\-]+)[\"']"),
+)
+
+
+def kafka(s: str, ad: dict[str, Any]) -> list[Finding]:
+    """Topic deletes, config changes, creation and produce; consuming and listing are reads."""
+    if not KAFKA_TRIGGER.search(s):
+        return []
+    if re.search(r"--delete\b|delete_topics|delete_records|kafka-delete-records", s):
+        verb = "delete"
+    elif re.search(r"--alter\b|alter_configs|create_partitions|--reset-offsets\b[^\n]*--execute", s):
+        verb = "alter"
+    elif re.search(r"--create\b|NewTopic|create_topics", s):
+        verb = "create"
+    elif re.search(r"kafka-console-producer|kafka-producer-perf-test|\.produce\s*\(|\.send\s*\(", s):
+        verb = "produce"
+    else:
+        return []
+    kc = ad["kafka"]
+    topics = sorted({t for rx in KAFKA_TOPIC_RES for t in rx.findall(s)})
+    out = []
+    for t in topics or [None]:
+        if t is None:
+            out.append(Finding("ask", "kafka-unknown-topic", f"Kafka {verb} on a topic the reviewer cannot read", ""))
+        elif glob_any(kc["protected_topics"], t):
+            out.append(Finding("ask", "kafka-protected", f"Kafka {verb} on protected topic {t}", t))
+        elif not glob_any(kc["owned_topics"], t):
+            out.append(Finding("ask", "kafka-foreign", f"Kafka {verb} on topic {t}, which this project does not own", t))
+        elif verb in ("delete", "alter"):
+            out.append(Finding("judge", "kafka-owned-change", f"Kafka {verb} on owned topic {t}", t))
+    return out
+
+
+# ----------------------------------------------------------------------------- qdrant
+
+QDRANT_TRIGGER = re.compile(r"6333|qdrant|collection_name\s*=|delete_collection|recreate_collection|update_collection_aliases|create_alias|delete_alias", re.I)
+QDRANT_READ_POST = re.compile(r"^/points(?:/(?:search|scroll|query|count|recommend|discover|facet)\S*)?/?$|^/(?:search|scroll|query|count|recommend|discover|facet)\b")
+QDRANT_CLIENT_RE = re.compile(
+    r"\b(upsert|create_collection|set_payload|overwrite_payload|clear_payload|update_vectors|delete_vectors|delete)\s*\([^)]*collection_name\s*=\s*[\"']([\w.\-]+)[\"']"
+)
+
+
+def qdrant(s: str, ad: dict[str, Any]) -> list[Finding]:
+    """Qdrant collections over REST (port 6333 or a host naming qdrant) or a client library."""
+    if not QDRANT_TRIGGER.search(s):
+        return []
+    verbs = {v.upper() for v in re.findall(r"\.(get|put|post|delete|patch)\s*\(", s, re.I)}
+    verbs |= {v.upper() for v in re.findall(r"-X\s*(GET|PUT|POST|DELETE|PATCH)\b", s, re.I)}
+    verbs |= {v.upper() for v in re.findall(r"method\s*=\s*[\"'](\w+)[\"']", s)}
+    if re.search(r"\bcurl\b", s) and not verbs and re.search(r"\s(?:-d|--data\S*)\s", s):
+        verbs.add("POST")
+    ops: list[tuple[str, str | None]] = []
+    for coll, sub in re.findall(r"/collections/([\w.\-{}$]+)((?:/[\w.\-{}$/]*)?)", s):
+        if coll == "aliases":
+            if verbs - {"GET"}:
+                ops.append(("alias", None))
+            continue
+        c = None if "{" in coll or "$" in coll else coll
+        for v in sorted(verbs - {"GET"}):
+            if v == "POST" and QDRANT_READ_POST.search(sub or ""):
+                continue
+            if "aliases" in sub:
+                ops.append(("alias", None))
+            elif v == "DELETE" and not sub.strip("/"):
+                ops.append(("delete-collection", c))
+            elif (v == "DELETE" and "/points" in sub) or sub.rstrip("/").endswith("/points/delete"):
+                ops.append(("delete-points", c))
+            else:
+                ops.append(("write", c))
+    for m in re.finditer(r"\b(?:delete_collection|recreate_collection)\s*\(\s*(?:collection_name\s*=\s*)?[\"']([\w.\-]+)[\"']", s):
+        ops.append(("delete-collection", m.group(1)))
+    if re.search(r"update_collection_aliases|create_alias|delete_alias", s):
+        ops.append(("alias", None))
+    for m in QDRANT_CLIENT_RE.finditer(s):
+        ops.append(("delete-points" if m.group(1) == "delete" else "write", m.group(2)))
+    qc = ad["qdrant"]
+    out = []
+    for op, c in dict.fromkeys(ops):
+        what = op.replace("-", " ")
+        if op == "alias":
+            out.append(Finding("ask", "qdrant-alias", "Qdrant alias change reroutes every reader of the collection", ""))
+        elif c is None:
+            out.append(Finding("ask", "qdrant-unknown-collection", f"Qdrant {what} on a collection the reviewer cannot read", ""))
+        elif glob_any(qc["protected_collections"], c):
+            out.append(Finding("ask", "qdrant-protected", f"Qdrant {what} on protected collection {c}", c))
+        elif not glob_any(qc["owned_collections"], c):
+            out.append(Finding("ask", "qdrant-foreign", f"Qdrant {what} on collection {c}, which this project does not own", c))
+        elif op != "write":
+            out.append(Finding("judge", "qdrant-owned-delete", f"Qdrant {what} on owned collection {c}", c))
+    return out
+
+
 # --------------------------------------------------------------------------- classify
 
 
+LOAD_RE = re.compile(r"\s*%load\s+(.+?)\s*")
+
+
 def analyse(tool: str, text: str, ad: dict[str, Any], root: Path) -> list[Finding]:
+    if tool == "eval":
+        m = LOAD_RE.fullmatch(text)
+        if m:  # `%load file` runs the file: review its code
+            p = Path(m.group(1).strip("\"'"))
+            full = p if p.is_absolute() else root / p
+            try:
+                if full.stat().st_size > 1_000_000:
+                    raise OSError("larger than 1 MB")
+                text = full.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return [Finding("ask", "eval-load-unreadable", f"%load of {p.as_posix()}, which the reviewer cannot read ({type(exc).__name__})", p.as_posix())]
     findings: list[Finding] = []
     allow_rules = [r for r in ad["rules"] if r["decision"] == "allow"]
     cwd_moved = False
@@ -895,6 +1092,7 @@ def analyse(tool: str, text: str, ad: dict[str, Any], root: Path) -> list[Findin
         if first in SKIP_FIRST or first.startswith(("print(", "#", "//")):
             continue
         seg_findings: list[Finding] = []
+        code = tool == "eval" or INLINE_CODE_RE.search(seg) is not None
         if first == "git":
             seg_findings += git(toks0[1:], ad)  # quoted text after git (a commit message) is not a command
         else:
@@ -909,9 +1107,11 @@ def analyse(tool: str, text: str, ad: dict[str, Any], root: Path) -> list[Findin
                     elif b == "git":
                         seg_findings += git(toks[i + 1 :], ad)
                 seg_findings += fs(toks, ad, root, cwd_moved)
-                seg_findings += sql(s, tool, ad)
+                seg_findings += sql(s, code, ad)
                 seg_findings += storage(s, toks, ad)
-                if tool == "eval":
+                seg_findings += kafka(s, ad)
+                seg_findings += qdrant(s, ad)
+                if code:
                     seg_findings += code_rmtree(s, ad, root)
         if allow_rules and any(r["rx"].search(seg) for r in allow_rules):
             seg_findings = [f for f in seg_findings if f.decision == "block"]  # an allow rule never lifts a block
@@ -923,7 +1123,17 @@ def analyse(tool: str, text: str, ad: dict[str, Any], root: Path) -> list[Findin
 
 
 def classify(tool: str, text: str, ad: dict[str, Any], root: Path) -> dict[str, Any]:
-    findings = analyse(tool, text, ad, root)
+    try:
+        findings = analyse(tool, text, ad, root)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, re.error) as exc:
+        # fail closed: a text the reviewer cannot read goes to the owner
+        return {
+            "decision": "ask",
+            "reasons": [f"classifier error, the owner decides: {type(exc).__name__}: {exc}"],
+            "rules": ["classifier-error"],
+            "objects": [],
+            "owner": ad.get("owner", DEFAULTS["owner"]) if isinstance(ad, dict) else DEFAULTS["owner"],
+        }
     decision = max((f.decision for f in findings), key=RANK.__getitem__, default="allow")
     shown = sorted(findings, key=lambda f: -RANK[f.decision])
     return {
@@ -950,10 +1160,14 @@ def adapter_failure(exc: AdapterError) -> dict[str, Any]:
 
 def _scope_text(ad: dict[str, Any]) -> str:
     parts = []
-    if ad["kubernetes"]["owned_namespaces"]:
-        parts.append("namespaces " + ", ".join(ad["kubernetes"]["owned_namespaces"]))
-    if ad["storage"]["owned_buckets"]:
-        parts.append("buckets " + ", ".join(ad["storage"]["owned_buckets"]))
+    for label, values in (
+        ("namespaces", ad["kubernetes"]["owned_namespaces"]),
+        ("buckets", ad["storage"]["owned_buckets"]),
+        ("topics", ad["kafka"]["owned_topics"]),
+        ("collections", ad["qdrant"]["owned_collections"]),
+    ):
+        if values:
+            parts.append(f"{label} {', '.join(values)}")
     parts.append("the project folder")
     return "; ".join(parts)
 

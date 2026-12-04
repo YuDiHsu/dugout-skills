@@ -15,6 +15,8 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
   "filesystem": {"protected_paths": ["<path inside the project that must not be deleted>"]},
   "storage": {"owned_buckets": ["<bucket this project owns>"], "protected_buckets": ["<bucket it must never touch>"]},
   "sql": {"protected_databases": ["<database name>"]},
+  "kafka": {"owned_topics": ["<topic or glob this project owns>"], "protected_topics": ["<topic it must never touch>"]},
+  "qdrant": {"owned_collections": ["<collection or glob this project owns>"], "protected_collections": ["<collection it must never touch>"]},
   "rules": []
 }
 ```

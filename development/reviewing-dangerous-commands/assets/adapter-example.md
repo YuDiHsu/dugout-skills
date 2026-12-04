@@ -18,6 +18,8 @@ A filled adapter for an invented project, `demo-app`. Every name below is made u
   "filesystem": {"protected_paths": ["data/raw", "backups"]},
   "storage": {"owned_buckets": ["demo-data"], "protected_buckets": ["shared-backups"]},
   "sql": {"protected_databases": ["billing"]},
+  "kafka": {"owned_topics": ["demo.*"], "protected_topics": ["shared-events"]},
+  "qdrant": {"owned_collections": ["demo_*"], "protected_collections": ["shared_index"]},
   "rules": [
     {"id": "no-prod-deploy", "pattern": "deploy\\.sh\\s+--env\\s+prod", "decision": "ask", "why": "production deploys need the maintainer", "use": "scripts/deploy.sh --env staging"},
     {"id": "reindex-judge", "pattern": "\\breindex\\.sh\\b", "decision": "judge", "why": "reindexing rewrites the search index"}
