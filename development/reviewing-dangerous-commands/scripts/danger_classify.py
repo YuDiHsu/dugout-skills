@@ -19,7 +19,8 @@ Decisions; the most severe one found anywhere in the text wins:
          scope, cluster-scoped writes, protected objects, unknown scope, a strong delete word
          (destroy, purge, wipe, drop, ...) in a command whose tool these rules do not model
   block  refused: clear-cut destruction (force-push to or deleting a protected branch, deleting
-         across every namespace, removing the file-system root or the home folder)
+         across every namespace, removing the file-system root or the home folder), and a call
+         that already starts with the owner-approval line only the omp extension may add
 
 Commands (options go before the command):
   classify       stdin JSON {"tool": "bash"|"eval", "text": ..., optional "session", "agent",
@@ -246,11 +247,21 @@ def load_adapter(path: Path) -> dict[str, Any]:
 
 
 def prefilter_pattern(ad: dict[str, Any]) -> str:
-    return "|".join([PREFILTER, unknown_prefilter(ad), *(r["pattern"] for r in ad["rules"] if r["decision"] != "allow")])
+    return "|".join([PREFILTER, APPROVED_GUARD, unknown_prefilter(ad), *(r["pattern"] for r in ad["rules"] if r["decision"] != "allow")])
+
+
+# The omp extension puts this line before a command the owner approved (`#` for bash and Python, `//` for
+# JavaScript); the judge rule skips a text that starts with it, so the judge cannot override the owner's Yes.
+# Only the extension may add it: a call that already carries it is refused (APPROVED_GUARD, in the prefilter
+# too, so such a call is always classified).
+APPROVED = "danger-review: owner-approved"
+APPROVED_GUARD = r"^\s*(?:#|//)\s*danger-review:\s*owner-approved"
+APPROVED_GUARD_RE = re.compile(APPROVED_GUARD, re.I)
 
 
 def judge_pattern(ad: dict[str, Any]) -> str:
-    return "|".join([JUDGE, unknown_tool_pattern(ad), *(r["pattern"] for r in ad["rules"] if r["decision"] == "judge")])
+    rules = "|".join([JUDGE, unknown_tool_pattern(ad), *(r["pattern"] for r in ad["rules"] if r["decision"] == "judge")])
+    return rf"^(?!(?:#|//) {APPROVED}\n)[\s\S]*?(?:{rules})"
 
 
 # ------------------------------------------------------------------------------- text
@@ -1152,10 +1163,15 @@ def qdrant(s: str, ad: dict[str, Any]) -> list[Finding]:
 
 # ---------------------------------------------------------------------- unknown tools
 
-# A command whose tool the rules above do not model is read by its words. A hyphenated word counts by
-# part (`terminate-instances`, `--remove-orphans`); `force` counts only as a flag (`--force`, `-Force`).
-# `-f` alone does not count (file or follow in many tools); next to a delete word the word decides.
-# Quoted text, paths and file names are data, not verbs.
+# A command whose tool the rules above do not model is read by its words. Only a word in verb position
+# counts: a keyword standing alone (`destroy`, `FLUSHALL`), a hyphenated verb whose first part is the keyword
+# and whose other parts are letters (`terminate-instances`, `delete-stack`, `force-delete`), or a flag
+# (`--purge`, `--remove-orphans`, `-destroy`). A keyword inside a name is data: not first (`vec-drop`), or next
+# to digits (`drop-001`); so is a hyphenated word right after a flag, read as that flag's value
+# (`--run-id drop-001`, `--name purge-old`). A keyword alone after a flag still counts, because the flag
+# may be a switch (`mytool --verbose purge`). `force` counts only as a flag (`--force`, `-Force`) or joined
+# to a delete word (`force-delete`). `-f` alone does not count (file or follow in many tools); next to a
+# delete word the word decides. Quoted text, paths and file names are data, not verbs.
 # A strong word names an irreversible wipe in nearly every tool that uses it, so the owner decides (`ask`)
 # whatever a judge would score. In a flag it is strong only as the first
 # part (`--purge`, `-destroy`), so `--cap-drop` stays weak; `force` joined to a delete word in one token
@@ -1205,20 +1221,34 @@ def _tool_name(raw: str) -> str:
     return re.sub(r"\.(?:sh|cmd|bat)$", "", base(t))
 
 
-def _keyword(raw: str) -> tuple[str, bool] | None:
-    """The delete or write word a bare argument carries and whether it is strong, or None."""
+def _value_flag(raw: str) -> bool:
+    """A flag that may take the next word as its value (`--run-id`, `-n`), not `-`, `--` or `--x=y`."""
+    return raw.startswith("-") and raw not in ("-", "--") and "=" not in raw
+
+
+def _keyword(raw: str, after_flag: bool = False) -> tuple[str, bool] | None:
+    """The delete or write word a bare argument carries in verb position and whether it is strong, or None.
+    after_flag: the word before it is a flag that may take a value."""
     m = KEYWORD_TOKEN_RE.fullmatch(raw.rstrip(")"))
     if not m:
         return None
-    parts, flag = m.group(1).lower().split("-"), raw.startswith("-")
+    parts = m.group(1).lower().split("-")
+    if not raw.startswith("-"):
+        forced = parts[0] == "force" and len(parts) > 1
+        verb = parts[1:] if forced else parts
+        if verb[0] not in UNKNOWN_KEYWORDS:
+            return None  # not a verb, or the keyword sits inside a name (`vec-drop`)
+        if len(parts) > 1 and (after_flag or not all(p.isalpha() for p in verb[1:])):
+            return None  # a flag's value (`--run-id drop-001`) or a name with digits (`drop-001`)
+        return verb[0], forced or verb[0] in STRONG_KEYWORDS
     forced = parts[0] == "force"
     hit = next((p for p in parts if p in STRONG_KEYWORDS), None)
-    if hit and (not flag or forced or parts[0] in STRONG_KEYWORDS):
+    if hit and (forced or parts[0] in STRONG_KEYWORDS):
         return hit, True
     hit = hit or next((p for p in parts if p in WEAK_KEYWORDS), None)
     if hit:
         return hit, forced
-    return ("force", False) if flag and "force" in parts else None
+    return ("force", False) if "force" in parts else None
 
 
 def _listed(entries: list[str], head: list[str]) -> str | None:
@@ -1296,10 +1326,12 @@ def unknown_tool(seg: str, ad: dict[str, Any], depth: int = 0) -> list[Finding]:
     if _modelled(tool, rest) or _listed(lists["allow"], head):
         return out
     weak = None
+    after_flag = False
     for r in rest:
         if r.startswith("#"):
             break
-        hit = _keyword(r)
+        hit = _keyword(r, after_flag)
+        after_flag = _value_flag(r)
         if hit and hit[1]:
             out.append(Finding("ask", "unknown-tool-strong-keyword", f"{tool} is a tool the reviewer does not model, and `{r}` reads as an irreversible delete ({hit[0]}), which the owner decides", tool))
             return out
@@ -1337,18 +1369,22 @@ def _entry_re(entry: str) -> str:
 
 def unknown_tool_pattern(ad: dict[str, Any]) -> str:
     """The judge-rule part for unknown_tool(): it matches every command that function sends to the judge,
-    and the strong-word commands it sends to the owner too (a second opinion, like the other `ask` rules)."""
+    and the strong-word commands it sends to the owner too. Like unknown_tool() it reads only words in verb
+    position: a flag carrying a keyword, a keyword alone, or a hyphenated verb (`terminate-instances`) whose
+    word before it is not a flag that may take it as a value (`--run-id drop-001`)."""
     lists = ad["unknown_tools"]
     skip = [rf"[\"']?{_PATH}(?:{_alt([*KNOWN_TOOLS, *SKIP_FIRST, *WRAPPERS, *CD_WORDS])}){_EXT}[\"']?{_END}"]
     skip += [rf"[\"']?{_PATH}{re.escape(t)}{_EXT}[\"']?\s+(?:-\S*\s+)*(?:{_alt(subs)}){_END}" for t, subs in KNOWN_SUBCOMMANDS.items()]
     skip += [_entry_re(e) for e in lists["allow"]]
     tool = r"(?!\w+=)(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|\"'=()#][^\s;&|\"'=()]*)"
     span = r"(?:[^\n;&|\"'#]|(?<=\S)#|[<>]&|&>|\"[^\"\n]*\"|'[^'\n]*')*?"
-    word = (
-        rf"\s(?:-*(?:{_PART}-)*(?:{_alt(UNKNOWN_KEYWORDS)})|-+(?:{_PART}-)*(?:{_alt(FLAG_KEYWORDS)}))"
-        rf"(?:-{_PART})*(?:=\S*?)?{_END}"
-    )
-    parts = [rf"{_CMD_START}(?!{'|'.join(skip)}){tool}{span}{word}"]
+    kw = _alt(UNKNOWN_KEYWORDS)
+    flag = rf"-+(?:{_PART}-)*(?:{kw}|{_alt(FLAG_KEYWORDS)})(?:-{_PART})*"
+    verb = rf"(?:force-)?(?:{kw})(?:-[a-z]+)*"
+    # a word that is not a flag taking the next word as its value: `-`, `--`, `--x=y`, quoted text or an argument
+    not_flag = r"(?:--?|-[^\s;&|\"'=]*=[^\s;&|\"']*|\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|\"'#-](?:[<>]&|[^\s;&|\"'])*)"
+    word = rf"(?:{span}\s(?:{flag}|(?:{kw}))|(?:{span}\s{not_flag})?\s{verb})(?:=\S*?)?{_END}"
+    parts = [rf"{_CMD_START}(?!{'|'.join(skip)}){tool}{word}"]
     if lists["deny"]:
         parts.append(rf"{_CMD_START}(?:{'|'.join(_entry_re(e) for e in lists['deny'])})")
     return "|".join(parts)
@@ -1366,6 +1402,8 @@ LOAD_RE = re.compile(r"\s*%load\s+(.+?)\s*")
 
 
 def analyse(tool: str, text: str, ad: dict[str, Any], root: Path) -> list[Finding]:
+    if APPROVED_GUARD_RE.match(text):
+        return [Finding("block", "approval-marker", f"the first line `# {APPROVED}` is added by the danger-review extension after the owner approves; a call may not carry it. Remove that line and run the command again", "")]
     if tool == "eval":
         m = LOAD_RE.fullmatch(text)
         if m:  # `%load file` runs the file: review its code
