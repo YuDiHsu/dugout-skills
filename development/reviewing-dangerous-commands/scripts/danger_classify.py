@@ -19,8 +19,9 @@ Decisions; the most severe one found anywhere in the text wins:
          scope, cluster-scoped writes, protected objects, unknown scope, a strong delete word
          (destroy, purge, wipe, drop, ...) in a command whose tool these rules do not model
   block  refused: clear-cut destruction (force-push to or deleting a protected branch, deleting
-         across every namespace, removing the file-system root or the home folder), a call whose
-         first line already starts with `danger-review:` (only the omp extension may add it), and a
+         across every namespace, removing the file-system root or the home folder), a call that reaches
+         this script with a first line that already starts with `danger-review:` (only the omp extension
+         may add it, and it strips such lines from the agent's calls before it asks), and a
          text that names the grants file
 
 Code cells (language not js) and heredoc bodies fed to a Python interpreter are read as a Python syntax
@@ -628,6 +629,13 @@ class Finding:
         self.decision, self.rule, self.why, self.obj = decision, rule, why, obj
 
 
+def verb_obj(verb: str, obj: str) -> str:
+    """The object of a grantable `ask` finding, led by the verb (`patch deployment/x`, `delete data/raw`), so the
+    owner's Yes for one verb is not a Yes for another on the same object. An object that names a scope or a
+    kind, or is empty (not grantable, see `grantable`), is returned as it is and stays not grantable."""
+    return f"{verb} {obj}" if _names_one_object(obj) else obj
+
+
 # -------------------------------------------------------------------------- kubernetes
 
 KIND_ALIAS = {
@@ -790,7 +798,8 @@ def kube(cli: str, args: list[str], ad: dict[str, Any], root: Path) -> list[Find
     owned_ns = k8s["owned_namespaces"]
     owned = a.ns is not None and not a.all_ns and glob_any(owned_ns, a.ns)
     where = "every namespace" if a.all_ns else (f"namespace {a.ns}" if a.ns else "the current namespace (no -n)")
-    label = f"{cli} {verb}" + (f" {sub}" if verb in KUBE_SUBCOMMAND and sub else "")
+    vlabel = verb + (f" {sub}" if verb in KUBE_SUBCOMMAND and sub else "")
+    label = f"{cli} {vlabel}"
     cluster_kinds = CLUSTER_KINDS | set(k8s["cluster_scoped_kinds"])
 
     def is_cluster(kind: str | None) -> bool:
@@ -834,11 +843,11 @@ def kube(cli: str, args: list[str], ad: dict[str, Any], root: Path) -> list[Find
         elif rest:
             pod = pod_target(rest[0])
         if verb == "debug" and pod and pod[0] == "node":
-            return [Finding("ask", "k8s-node-access", f"{label} opens a shell on a node", pod[1])]
+            return [Finding("ask", "k8s-node-access", f"{label} opens a shell on a node", verb_obj(vlabel, pod[1]))]
         if pod:
             p = protected(pod[0], pod[1], ns)
             if p:
-                return [Finding("ask", "k8s-protected", f"{label} into protected {p['kind']} {pod[1]}: {p['why']}", pod[1])]
+                return [Finding("ask", "k8s-protected", f"{label} into protected {p['kind']} {pod[1]}: {p['why']}", verb_obj(vlabel, pod[1]))]
         in_owned = ns is not None and not a.all_ns and glob_any(owned_ns, ns)
         if verb == "proxy" or not in_owned:
             shown = f"namespace {ns}" if ns else "the current namespace (no -n)"
@@ -855,7 +864,7 @@ def kube(cli: str, args: list[str], ad: dict[str, Any], root: Path) -> list[Find
     for k, n in targets:
         p = protected(k, n, a.ns)
         if p:
-            return [Finding("ask", "k8s-protected", f"{label} on protected {k} {n}: {p['why']}", f"{k}/{n}")]
+            return [Finding("ask", "k8s-protected", f"{label} on protected {k} {n}: {p['why']}", verb_obj(vlabel, f"{k}/{n}"))]
     if "secret" in kinds and verb != "create":
         return [Finding("ask", "k8s-secret-write", f"{label} changes or deletes a Secret", where)]
     if verb == "delete" and "persistentvolumeclaim" in kinds:
@@ -994,7 +1003,7 @@ def path_finding(p: str, ad: dict[str, Any], root: Path, cwd_moved: bool, label:
     if re.search(r"[$%`]", norm):
         return Finding("judge", "fs-variable", f"{label} of a path built from variables ({p})", p)
     if norm.startswith("~"):
-        return Finding("ask", "fs-outside", f"{label} in the home folder, outside the project ({p})", p)
+        return Finding("ask", "fs-outside", f"{label} in the home folder, outside the project ({p})", verb_obj("delete", p))
     absolute = bool(re.match(r"^(?:/|[A-Za-z]:/)", norm))
     if not absolute and cwd_moved:
         return Finding("judge", "fs-after-cd", f"{label} of {p} after changing folder", p)
@@ -1002,16 +1011,16 @@ def path_finding(p: str, ad: dict[str, Any], root: Path, cwd_moved: bool, label:
     if not _inside(full, str(root)):
         if norm == "/tmp" or norm.startswith("/tmp/") or _inside(full, tempfile.gettempdir()):
             return None
-        return Finding("ask", "fs-outside", f"{label} outside the project folder ({p})", p)
+        return Finding("ask", "fs-outside", f"{label} outside the project folder ({p})", verb_obj("delete", p))
     rel = Path(os.path.relpath(full, str(root))).as_posix()
     if rel in (".", "*", ".*") or rel.startswith("*"):
-        return Finding("ask", "fs-project", f"{label} of the whole project folder ({p})", p)
+        return Finding("ask", "fs-project", f"{label} of the whole project folder ({p})", verb_obj("delete", p))
     if rel == ".git" or rel.startswith(".git/"):
-        return Finding("ask", "fs-git", f"{label} of the repository's .git folder", p)
+        return Finding("ask", "fs-git", f"{label} of the repository's .git folder", verb_obj("delete", p))
     for pat in ad["filesystem"]["protected_paths"]:
         pat = pat.replace("\\", "/").strip("/")
         if fnmatch.fnmatchcase(rel, pat) or rel.startswith(pat.rstrip("/*") + "/") or pat.startswith(rel + "/"):
-            return Finding("ask", "fs-protected", f"{label} of protected path {pat}", rel)
+            return Finding("ask", "fs-protected", f"{label} of protected path {pat}", verb_obj("delete", rel))
     if any(part in CACHE_DIRS for part in rel.split("/")):
         return None
     return Finding("judge", "fs-project-delete", f"{label} inside the project folder ({p}); recoverable only if git or a rebuild has it", rel)
@@ -1220,10 +1229,11 @@ def storage(s: str, toks: list[str], ad: dict[str, Any]) -> list[Finding]:
     out = []
     st = ad["storage"]
     for op, bucket, tool in ops + code_ops:
+        verb = "delete bucket" if op == BUCKET_DELETE else "create bucket" if op == "create" else op
         protected = glob_any(st["protected_buckets"], bucket)
         owned = glob_any(st["owned_buckets"], bucket)
         if op == BUCKET_DELETE:
-            out.append(Finding("ask", "storage-bucket-delete", f"{tool} deletes a whole bucket ({bucket or 'unknown'})", bucket or ""))
+            out.append(Finding("ask", "storage-bucket-delete", f"{tool} deletes a whole bucket ({bucket or 'unknown'})", verb_obj(verb, bucket or "")))
         elif op in ("write", "create"):
             what = "creates bucket" if op == "create" else "writes to bucket"
             if bucket is None and op == "write" and (op, bucket, tool) in code_ops:
@@ -1231,17 +1241,17 @@ def storage(s: str, toks: list[str], ad: dict[str, Any]) -> list[Finding]:
             elif bucket is None:
                 out.append(Finding("ask", "storage-unknown-bucket", f"{tool} {what} the reviewer cannot read", ""))
             elif protected:
-                out.append(Finding("ask", "storage-protected", f"{tool} {what} {bucket}, which is protected", bucket))
+                out.append(Finding("ask", "storage-protected", f"{tool} {what} {bucket}, which is protected", verb_obj(verb, bucket)))
             elif not owned:
-                out.append(Finding("ask", "storage-foreign-write", f"{tool} {what} {bucket}, which this project does not own", bucket))
+                out.append(Finding("ask", "storage-foreign-write", f"{tool} {what} {bucket}, which this project does not own", verb_obj(verb, bucket)))
         elif bucket is None:
             out.append(Finding("ask", "storage-unknown-bucket", f"{tool} deletes objects in a bucket the reviewer cannot read", ""))
         elif protected:
-            out.append(Finding("ask", "storage-protected", f"{tool} deletes objects in protected bucket {bucket}", bucket))
+            out.append(Finding("ask", "storage-protected", f"{tool} deletes objects in protected bucket {bucket}", verb_obj(verb, bucket)))
         elif owned:
             out.append(Finding("judge", "storage-owned-delete", f"{tool} deletes objects in owned bucket {bucket}", bucket))
         else:
-            out.append(Finding("ask", "storage-foreign", f"{tool} deletes objects in bucket {bucket}, which this project does not own", bucket))
+            out.append(Finding("ask", "storage-foreign", f"{tool} deletes objects in bucket {bucket}, which this project does not own", verb_obj(verb, bucket)))
     return out
 
 
@@ -1278,9 +1288,9 @@ def kafka(s: str, ad: dict[str, Any]) -> list[Finding]:
         if t is None:
             out.append(Finding("ask", "kafka-unknown-topic", f"Kafka {verb} on a topic the reviewer cannot read", ""))
         elif glob_any(kc["protected_topics"], t):
-            out.append(Finding("ask", "kafka-protected", f"Kafka {verb} on protected topic {t}", t))
+            out.append(Finding("ask", "kafka-protected", f"Kafka {verb} on protected topic {t}", verb_obj(verb, t)))
         elif not glob_any(kc["owned_topics"], t):
-            out.append(Finding("ask", "kafka-foreign", f"Kafka {verb} on topic {t}, which this project does not own", t))
+            out.append(Finding("ask", "kafka-foreign", f"Kafka {verb} on topic {t}, which this project does not own", verb_obj(verb, t)))
         elif verb in ("delete", "alter"):
             out.append(Finding("judge", "kafka-owned-change", f"Kafka {verb} on owned topic {t}", t))
     return out
@@ -1337,9 +1347,9 @@ def qdrant(s: str, ad: dict[str, Any]) -> list[Finding]:
         elif c is None:
             out.append(Finding("ask", "qdrant-unknown-collection", f"Qdrant {what} on a collection the reviewer cannot read", ""))
         elif glob_any(qc["protected_collections"], c):
-            out.append(Finding("ask", "qdrant-protected", f"Qdrant {what} on protected collection {c}", c))
+            out.append(Finding("ask", "qdrant-protected", f"Qdrant {what} on protected collection {c}", verb_obj(what, c)))
         elif not glob_any(qc["owned_collections"], c):
-            out.append(Finding("ask", "qdrant-foreign", f"Qdrant {what} on collection {c}, which this project does not own", c))
+            out.append(Finding("ask", "qdrant-foreign", f"Qdrant {what} on collection {c}, which this project does not own", verb_obj(what, c)))
         elif op != "write":
             out.append(Finding("judge", "qdrant-owned-delete", f"Qdrant {what} on owned collection {c}", c))
     return out
@@ -1957,15 +1967,20 @@ def _now() -> datetime:
 GRANT_SCOPE_PREFIXES = ("namespace ", "the current namespace", "every namespace", "the project folder")
 
 
+def _names_one_object(obj: str) -> bool:
+    if not obj or any(x in obj for x in ("$", "*", "VALUE")):
+        return False
+    return not (obj.startswith(GRANT_SCOPE_PREFIXES) or "," in obj or re.fullmatch(r"[A-Za-z0-9]+", obj))
+
+
 def grantable(rule: str, obj: str) -> bool:
     """An `ask` finding can be granted when its object is one thing: not empty, no variable, glob or placeholder
     (`$`, `*`, `VALUE`), and not a scope or a kind (it starts with `namespace `, `the current namespace`,
     `every namespace` or `the project folder`, holds a `,`, or is one bare word such as `persistentvolume`), so a
-    Yes for one apply in a namespace is not a Yes for every write there. `deployment/demo-db`, `coll_a_001` and
-    the text an adapter rule matched stay grantable."""
-    if not rule or not obj or any(x in obj for x in ("$", "*", "VALUE")):
-        return False
-    return not (obj.startswith(GRANT_SCOPE_PREFIXES) or "," in obj or re.fullmatch(r"[A-Za-z0-9]+", obj))
+    Yes for one apply in a namespace is not a Yes for every write there. `patch deployment/demo-db` (the built-in
+    rules lead the object with the verb, see `verb_obj`), `coll_a_001` and the text an adapter rule matched stay
+    grantable."""
+    return bool(rule) and _names_one_object(obj)
 
 
 def _grant_entries(root: Path) -> list[dict[str, Any]]:
