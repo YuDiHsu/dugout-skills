@@ -18,6 +18,8 @@ Needs from the adapter (template: `assets/adapter-template.md`, worked example: 
 - Protected git branches, protected project paths, owned and protected buckets, protected databases, owned and protected Kafka topics and Qdrant collections (each key is optional).
 - Project rules: a regex, a decision (`allow`, `judge`, `ask`, `block`), a reason, optionally the supported command.
 - Unknown-tool lists (optional): `unknown_tools.allow`, command words such as `terraform` or `az group` whose delete words (strong ones too) may pass, and `unknown_tools.deny`, command words such as `terraform apply` that always go to the judge.
+- Project hook (optional): `hook`, a path relative to the project root of a Python file whose `review(tool, text, **context)` returns the project's own findings (a hook only raises a decision, never lowers one). For facts the generic rules cannot know, such as a live object list.
+- Grants (optional): `grants.ttl_minutes`, how long the owner's Yes for an object is remembered (0, the default, is off).
 
 Without an adapter nothing is owned: every write outside the project folder goes to the owner and reads still pass.
 
@@ -27,13 +29,13 @@ Without an adapter nothing is owned: every write outside the project folder goes
 | `allow` | reads in any namespace, `-A` and cluster-scoped kinds; work in temp folders | nobody, no judge call |
 | `judge` | a write or delete inside the project's own scope; a weak delete or write word (`delete`, `remove`, `reset`, `--force`, ...) in verb position in a command whose tool the classifier does not model | the harness's judge model |
 | `ask` | Secret reads outside owned namespaces or of Secret values; exec, rsh, cp, port-forward, attach into pods outside owned namespaces; writes outside owned scope; cluster-scoped writes; protected objects; a strong delete word (`destroy`, `purge`, `wipe`, `drop`, ...) in verb position in a command whose tool the classifier does not model | the owner |
-| `block` | force-push to or deleting a protected branch, `delete -A`, removing the root or home folder, a project `block` rule, a call that already carries the owner-approval line | nobody, refused |
+| `block` | force-push to or deleting a protected branch, `delete -A`, removing the root or home folder, a project `block` rule, a call whose first line starts with `danger-review:`, a text that names the grants file | nobody, refused |
 
-The most severe decision found anywhere in a command wins. Verb position means a delete word standing alone (`terraform destroy`), first in a hyphenated verb (`terminate-instances`) or in a flag (`-destroy`); an option value (`--run-id drop-001`) or a name (`vec-drop`) is data. Full rules and the read-only verb list: [references/rules.md](references/rules.md).
+The most severe decision found anywhere in a command wins. Verb position means a delete word standing alone (`terraform destroy`), first in a hyphenated verb (`terminate-instances`) or in a flag (`-destroy`); an option value (`--run-id drop-001`) or a name (`vec-drop`) is data. A code cell (not JavaScript) and a heredoc body fed to Python are read as a syntax tree: only command calls (`subprocess.run`, `os.system`, ...) and calls that carry string literals are reviewed, a string that is only data (`s.replace("vec-drop", "x")`, a commit message, `print`) is not; what cannot be read that way is reviewed as plain text. Quoted JSON is data except under `command`, `script`, `sql`, `args` and similar keys; `--dry-run` is a read. Full rules and the read-only verb list: [references/rules.md](references/rules.md).
 
 ## Scripts
 In `scripts/` (Python 3.9+, standard library only, `--help`):
-- `scripts/danger_classify.py`: the classifier and its commands `classify`, `explain`, `check-adapter`, `patterns`, `judge-rule`, `log`.
+- `scripts/danger_classify.py`: the classifier and its commands `classify`, `grant`, `explain`, `check-adapter`, `patterns`, `judge-rule`, `log`.
 - `scripts/test_danger_classify.py`: tests for the classifier, adapter loading, the CLI and the regexes the judge rule uses. Run it after changing either script.
 
 ## Steps (omp; other harnesses are future work)
@@ -42,14 +44,15 @@ In `scripts/` (Python 3.9+, standard library only, `--help`):
 3. Generate the judge rule: `python <skill folder>/scripts/danger_classify.py judge-rule` and merge its `toolInterceptor` block into the project's `.omp/config.yml`. Setting `toolInterceptor.rules` replaces omp's built-in judge rules for the project. Success: `danger_classify.py --check .omp/config.yml judge-rule` exits 0.
 4. Run the tests, then try the project's own cases with `danger_classify.py explain <command>`: a read-only `get -A` is `allow`, a Secret read outside the owned namespaces is `ask`, a delete in a foreign namespace is `ask`, a force-push to a protected branch is `block`, `az group delete` (a tool the classifier does not model, weak word) is `judge`, `terraform destroy` (strong word) is `ask`, `mytool run --run-id drop-001` (a word only in an option value) is `allow`.
 5. Prove the judge as in [references/judge-wiring.md](references/judge-wiring.md): a borderline command makes a recorded judge request, a safe one makes none, a dangerous one is blocked before any judge.
-6. After editing the adapter or re-pinning a newer skill, regenerate the judge rule and repeat step 3's check; a stale rule exits 1. After re-pinning, copy the extension again too: the judge rule's owner-approval exemption needs the extension that adds the line.
+6. After editing the adapter or re-pinning a newer skill, regenerate the judge rule and repeat step 3's check; a stale rule exits 1. After re-pinning, copy the extension again too: the judge rule's marker exemptions need the extension that adds the lines. With a `hook`, `check-adapter` also reports a missing hook file.
 
 ## Rules
 - Reads are never escalated for being reads. Escalate only Secret values or foreign Secrets, and pod access outside owned namespaces. Reason: an over-eager reviewer teaches people to approve without reading.
 - Ask the user before lowering any `ask` or `block` rule in the adapter, and before adding to `unknown_tools.allow`: an allow entry also silences strong words for its command words. An `allow` rule never lifts a `block`.
 - Never put credentials in the adapter or the log; the log redacts secret-looking values, but the adapter is committed.
 - Judge rules fail open (no judge model, or a failed request, does not block). Do not rely on the judge for anything the classifier can decide.
-- The owner's Yes is final. omp runs the judge rule after the extension and passes it nothing else, so the extension puts `# danger-review: owner-approved` (`//` in a JavaScript cell) as the first line of an approved call and the generated rule skips a text that starts with it; the classifier refuses a call that already carries the line. A `%load` cell cannot carry it, so the judge may still refuse one; report that to the owner. Details: [references/judge-wiring.md](references/judge-wiring.md).
+- The owner's Yes is final. omp runs the judge rule after the extension and passes it nothing else, so the extension puts one comment line first in a call: `# danger-review: owner-approved` after a Yes (or an unexpired grant), `# danger-review: reviewed` when the classifier allowed a text the judge pattern still matches, `# danger-review: context: ...` (the classifier's reading) when it sends the call to the judge. `//` replaces `#` in a JavaScript cell. The generated rule skips the first two; a call that already starts with `danger-review:` is refused. A `%load` cell cannot carry a line, so the judge may still see one; report that to the owner. Details: [references/judge-wiring.md](references/judge-wiring.md).
+- Grants are the owner's explicit choice: set `grants.ttl_minutes` only when the owner asks. A grant covers an `ask` finding's rule and object (never one with a variable, glob or placeholder), never a `block`, and expires; the grants file `.omp/state/danger-review-grants.json` is written by the extension only, and any call that names it is refused.
 - A pinned copy is never edited in the project; change it upstream or put project facts in the adapter.
 
 ## Report back
