@@ -1954,9 +1954,18 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+GRANT_SCOPE_PREFIXES = ("namespace ", "the current namespace", "every namespace", "the project folder")
+
+
 def grantable(rule: str, obj: str) -> bool:
-    """An `ask` finding can be granted when it names a concrete object: no variable, glob or placeholder."""
-    return bool(rule) and bool(obj) and not any(x in obj for x in ("$", "*", "VALUE"))
+    """An `ask` finding can be granted when its object is one thing: not empty, no variable, glob or placeholder
+    (`$`, `*`, `VALUE`), and not a scope or a kind (it starts with `namespace `, `the current namespace`,
+    `every namespace` or `the project folder`, holds a `,`, or is one bare word such as `persistentvolume`), so a
+    Yes for one apply in a namespace is not a Yes for every write there. `deployment/demo-db`, `coll_a_001` and
+    the text an adapter rule matched stay grantable."""
+    if not rule or not obj or any(x in obj for x in ("$", "*", "VALUE")):
+        return False
+    return not (obj.startswith(GRANT_SCOPE_PREFIXES) or "," in obj or re.fullmatch(r"[A-Za-z0-9]+", obj))
 
 
 def _grant_entries(root: Path) -> list[dict[str, Any]]:

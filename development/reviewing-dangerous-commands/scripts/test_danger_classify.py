@@ -855,7 +855,7 @@ class GrantTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="dr-grant-"))
         self.ad = dc.validate_adapter({**DEMO, "grants": {"ttl_minutes": 5}})
-        self.cmd = "oc -n other delete pod x"
+        self.cmd = "oc -n demo-app delete deployment demo-db"  # a protected object: its finding names deployment/demo-db
 
     def tearDown(self) -> None:
         shutil.rmtree(self.root, ignore_errors=True)
@@ -866,20 +866,39 @@ class GrantTests(unittest.TestCase):
     def test_a_grant_round_trip_allows_the_same_object_as_owner_approved(self) -> None:
         res = self.classify(self.cmd)
         self.assertEqual((res["decision"], res["granted"]), ("ask", []))
-        self.assertEqual(dc.store_grants(self.root, res["findings"], 5, {"session": "s1"}), ["k8s-foreign-write namespace other"])
-        again = self.classify("oc -n other delete deploy y")
-        self.assertEqual((again["decision"], again["mark"], again["granted"]), ("allow", "owner-approved", ["k8s-foreign-write namespace other"]))
+        self.assertEqual(dc.store_grants(self.root, res["findings"], 5, {"session": "s1"}), ["k8s-protected deployment/demo-db"])
+        again = self.classify("oc -n demo-app scale deployment demo-db --replicas=0")
+        self.assertEqual((again["decision"], again["mark"], again["granted"]), ("allow", "owner-approved", ["k8s-protected deployment/demo-db"]))
         self.assertEqual(self.classify("oc -n other2 delete pod x")["decision"], "ask")
         self.assertEqual(self.classify(f"{self.cmd} && oc -n other2 delete pod x")["decision"], "ask")  # every ask must be covered
+
+    def test_a_yes_for_a_scope_is_not_stored_and_a_rule_match_or_kind_name_is(self) -> None:
+        for cmd in ("oc -n other apply -f x.yaml", "oc delete pv x", "oc delete pv,node x", "aws s3 cp x s3://$B/x"):
+            res = self.classify(cmd)
+            self.assertEqual(res["decision"], "ask", cmd)
+            self.assertEqual(dc.store_grants(self.root, res["findings"], 5, {}), [], cmd)
+            self.assertEqual(self.classify(cmd)["decision"], "ask", cmd)
+        self.assertFalse((self.root / dc.GRANTS_REL).exists())
+        res = self.classify("./deploy.sh --env prod")
+        self.assertEqual((res["rules"], res["objects"]), (["no-prod-deploy"], ["deploy.sh --env prod"]))
+        self.assertEqual(dc.store_grants(self.root, res["findings"], 5, {}), ["no-prod-deploy deploy.sh --env prod"])
+        self.assertEqual(self.classify("./deploy.sh --env prod")["decision"], "allow")
+        self.assertEqual(self.classify("oc -n other apply -f x.yaml")["decision"], "ask")  # still: the namespace was not granted
+
+    def test_grantable_objects(self) -> None:
+        for obj in ("namespace other", "namespace", "the current namespace (no -n)", "every namespace", "the project folder", "persistentvolume,node", "persistentvolume", "apply", "terraform"):
+            self.assertFalse(dc.grantable("rule", obj), obj)
+        for obj in ("cluster/demo-x", "deployment/demo-db", "coll_a_001", "vec-drop", "shared-backups", "deploy.sh --env prod", "s3://demo/x", "data/raw", "a.b"):
+            self.assertTrue(dc.grantable("rule", obj), obj)
 
     def test_an_expired_grant_asks_again(self) -> None:
         dc.store_grants(self.root, self.classify(self.cmd)["findings"], 5, {})
         later = dc._now() + dc.timedelta(minutes=6)
         with mock.patch.object(dc, "_now", lambda: later):
             self.assertEqual(self.classify(self.cmd)["decision"], "ask")
-            dc.store_grants(self.root, self.classify("oc -n third delete pod x")["findings"], 5, {})
+            dc.store_grants(self.root, self.classify("aws s3 rm s3://shared-backups/x")["findings"], 5, {})
             entries = json.loads((self.root / dc.GRANTS_REL).read_text(encoding="utf-8"))["grants"]
-        self.assertEqual([e["obj"] for e in entries], ["namespace third"])  # the expired one was dropped
+        self.assertEqual([e["obj"] for e in entries], ["shared-backups"])  # the expired one was dropped
 
     def test_objects_with_variables_globs_or_placeholders_are_never_granted(self) -> None:
         res = self.classify("oc -n $NS delete pod x")
@@ -889,7 +908,7 @@ class GrantTests(unittest.TestCase):
         self.assertEqual(self.classify("oc -n $NS delete pod x")["decision"], "ask")
         for obj in ("", "a*b", "$X", "$VALUE", "VALUE", "x VALUE"):
             self.assertFalse(dc.grantable("rule", obj), obj)
-        self.assertTrue(dc.grantable("rule", "namespace other"))
+        self.assertFalse(dc.grantable("rule", "namespace other"))
 
     def test_ttl_zero_stores_nothing_and_never_allows(self) -> None:
         off = dc.validate_adapter(DEMO)
@@ -919,13 +938,13 @@ class GrantTests(unittest.TestCase):
         self.assertEqual(verdict["decision"], "ask")
         res = cli("grant", stdin=json.dumps({"findings": verdict["findings"], "session": "s1", "agent": "main:x", "tool_call_id": "c1"}))
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(json.loads(res.stdout), {"stored": ["k8s-foreign-write namespace other"], "ttl_minutes": 5})
+        self.assertEqual(json.loads(res.stdout), {"stored": ["k8s-protected deployment/demo-db"], "ttl_minutes": 5})
         again = json.loads(cli("classify", stdin=json.dumps({"tool": "bash", "text": self.cmd})).stdout)
         self.assertEqual((again["decision"], again["mark"]), ("allow", "owner-approved"))
         lines = [json.loads(x) for x in (project / ".omp" / "logs" / "danger-review.jsonl").read_text(encoding="utf-8").splitlines()]
         grant = [x for x in lines if x["event"] == "grant"]
         self.assertEqual(len(grant), 1)
-        self.assertEqual((grant[0]["granted"], grant[0]["session"], grant[0]["tool_call_id"]), (["k8s-foreign-write namespace other"], "s1", "c1"))
+        self.assertEqual((grant[0]["granted"], grant[0]["session"], grant[0]["tool_call_id"]), (["k8s-protected deployment/demo-db"], "s1", "c1"))
         self.assertEqual(cli("classify", stdin=json.dumps({"tool": "bash", "text": "ls", "language": 5})).returncode, 2)
 
 
@@ -1360,17 +1379,18 @@ class ExtensionTests(unittest.TestCase):
 
     def test_an_owner_yes_is_remembered_when_the_adapter_sets_a_grant_ttl(self) -> None:
         self.use({"grants": {"ttl_minutes": 5}})
-        destroy = "terraform destroy -auto-approve"
+        again = VEC_DROP.replace("drop-001", "drop-002")
+        other = "uv run python scripts/job_submit.py x.yaml -- vec-drop"
         out = self.run_ext([
-            {"id": "1", "tool": "bash", "input": {"command": destroy}, "yes": True},
-            {"id": "2", "tool": "bash", "input": {"command": "terraform destroy"}, "yes": False},  # same object: no dialog needed
-            {"id": "3", "tool": "bash", "input": {"command": "mytool purge --all"}, "yes": False},  # another object: still asks
+            {"id": "1", "tool": "bash", "input": {"command": VEC_DROP}, "yes": True},
+            {"id": "2", "tool": "bash", "input": {"command": again}, "yes": False},  # same rule match: no dialog needed
+            {"id": "3", "tool": "bash", "input": {"command": other}, "yes": False},  # another object: still asks
         ])
-        self.assertEqual(out[0], {"input": {"command": f"# {dc.APPROVED}\n{destroy}"}})
-        self.assertEqual(out[1], {"input": {"command": f"# {dc.APPROVED}\nterraform destroy"}})
+        self.assertEqual(out[0], {"input": {"command": f"# {dc.APPROVED}\n{VEC_DROP}"}})
+        self.assertEqual(out[1], {"input": {"command": f"# {dc.APPROVED}\n{again}"}})
         self.assertTrue(out[2]["block"])
         stored = json.loads((self.tmp / dc.GRANTS_REL).read_text(encoding="utf-8"))["grants"]
-        self.assertEqual([(g["rule"], g["obj"], g["session"]) for g in stored], [("unknown-tool-strong-keyword", "terraform", "s1")])
+        self.assertEqual([(g["rule"], g["obj"], g["session"]) for g in stored], [("vec-drop-ask", "job_submit.py manifests/job/docproc.yaml -- vec-drop", "s1")])
 
     def test_without_a_grant_ttl_the_yes_is_not_remembered(self) -> None:
         out = self.run_ext([
