@@ -130,6 +130,27 @@ def git(*args: str) -> str | None:
     return res.stdout.strip() if res.returncode == 0 else None
 
 
+def normalize_source(url: str) -> str:
+    """Canonical form of a git remote URL: no whitespace, trailing `/` or `.git`; lowercase scheme and host; scp-style
+    `git@host:owner/repo` becomes `https://host/owner/repo`."""
+    u = (url or "").strip()
+    m = re.match(r"^(?:[\w.-]+@)?([\w.-]+):(?!//)(.+)$", u)
+    if m and "://" not in u:
+        u = f"https://{m.group(1)}/{m.group(2)}"
+    u = u.rstrip("/")
+    if u.endswith(".git"):
+        u = u[:-4]
+    u = u.rstrip("/")
+    m = re.match(r"^([A-Za-z][\w+.-]*)://(?:[^@/]*@)?([^/]*)(.*)$", u)
+    if m:
+        u = f"{m.group(1).lower()}://{m.group(2).lower()}{m.group(3)}"
+    return u
+
+
+def same_source(a: str, b: str) -> bool:
+    return normalize_source(a) == normalize_source(b)
+
+
 def git_info() -> dict:
     commit = git("rev-parse", "HEAD")
     source = git("remote", "get-url", "origin") or DEFAULT_SOURCE
@@ -212,7 +233,7 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
         print(f"warning: {p}", file=sys.stderr)
 
     lock = load_lock(lock_path)
-    if lock and lock.get("source") not in (None, info["source"]) and not args.force:
+    if lock and lock.get("source") is not None and not same_source(lock["source"], info["source"]) and not args.force:
         fail(f"{lock_path} belongs to another source ({lock.get('source')}); pass --force to take it over")
 
     plan = []  # (skill, action)
@@ -247,7 +268,10 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
                 if action == "replace":
                     remove(target)
                 copy_skill(s, target)
-        entries = lock.get("skills", {}) if lock.get("source") == info["source"] else {}
+        entries = dict(lock.get("skills", {}))
+        old_source = lock.get("source")
+        if entries and old_source is not None and not same_source(old_source, info["source"]):
+            print(f"[lock] warning: taking over {lock_path} from source {old_source}; keeping its entries, which still describe what is installed: {', '.join(sorted(entries))}", file=sys.stderr)
         for s, action, h in plan:
             if action != "conflict":
                 entries[s.name] = {"path": s.rel, "commit": info["commit"], "sha256": h}
