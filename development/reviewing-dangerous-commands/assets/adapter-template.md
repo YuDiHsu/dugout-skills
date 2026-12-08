@@ -18,6 +18,8 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
   "kafka": {"owned_topics": ["<topic or glob this project owns>"], "protected_topics": ["<topic it must never touch>"]},
   "qdrant": {"owned_collections": ["<collection or glob this project owns>"], "protected_collections": ["<collection it must never touch>"]},
   "unknown_tools": {"allow": [], "deny": []},
+  "grants": {"ttl_minutes": 0},
+  "hook": "<path of the project hook relative to the project root, optional: delete the key if there is none>",
   "rules": []
 }
 ```
@@ -31,6 +33,10 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
 - Heredoc bodies and commit messages that only `cat`, `tee`, `echo`, `printf` or `git commit` receive are data; a body fed to a shell, interpreter or database client is still reviewed. A delete word in an option value (`--run-id drop-001`) or inside a name (`vec-drop`) is not a verb, so it neither asks the owner nor reaches the judge; for a subcommand of your own tool that deletes (`tools/job.py vec-drop`), add an `ask` rule.
 - `allow`: plain command words such as `"terraform"` or `"az group"` whose delete words, strong ones too, may pass in this project (a local dev tool, a test runner). Each entry is a prefix of the command's words starting at the tool, so a script run through a launcher needs the launcher words (`"uv run python tools/job.py"`). Ask the owner before adding one.
 - `deny`: plain command words such as `"terraform apply"` that go to the judge on every call, with or without a delete word. Deny wins over allow; a strong word that allow does not cover still asks. For `ask` or `block` on other words, write a rule instead.
+
+## Project hook and grants (optional, in the json block above)
+- `hook`: a Python file, path relative to the project root, with `review(tool, text, **context)` returning an iterable of `{"decision": "judge|ask|block", "rule": "<kebab-id>", "why": "<reason>", "obj": "<object>"}` for project facts the generic rules cannot know (a live object list, a maintenance window). A hook can only raise a decision. `check-adapter` reports a missing file.
+- `grants.ttl_minutes`: how many minutes the owner's Yes for one rule and object is remembered; 0 (the default) is off. Ask the owner before setting it above 0.
 
 ## Where things live
 - Extension: `.omp/extensions/danger-review.ts`; judge rule: `.omp/config.yml` (`toolInterceptor`); log: `.omp/logs/danger-review.jsonl`.

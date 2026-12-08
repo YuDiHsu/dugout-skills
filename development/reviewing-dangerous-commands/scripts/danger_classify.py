@@ -19,13 +19,21 @@ Decisions; the most severe one found anywhere in the text wins:
          scope, cluster-scoped writes, protected objects, unknown scope, a strong delete word
          (destroy, purge, wipe, drop, ...) in a command whose tool these rules do not model
   block  refused: clear-cut destruction (force-push to or deleting a protected branch, deleting
-         across every namespace, removing the file-system root or the home folder), and a call
-         that already starts with the owner-approval line only the omp extension may add
+         across every namespace, removing the file-system root or the home folder), a call whose
+         first line already starts with `danger-review:` (only the omp extension may add it), and a
+         text that names the grants file
+
+Code cells (language not js) and heredoc bodies fed to a Python interpreter are read as a Python syntax
+tree (`python_view`): only command sinks (subprocess, os.system, ...) and calls that carry string
+literals are reviewed; strings that are plain data (assignments, str.replace, print) are not.
 
 Commands (options go before the command):
-  classify       stdin JSON {"tool": "bash"|"eval", "text": ..., optional "session", "agent",
-                 "tool_call_id"} -> one JSON line {"decision", "reasons", "rules", "objects",
-                 "owner"}; appends a redacted line to the log. An invalid adapter gives "ask".
+  classify       stdin JSON {"tool": "bash"|"eval", "text": ..., optional "language", "session",
+                 "agent", "tool_call_id"} -> one JSON line {"decision", "reasons", "rules", "objects",
+                 "owner", "findings", "mark", "context", "granted"}; appends a redacted line to the
+                 log. An invalid adapter gives "ask".
+  grant          stdin JSON {"findings": [...], "session", "agent", "tool_call_id"}: store the owner's
+                 Yes for each grantable `ask` finding for the adapter's grants.ttl_minutes (0 = off)
   log            stdin JSON {"event": ..., ...} -> appends one redacted line to the log
   explain TEXT   classify TEXT (--tool eval for a code cell) and print the decision; no log
   check-adapter  load the adapter and report problems
@@ -39,20 +47,24 @@ Exit status: 0 done (the decision is in the output), 1 adapter or config problem
 from __future__ import annotations
 
 import argparse
+import ast
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 SKILL = "reviewing-dangerous-commands"
 ADAPTER_REL = f".agents/adapters/{SKILL}/adapter.md"
 LOG_REL = ".omp/logs/danger-review.jsonl"
+GRANTS_REL = ".omp/state/danger-review-grants.json"
 DECISIONS = ("allow", "judge", "ask", "block")
 RANK = {d: i for i, d in enumerate(DECISIONS)}
 
@@ -66,6 +78,8 @@ DEFAULTS: dict[str, Any] = {
     "kafka": {"owned_topics": [], "protected_topics": []},
     "qdrant": {"owned_collections": [], "protected_collections": []},
     "unknown_tools": {"allow": [], "deny": []},
+    "grants": {"ttl_minutes": 0},
+    "hook": None,
     "rules": [],
 }
 SECTIONS = ("kubernetes", "git", "filesystem", "storage", "sql", "kafka", "qdrant", "unknown_tools")
@@ -75,6 +89,9 @@ SECTIONS = ("kubernetes", "git", "filesystem", "storage", "sql", "kafka", "qdran
 # for and no read-only kubectl/oc command. SQL keywords count only as whole words: a hyphen, underscore or
 # word character on either side (`vec-drop`, `drop-001`, `my_drop`, `dropbox`) makes them part of a name. The unknown-tool parts of both depend on the adapter and are
 # added by prefilter_pattern() and judge_pattern(). tests pin both (see test_danger_classify.py).
+# DRY_RUN: the kubectl/oc and helm parts of JUDGE skip a command segment that carries a dry-run flag
+# (`--dry-run`, `--dry-run=client|server|true`, not `=none`); the lookahead stops at `;`, `&` and `|`.
+DRY_RUN = r"(?![^\n;&|]*\s--dry-run(?:=(?:client|server|true))?(?![\w=-]))"
 PREFILTER = (
     r"\b(?:kubectl|oc|helm|git|rm|rmdir|rd|del|erase|remove-item|ri|find|aws|mc|gsutil|gcloud|rclone|psql|pg_dump"
     r"|mysql|mariadb|sqlcmd|sqlite3|mongosh|clickhouse-client|duckdb)\b"
@@ -83,12 +100,13 @@ PREFILTER = (
     r"|put_object|upload_file|copy_object|fput_object|create_bucket|make_bucket"
     r"|kafka|--bootstrap|NewTopic|AdminClient|delete_topics|alter_configs|create_partitions|delete_records"
     r"|6333|qdrant|delete_collection|recreate_collection|collection_aliases|create_alias|delete_alias|collection_name\s*="
+    r"|danger-review-grants"
     r"|^\s*%load\b"
 )
 JUDGE = (
-    r"\b(?:kubectl|oc)\b[^\n]*?\s(?:delete|apply|create|replace|patch|edit|scale|set|rollout\s+(?:restart|undo|pause|resume)|label|annotate|expose|run"
+    r"\b(?:kubectl|oc)\b" + DRY_RUN + r"[^\n]*?\s(?:delete|apply|create|replace|patch|edit|scale|set|rollout\s+(?:restart|undo|pause|resume)|label|annotate|expose|run"
     r"|taint|drain|cordon|uncordon)\b"
-    r"|\bhelm\b[^\n]*?\s(?:install|upgrade|uninstall|delete|rollback)\b"
+    r"|\bhelm\b(?!\s+(?:diff|template|lint)\b)" + DRY_RUN + r"[^\n]*?\s(?:install|upgrade|uninstall|delete|rollback)\b"
     r"|\bgit\b[^\n]*?(?:\s--force\S*|\s-[a-z]*f[a-z]*\b|\s--delete\b|\s\+\S|\sreset\s+--hard|\sclean\b|\sbranch\s+-D\b"
     r"|\sstash\s+(?:drop|clear)\b|\supdate-ref\s+-d\b)"
     r"|\b(?:aws|mc|gsutil|rclone|gcloud)\b[^\n]*?\s(?:rm|rb|mv|delete\S*|purge|sync|mirror|move)\b"
@@ -186,6 +204,34 @@ def _walk_strings(node: Any, path: str = "") -> list[tuple[str, str]]:
     return []
 
 
+def _grants(value: Any, errors: list[str]) -> dict[str, int]:
+    out = {"ttl_minutes": 0}
+    if not isinstance(value, dict):
+        errors.append("grants must be an object such as {\"ttl_minutes\": 10}")
+        return out
+    extra = sorted(set(value) - set(DEFAULTS["grants"]))
+    if extra:
+        errors.append(f"grants: unknown key(s) {', '.join(extra)} (known: {', '.join(DEFAULTS['grants'])})")
+    if "ttl_minutes" in value:
+        ttl = value["ttl_minutes"]
+        if isinstance(ttl, int) and not isinstance(ttl, bool) and ttl >= 0:
+            out["ttl_minutes"] = ttl
+        else:
+            errors.append("grants.ttl_minutes must be a whole number of minutes, 0 or more (0 = grants off)")
+    return out
+
+
+def _hook(value: Any, errors: list[str]) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        errors.append("hook must be a non-empty string: the path of the project hook, relative to the project root")
+        return None
+    norm = value.strip().replace("\\", "/")
+    if norm.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", norm) or ".." in norm.split("/"):
+        errors.append(f"hook {value!r} must be a path inside the project, relative to the project root")
+        return None
+    return norm
+
+
 def validate_adapter(data: Any, source: str = "adapter") -> dict[str, Any]:
     """Merge the adapter's json block over DEFAULTS; raise AdapterError listing every problem."""
     if not isinstance(data, dict):
@@ -220,6 +266,10 @@ def validate_adapter(data: Any, source: str = "adapter") -> dict[str, Any]:
                 out[section][key] = _strings(val, f"{section}.{key}", errors)
     out["kubernetes"]["cluster_scoped_kinds"] = [canon_kind(k) for k in out["kubernetes"]["cluster_scoped_kinds"]]
     _command_lists(out["unknown_tools"], errors)
+    if "grants" in data:
+        out["grants"] = _grants(data["grants"], errors)
+    if "hook" in data:
+        out["hook"] = _hook(data["hook"], errors)
     if "rules" in data:
         out["rules"] = _rules(data["rules"], errors)
     if errors:
@@ -247,21 +297,29 @@ def load_adapter(path: Path) -> dict[str, Any]:
 
 
 def prefilter_pattern(ad: dict[str, Any]) -> str:
-    return "|".join([PREFILTER, APPROVED_GUARD, unknown_prefilter(ad), *(r["pattern"] for r in ad["rules"] if r["decision"] != "allow")])
+    # JUDGE is included so that every text the judge rule could match is classified and can be marked
+    # `reviewed` by the extension; the marker guard and the grants file name always reach the classifier too
+    return "|".join([PREFILTER, MARKER_GUARD, JUDGE, unknown_prefilter(ad), *(r["pattern"] for r in ad["rules"] if r["decision"] != "allow")])
 
 
-# The omp extension puts this line before a command the owner approved (`#` for bash and Python, `//` for
-# JavaScript); the judge rule skips a text that starts with it, so the judge cannot override the owner's Yes.
-# Only the extension may add it: a call that already carries it is refused (APPROVED_GUARD, in the prefilter
-# too, so such a call is always classified).
+# The omp extension puts one comment line before a call (`#` for bash and Python, `//` for JavaScript):
+#   danger-review: owner-approved   the owner said Yes (or an unexpired grant covers the call)
+#   danger-review: reviewed         the classifier allowed a text the judge pattern still matches
+#   danger-review: context: ...     the classifier's reading of a call it sends to the judge
+# The judge rule skips a text that starts with the first two, so the judge cannot override the owner's Yes
+# or second-guess what the classifier already allowed. Only the extension may add any of them: a call whose
+# first line already starts with `danger-review:` is refused (MARKER_GUARD, in the prefilter too, so such a
+# call is always classified).
 APPROVED = "danger-review: owner-approved"
-APPROVED_GUARD = r"^\s*(?:#|//)\s*danger-review:\s*owner-approved"
-APPROVED_GUARD_RE = re.compile(APPROVED_GUARD, re.I)
+REVIEWED = "danger-review: reviewed"
+CONTEXT = "danger-review: context: "
+MARKER_GUARD = r"^\s*(?:#|//)\s*danger-review:"
+MARKER_GUARD_RE = re.compile(MARKER_GUARD, re.I)
 
 
 def judge_pattern(ad: dict[str, Any]) -> str:
     rules = "|".join([JUDGE, unknown_tool_pattern(ad), *(r["pattern"] for r in ad["rules"] if r["decision"] == "judge")])
-    return rf"^(?!(?:#|//) {APPROVED}\n)[\s\S]*?(?:{rules})"
+    return rf"^(?!(?:#|//) (?:{APPROVED}|{REVIEWED})\n)[\s\S]*?(?:{rules})"
 
 
 # ------------------------------------------------------------------------------- text
@@ -364,14 +422,33 @@ def _text_feeder(seg: str) -> bool:
     return tool in TEXT_FEEDERS or (tool == "git" and "commit" in (t.lower() for t in toks[1:3]))
 
 
-def split_heredocs(text: str) -> tuple[str, list[str]]:
-    """Remove heredoc bodies that only text tools receive (`cat > f <<EOF`, `git commit -F - <<EOF`): they
-    are data. A body is kept, as lines read like commands as before, when its line also runs code (`| bash`,
-    `python - <<EOF`, `psql <<EOF`, `kubectl apply -f - <<EOF`); bodies fed to an interpreter or database
-    client are also returned, to be reviewed as code."""
+# Python interpreters that read their program from standard input (`python -`, `uv run --no-project python -`):
+# a heredoc body fed to one is Python source the classifier can read as a syntax tree (python_view)
+PYTHON_RE = re.compile(r"python[\d.]*|py|pypy[\d.]*")
+PYTHON_STDIN_FLAG_RE = re.compile(r"-[uBIEsSOqbd]*")
+UV_VALUE_FLAGS = {"--with", "-w", "--python", "-p", "--project", "--directory", "--group", "--extra", "--env-file", "--with-requirements", "--index", "--config-file"}
+
+
+def _python_stdin(head: str) -> bool:
+    """The command words before a `<<` run a Python interpreter on standard input."""
+    toks = tokenize(head)
+    while toks and (base(toks[0]) in WRAPPERS or ASSIGN_RE.fullmatch(toks[0])):
+        toks = toks[1:]
+    if len(toks) >= 2 and base(toks[0]) == "uv" and toks[1] == "run":
+        toks = toks[2:]
+        while toks and toks[0].startswith("-"):
+            toks = toks[2:] if toks[0] in UV_VALUE_FLAGS else toks[1:]
+    if not toks or not PYTHON_RE.fullmatch(base(toks[0])):
+        return False
+    return all(PYTHON_STDIN_FLAG_RE.fullmatch(t) for t in toks[1:])
+
+
+def _heredocs(text: str) -> tuple[str, list[tuple[str, tuple[list[str], list[str]] | None]]]:
+    """split_heredocs with each returned body paired with its python_view (None when the body is not read as
+    a Python syntax tree)."""
     lines = text.split("\n")
     kept: list[str] = []
-    code: list[str] = []
+    code: list[tuple[str, tuple[list[str], list[str]] | None]] = []
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -380,15 +457,17 @@ def split_heredocs(text: str) -> tuple[str, list[str]]:
         masked = _mask_quotes(line)
         if "<<" not in masked:
             continue
-        docs: list[tuple[bool, bool, str, str]] = []  # (data, expands, dash, delimiter) in order
+        docs: list[tuple[bool, bool, str, str, bool]] = []  # (data, expands, dash, delimiter, python stdin) in order
         segs = split_segments(masked)
         for k, seg in enumerate(segs):
             for m in HEREDOC_RE.finditer(seg):
                 data = _text_feeder(seg) and not HEREDOC_RUNNERS.search(" ".join(segs[k + 1 :]) + " " + seg[m.end() :])
                 expands = m.group(5) is not None and not m.group(4)  # unquoted: $(...) and `...` in the body run
-                docs.append((data, expands, m.group(1), m.group(2) or m.group(3) or m.group(5)))
+                docs.append((data, expands, m.group(1), m.group(2) or m.group(3) or m.group(5), _python_stdin(seg[: m.start()])))
         runs_code = CODE_FEEDERS.search(masked) is not None
-        for data, expands, dash, delim in docs:
+        # a Python body is parsed only when nothing else on its line runs or feeds code
+        only_python = len(docs) == 1 and all(PYTHON_RE.fullmatch(w.lower()) or w.lower() == "uv" for w in (x.group(0) for x in HEREDOC_RUNNERS.finditer(masked)))
+        for data, expands, dash, delim, python in docs:
             body: list[str] = []
             while i < len(lines):
                 cur = lines[i].rstrip("\r")
@@ -396,11 +475,26 @@ def split_heredocs(text: str) -> tuple[str, list[str]]:
                 if (cur.lstrip("\t") if dash else cur) == delim:
                     break
                 body.append(lines[i - 1])
-            if not data or (expands and re.search(r"\$\(|`", "\n".join(body))):
+            joined = "\n".join(body)
+            expanding = expands and re.search(r"\$\(|`", joined) is not None
+            view = python_view(joined) if python and only_python and not expanding else None
+            if view is not None:  # data to the shell: reviewed through its view, not as shell lines
+                code.append((joined, view))
+            elif not data or expanding:
                 kept += body
                 if runs_code:
-                    code.append("\n".join(body))
+                    code.append((joined, None))
     return "\n".join(kept), code
+
+
+def split_heredocs(text: str) -> tuple[str, list[str]]:
+    """Remove heredoc bodies that only text tools receive (`cat > f <<EOF`, `git commit -F - <<EOF`): they
+    are data. A body is kept, as lines read like commands as before, when its line also runs code (`| bash`,
+    `psql <<EOF`, `kubectl apply -f - <<EOF`); bodies fed to an interpreter or database client are also
+    returned, to be reviewed as code. A body fed to a Python interpreter (`python - <<EOF`, nothing else
+    running code on the line) that python_view can read is returned but not kept: its strings are data."""
+    kept, bodies = _heredocs(text)
+    return kept, [body for body, _ in bodies]
 
 
 def tokenize(s: str) -> list[str]:
@@ -416,16 +510,68 @@ def tokenize(s: str) -> list[str]:
     return out
 
 
+# JSON keys whose string values are commands or code: other strings in a JSON object or array are data
+JSON_COMMAND_KEYS = {"command", "cmd", "commands", "script", "code", "shell", "sql", "statement", "statements", "args", "argv"}
+
+
+def _json_strings(value: Any) -> list[str]:
+    """Every string under a command key: a list of strings (`argv`) also gives its joined command line."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        out = [s for v in value for s in _json_strings(v)]
+        if value and all(isinstance(v, str) for v in value):
+            out.append(" ".join(value))
+        return out
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _json_strings(v)]
+    return []
+
+
+def _json_commands(value: Any) -> list[str]:
+    """The command strings of a parsed JSON value: only string values under JSON_COMMAND_KEYS."""
+    if isinstance(value, dict):
+        out: list[str] = []
+        for k, v in value.items():
+            out += _json_strings(v) if isinstance(k, str) and k.lower() in JSON_COMMAND_KEYS else _json_commands(v)
+        return out
+    if isinstance(value, list):
+        return [s for v in value for s in _json_commands(v)]
+    return []
+
+
+def _json_data(s: str) -> list[str] | None:
+    """The command strings inside a quoted string that is a JSON object or array (None: it is not JSON)."""
+    t = s.strip()
+    if t[:1] not in ("{", "["):
+        return None
+    for candidate in (t, t.replace('\\"', '"')):
+        try:
+            value = json.loads(candidate)
+        except ValueError:
+            continue
+        return _json_commands(value) if isinstance(value, (dict, list)) else None
+    return None
+
+
 def texts_of(seg: str, depth: int = 0) -> list[str]:
-    """The segment, every quoted string inside it, and every ["kubectl", "delete", ...] list joined into one
-    command line, so a command inside code or after `bash -c` is read like a plain one."""
+    """The segment, every quoted string inside it that has white space, and every ["kubectl", "delete", ...]
+    list joined into one command line, so a command inside code or after `bash -c` is read like a plain one.
+    A quoted string without white space is a word, not a command line. A quoted JSON object or array is
+    data: only its string values under a command key (`command`, `cmd`, `script`, `sql`, `args`, ...) count."""
     out = [seg]
     if depth >= 2:
         return out
     for m in STR_RE.finditer(seg):
         s = m.group(1) if m.group(1) is not None else m.group(2)
-        if len(s) > 3:
+        if len(s) <= 3 or not re.search(r"\s", s):
+            continue
+        commands = _json_data(s)
+        if commands is None:
             out += texts_of(s, depth + 1)
+        else:
+            for c in commands:
+                out += texts_of(c, depth + 1)
     for m in LIST_RE.finditer(seg):
         items = [m.group(2)]
         for part in m.group(3).split(","):
@@ -433,6 +579,34 @@ def texts_of(seg: str, depth: int = 0) -> list[str]:
             items.append(lit.group(2) if lit else "$VALUE")
         out.append(" ".join(items))
     return out
+
+
+def until_operator(args: list[str]) -> list[str]:
+    """The arguments of a command word, up to the first shell operator token (`|`, `||`, `&&`, `;`, `&`)."""
+    for k, a in enumerate(args):
+        if a in ("|", "||", "&&", ";", "&"):
+            return args[:k]
+    return args
+
+
+def tool_word(toks: list[str], i: int) -> str:
+    """The base name of toks[i] when it can be the command word. A path or an .exe name counts only at the
+    start of a text or after wrappers, shells, their flags and VAR=value words (`sudo -u root /usr/bin/oc`);
+    as an argument (`cp "$T/oc.exe" x`) it is a file name and gives ""."""
+    t = toks[i]
+    if not ("/" in t or "\\" in t or t.lower().endswith(".exe")):
+        return base(t)
+    value = False  # the word before is a flag that may take this word as its value
+    for p in toks[:i]:
+        if base(p) in COMMAND_PREFIXES or p.lower() in COMMAND_PREFIXES or base(p) in WRAPPERS or base(p) in SHELLS or ASSIGN_RE.fullmatch(p):
+            value = False
+        elif p.startswith("-") or re.fullmatch(r"/[A-Za-z]", p):
+            value = True
+        elif value:
+            value = False
+        else:
+            return ""
+    return base(t)
 
 
 def base(t: str) -> str:
@@ -509,6 +683,10 @@ def canon_kind(k: str) -> str:
     return KIND_ALIAS.get(k, k)
 
 
+# `--dry-run` alone or with these values only previews the change; `--dry-run=none` (or false) still changes it
+DRY_RUN_VALUES = ("client", "server", "true")
+
+
 class KubeArgs:
     def __init__(self) -> None:
         self.ns: str | None = None
@@ -516,6 +694,7 @@ class KubeArgs:
         self.files: list[str] = []
         self.output: str | None = None
         self.template = False
+        self.dry_run = False
         self.pos: list[str] = []
 
 
@@ -546,6 +725,8 @@ def parse_kube(args: list[str]) -> KubeArgs:
             a.output, i = t[2:], i + 1
         elif name == "--template":
             a.template, i = True, i + (1 if eq else 2)
+        elif name == "--dry-run":
+            a.dry_run, i = (not eq or val.lower() in DRY_RUN_VALUES), i + 1
         elif name in KUBE_VALUE_FLAGS:
             i += 1 if eq else 2
         elif t.startswith("-") and len(t) > 1:
@@ -602,7 +783,7 @@ def _manifest_scan(files: list[str], root: Path) -> tuple[set[str], set[str], bo
 def kube(cli: str, args: list[str], ad: dict[str, Any], root: Path) -> list[Finding]:
     k8s = ad["kubernetes"]
     a = parse_kube(args)
-    if not a.pos:
+    if a.dry_run or not a.pos:  # --dry-run, =client, =server: nothing changes
         return []
     verb, rest = a.pos[0], a.pos[1:]
     sub = rest[0] if rest else ""
@@ -706,6 +887,7 @@ def helm(args: list[str], ad: dict[str, Any]) -> list[Finding]:
     ns: str | None = None
     all_ns = False
     pos: list[str] = []
+    dry_run = False
     i = 0
     while i < len(args):
         t = args[i]
@@ -714,6 +896,8 @@ def helm(args: list[str], ad: dict[str, Any]) -> list[Finding]:
             ns, i = (val, i + 1) if eq else (args[i + 1] if i + 1 < len(args) else None, i + 2)
         elif t in ("-A", "--all-namespaces"):
             all_ns, i = True, i + 1
+        elif name == "--dry-run":
+            dry_run, i = (not eq or val.lower() in DRY_RUN_VALUES), i + 1
         elif name in HELM_VALUE_FLAGS:
             i += 1 if eq else 2
         elif t.startswith("-"):
@@ -721,7 +905,7 @@ def helm(args: list[str], ad: dict[str, Any]) -> list[Finding]:
         else:
             pos.append(t)
             i += 1
-    if not pos or pos[0] in HELM_READ:
+    if dry_run or not pos or pos[0] in HELM_READ:
         return []
     owned = ns is not None and not all_ns and glob_any(ad["kubernetes"]["owned_namespaces"], ns)
     where = f"namespace {ns}" if ns else "the current namespace (no -n)"
@@ -951,7 +1135,7 @@ def _storage_ops(toks: list[str]) -> list[tuple[str, str | None, str]]:
     """(operation, bucket or None, tool) for object-storage commands that delete, write or create."""
     ops: list[tuple[str, str | None, str]] = []
     for i, t in enumerate(toks):
-        b = base(t)
+        b = tool_word(toks, i)
         rest = toks[i + 1 :]
         pos = [x for x in rest if not x.startswith("-")]
         sub = pos[0] if pos else ""
@@ -1395,33 +1579,453 @@ def unknown_prefilter(ad: dict[str, Any]) -> str:
     return "|".join([rf"\b(?:{_alt(UNKNOWN_KEYWORDS)})\b|-(?:{_alt(FLAG_KEYWORDS)})", *(_entry_re(e) for e in ad["unknown_tools"]["deny"])])
 
 
+# ------------------------------------------------------------------------ python view
+
+# A code cell, or a heredoc body fed to a Python interpreter, is read as a syntax tree: only command sinks
+# (subprocess.run, os.system, ...) and calls that carry string literals are reviewed; a string that is plain
+# data (an assignment, str.replace, print, a regex, a commit message) is not. What the view cannot account for
+# (a command built at run time, exec or eval, a string-carrying name handed to a call it does not know, a
+# script written and then run) gives None, and the caller reviews the whole text as before.
+
+
+class _NoView(Exception):
+    """python_view cannot account for the source: the caller reviews the whole text."""
+
+
+SINK_NAMES = frozenset({
+    *(f"subprocess.{n}" for n in ("run", "call", "check_call", "check_output", "Popen", "getoutput", "getstatusoutput")),
+    "os.system", "os.popen", "asyncio.create_subprocess_exec", "asyncio.create_subprocess_shell", "pty.spawn", "sh", "tool.bash",
+})
+OS_EXEC_RE = re.compile(r"os\.(exec|spawn)([lv])p?(e?)")
+DANGEROUS_CALLS = frozenset({"exec", "eval", "compile", "__import__", "importlib.import_module", "builtins.exec", "builtins.eval", "builtins.compile", "builtins.__import__"})
+STAR_MODULES = frozenset({"subprocess", "os", "asyncio", "pty", "runpy", "importlib", "builtins"})
+COMMAND_KEYWORDS = ("args", "command", "cmd", "argv")
+FILE_WRITES = frozenset({"write_text", "write_bytes", "write", "writelines"})
+# calls whose string arguments are data; matched by the final attribute or the builtin name
+DATA_CALLS = frozenset({
+    "print", "len", "str", "repr", "int", "float", "bool", "list", "dict", "set", "tuple", "sorted", "reversed", "enumerate", "zip",
+    "range", "min", "max", "sum", "any", "all", "isinstance", "hasattr", "open", "Path", "PurePath",
+    "read_text", "write_text", "read_bytes", "write_bytes", "read", "write", "readlines", "writelines", "exists", "is_file", "is_dir",
+    "mkdir", "glob", "rglob", "joinpath", "with_suffix", "relative_to", "resolve",
+    "replace", "split", "rsplit", "splitlines", "join", "strip", "lstrip", "rstrip", "startswith", "endswith", "find", "rfind", "index",
+    "rindex", "count", "format", "format_map", "lower", "upper", "casefold", "title", "partition", "rpartition", "removeprefix",
+    "removesuffix", "encode", "decode", "center", "ljust", "rjust", "zfill", "expandtabs", "translate",
+    "search", "match", "fullmatch", "sub", "subn", "findall", "finditer", "compile", "escape",
+    "loads", "dumps", "load", "dump", "safe_load", "safe_dump", "safe_load_all",
+    "append", "extend", "insert", "add", "get", "setdefault", "items", "keys", "values", "sort", "update", "pop",
+    "debug", "info", "warning", "error", "exception", "log",
+    "dedent", "indent", "fill", "wrap", "quote", "fnmatch", "fnmatchcase",
+    "now", "utcnow", "today", "fromisoformat", "strptime", "strftime", "isoformat", "timestamp", "timedelta", "datetime", "date",
+    "timezone", "time", "sleep", "monotonic", "perf_counter", "total_seconds",
+    "phase", "output", "env", "draft", "commit", "only",
+})
+# a call that carries no string literal still reaches the review when its name is one of these (a bucket or a
+# path held in a variable is exactly what the rules for them look for)
+RISKY_CALL_RE = re.compile(
+    r"rmtree|delete_objects?|delete_bucket|remove_objects?|remove_bucket|put_object|upload_file(?:obj)?|copy_object|fput_object"
+    r"|create_bucket|make_bucket|delete_topics|alter_configs|create_partitions|delete_records|delete_collection|recreate_collection"
+    r"|update_collection_aliases|create_alias|delete_alias|expire_snapshots|remove_orphan_files"
+)
+
+
+def _word(s: str) -> str:
+    return '"' + s.replace('"', '\\"') + '"' if s == "" or re.search(r"\s", s) else s
+
+
+def _split_lines(source: str) -> list[bytes]:
+    return [x.encode("utf-8", "replace") for x in re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+", source)]
+
+
+def _names(target: ast.AST, roots: bool) -> list[str]:
+    """The names an assignment target binds; with roots, the object a subscript or attribute target changes."""
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return [n for e in target.elts for n in _names(e, roots)]
+    if isinstance(target, ast.Starred):
+        return _names(target.value, roots)
+    if roots and isinstance(target, (ast.Attribute, ast.Subscript)):
+        return _names(target.value, roots)
+    return []
+
+
+def _has_str(node: ast.AST) -> bool:
+    return any(isinstance(n, ast.JoinedStr) or (isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes))) for n in ast.walk(node))
+
+
+class _View:
+    def __init__(self, source: str, tree: ast.Module) -> None:
+        self.tree = tree
+        self.lines = _split_lines(source)
+        self.aliases: dict[str, str] = {}
+        self.defs: set[str] = set()
+        self.binds: dict[str, int] = {}
+        pairs: list[tuple[set[str], ast.AST]] = []
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    name = a.asname or a.name.split(".")[0]
+                    self.aliases[name] = a.name if a.asname else name
+                    self._bind(name)
+            elif isinstance(n, ast.ImportFrom):
+                for a in n.names:
+                    if a.name == "*":
+                        if (n.module or "").split(".")[0] in STAR_MODULES:
+                            raise _NoView
+                        continue
+                    self.aliases[a.asname or a.name] = f"{n.module or ''}.{a.name}".lstrip(".")
+                    self._bind(a.asname or a.name)
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self.defs.add(n.name)
+                self._bind(n.name)
+                if not isinstance(n, ast.ClassDef):
+                    self._bind_args(n.args)
+            elif isinstance(n, ast.Lambda):
+                self._bind_args(n.args)
+            elif isinstance(n, ast.Assign):
+                for t in n.targets:
+                    self._bind(*_names(t, False))
+                    pairs.append((set(_names(t, True)), n.value))
+            elif isinstance(n, ast.AnnAssign):
+                self._bind(*_names(n.target, False))
+                if n.value is not None:
+                    pairs.append((set(_names(n.target, True)), n.value))
+            elif isinstance(n, ast.AugAssign):
+                self._bind(*_names(n.target, False))
+                pairs.append((set(_names(n.target, True)), n.value))
+            elif isinstance(n, ast.NamedExpr):
+                self._bind(*_names(n.target, False))
+                pairs.append((set(_names(n.target, True)), n.value))
+            elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+                self._bind(*_names(n.target, False))
+                pairs.append((set(_names(n.target, True)), n.iter))
+            elif isinstance(n, ast.withitem) and n.optional_vars is not None:
+                self._bind(*_names(n.optional_vars, False))
+            elif isinstance(n, ast.ExceptHandler) and n.name:
+                self._bind(n.name)
+        # a name assigned exactly once, at module level, is a literal when its value is one
+        self.once: dict[str, ast.AST] = {}
+        for st in tree.body:
+            if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
+                name, value = st.targets[0].id, st.value
+            elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name) and st.value is not None:
+                name, value = st.target.id, st.value
+            else:
+                continue
+            if self.binds.get(name) == 1:
+                self.once[name] = value
+        # stringy names carry a string: a fixpoint over the assignments whose value has a string or a stringy name
+        self.stringy: set[str] = set()
+        info = [(t, _has_str(v), {x.id for x in ast.walk(v) if isinstance(x, ast.Name)}) for t, v in pairs]
+        changed = True
+        while changed:
+            changed = False
+            for targets, has_str, refs in info:
+                if not targets <= self.stringy and (has_str or refs & self.stringy):
+                    self.stringy |= targets
+                    changed = True
+        self.commands: list[str] = []
+        self.code: list[str] = []
+        self.sinks = False
+        self.writes = False
+
+    def _bind(self, *names: str) -> None:
+        for n in names:
+            self.binds[n] = self.binds.get(n, 0) + 1
+
+    def _bind_args(self, a: ast.arguments) -> None:
+        for x in [*getattr(a, "posonlyargs", []), *a.args, *a.kwonlyargs, a.vararg, a.kwarg]:
+            if x is not None:
+                self._bind(x.arg)
+
+    def lit(self, node: ast.AST, depth: int = 0) -> str | None:
+        """The string a literal expression gives: a str constant, an f-string or a concatenation of literals, or
+        a name assigned once at module level to one; None when it is built at run time."""
+        if depth > 20:
+            return None
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, str):
+                return node.value
+            return node.value.decode("utf-8", "replace") if isinstance(node.value, bytes) else None
+        if isinstance(node, ast.JoinedStr):
+            parts = []
+            for v in node.values:
+                if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                    s: str | None = v.value
+                elif isinstance(v, ast.FormattedValue):
+                    s = self.lit(v.value, depth + 1)
+                else:
+                    s = None
+                if s is None:
+                    return None
+                parts.append(s)
+            return "".join(parts)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left, right = self.lit(node.left, depth + 1), self.lit(node.right, depth + 1)
+            return None if left is None or right is None else left + right
+        if isinstance(node, ast.Name) and node.id in self.once:
+            return self.lit(self.once[node.id], depth + 1)
+        return None
+
+    def words(self, nodes: list[ast.expr]) -> str | None:
+        parts = [self.lit(n) for n in nodes]
+        return None if not parts or any(p is None for p in parts) else " ".join(_word(str(p)) for p in parts)
+
+    def lit_cmd(self, node: ast.AST, depth: int = 0) -> str | None:
+        """A command line from a literal string, or from a list or tuple of literals joined with spaces."""
+        if depth > 20:
+            return None
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return self.words(list(node.elts))
+        if isinstance(node, ast.Name) and node.id in self.once:
+            return self.lit_cmd(self.once[node.id], depth + 1)
+        return self.lit(node)
+
+    def qual(self, node: ast.AST) -> str | None:
+        """The dotted name a call goes to, with import aliases resolved; None for anything but names."""
+        if isinstance(node, ast.Name):
+            return self.aliases.get(node.id, node.id)
+        if isinstance(node, ast.Attribute):
+            b = self.qual(node.value)
+            return f"{b}.{node.attr}" if b else None
+        return None
+
+    def segment(self, node: ast.AST) -> str | None:
+        l0, c0, l1, c1 = (getattr(node, k, None) for k in ("lineno", "col_offset", "end_lineno", "end_col_offset"))
+        if l0 is None or c0 is None or l1 is None or c1 is None:
+            return None
+        l0, l1 = l0 - 1, l1 - 1
+        if l0 == l1:
+            return self.lines[l0][c0:c1].decode("utf-8", "replace")
+        return b"".join([self.lines[l0][c0:], *self.lines[l0 + 1 : l1], self.lines[l1][:c1]]).decode("utf-8", "replace")
+
+    def command_of(self, call: ast.Call, qual: str) -> str | None:
+        """The command line a sink runs, from literals only; None when it is built at run time."""
+        args = call.args
+        if any(isinstance(a, ast.Starred) for a in args):
+            return None
+        if qual == "tool.bash":
+            payload = args[0] if args else None
+            if isinstance(payload, ast.Dict):
+                for k, v in zip(payload.keys, payload.values):
+                    if isinstance(k, ast.Constant) and k.value == "command":
+                        return self.lit(v)
+                return ""  # a call that carries no command
+            return next((self.lit(kw.value) for kw in call.keywords if kw.arg == "command"), None)
+        m = OS_EXEC_RE.fullmatch(qual)
+        if m:
+            start = 2 if m.group(1) == "spawn" else 1
+            if m.group(2) == "v":
+                return self.lit_cmd(args[start]) if len(args) > start else None
+            return self.words(args[start : len(args) - 1] if m.group(3) else args[start:])
+        if qual == "asyncio.create_subprocess_exec":
+            return self.words(args)
+        node = args[0] if args else next((kw.value for kw in call.keywords if kw.arg in COMMAND_KEYWORDS), None)
+        return None if node is None else self.lit_cmd(node)
+
+    def writes_file(self, call: ast.Call, qual: str | None, final: str | None) -> bool:
+        if final in FILE_WRITES:
+            return not (qual or "").startswith(("sys.stdout.", "sys.stderr."))
+        if final != "open":
+            return False
+        if qual in ("open", "io.open", "codecs.open", "builtins.open"):
+            mode = call.args[1] if len(call.args) > 1 else None
+        else:
+            mode = call.args[0] if call.args else None
+        mode = mode or next((kw.value for kw in call.keywords if kw.arg == "mode"), None)
+        if mode is None:
+            return False
+        return not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)) or any(c in mode.value for c in "wax")
+
+    def call(self, node: ast.Call) -> bool:
+        """Handle one call; True when its source is code to review (it carries string literals)."""
+        qual = self.qual(node.func)
+        final = qual.rsplit(".", 1)[-1] if qual else (node.func.attr if isinstance(node.func, ast.Attribute) else None)
+        if qual in DANGEROUS_CALLS or (qual or "").startswith("runpy.") or final == "exec_module":
+            raise _NoView
+        if qual and ((qual in SINK_NAMES and (qual != "sh" or "sh" not in self.defs)) or OS_EXEC_RE.fullmatch(qual)):
+            command = self.command_of(node, qual)
+            if command is None:
+                raise _NoView
+            self.sinks = True
+            if command:
+                self.commands.append(command)
+            return False
+        if self.writes_file(node, qual, final):
+            self.writes = True
+        parts = [*node.args, *(kw.value for kw in node.keywords)]
+        if final == "getattr":
+            data = len(node.args) > 1 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
+        else:
+            data = final in DATA_CALLS or (qual or "").startswith("os.path.")
+        if data or final in self.defs:
+            return False
+        if any(isinstance(x, ast.Name) and x.id in self.stringy for p in parts for x in ast.walk(p)):
+            raise _NoView
+        return any(_has_str(p) for p in parts) or bool(final and RISKY_CALL_RE.fullmatch(final))
+
+    def run(self) -> tuple[list[str], list[str]]:
+        stack: list[tuple[ast.AST, bool]] = [(self.tree, False)]
+        while stack:
+            node, covered = stack.pop()
+            if isinstance(node, ast.Call) and self.call(node) and not covered:
+                text = self.segment(node)
+                if text is None:
+                    raise _NoView
+                self.code.append(text)
+                covered = True
+            stack.extend((c, covered) for c in reversed(list(ast.iter_child_nodes(node))))
+        if self.sinks and self.writes:
+            raise _NoView  # a script written, then run
+        return list(dict.fromkeys(self.commands)), list(dict.fromkeys(self.code))
+
+
+def python_view(source: str) -> tuple[list[str], list[str]] | None:
+    """Read Python source as a syntax tree and return (commands, code): the shell command lines of the command
+    sinks (subprocess, os.system, os.popen, os.exec*, os.spawn*, asyncio.create_subprocess_*, pty.spawn, a bare
+    `sh(...)`, `tool.bash({...})`) rebuilt from literal arguments, and the source text of every other call that
+    carries a string literal. Strings anywhere else (assignments, str.replace, print, regexes, commit messages)
+    are data. None when the source cannot be accounted for: it does not parse, a command is built at run time,
+    it uses exec or eval, a call the view does not know receives a name that carries a string, or it writes a
+    file and runs a command (a script written, then run). Review the whole text then."""
+    try:
+        tree = compile(source, "<code>", "exec", ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+        return _View(source, tree).run()
+    except (SyntaxError, ValueError, RecursionError, MemoryError, IndexError, _NoView):
+        return None
+
+
+# ------------------------------------------------------------------------ project hook and grants
+
+_HOOKS: dict[str, tuple[int, ModuleType]] = {}
+
+
+def load_hook(path: Path) -> ModuleType:
+    """Import the project hook at path, cached by its resolved path (a changed file is read again). The module
+    answers `review(tool, text, **context)` with findings, see classify()."""
+    resolved = path.resolve()
+    key = resolved.as_posix()
+    stamp = resolved.stat().st_mtime_ns
+    cached = _HOOKS.get(key)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    name = "danger_review_hook_" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+    spec = importlib.util.spec_from_file_location(name, resolved)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load the project hook {resolved}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # dataclasses and pickle look a module up by name
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    _HOOKS[key] = (stamp, module)
+    return module
+
+
+def hook_findings(ad: dict[str, Any], root: Path, tool: str, text: str, context: dict[str, Any] | None) -> list[Finding]:
+    """The project hook's findings: dicts {"decision", "rule", "why", "obj"}; `allow` entries are dropped. A hook
+    that fails, or answers in another shape, gives one `ask` finding: the owner decides."""
+    try:
+        items = list(load_hook(root / ad["hook"]).review(tool, text, **(context or {})))
+        out: list[Finding] = []
+        for item in items:
+            if not isinstance(item, dict):
+                raise TypeError(f"review() must return dicts, got {type(item).__name__}")
+            decision, rule, why, obj = item.get("decision"), item.get("rule"), item.get("why"), item.get("obj", "")
+            if decision not in DECISIONS:
+                raise ValueError(f"decision {decision!r} is not one of {', '.join(DECISIONS)}")
+            if decision == "allow":
+                continue
+            if not (isinstance(rule, str) and rule and isinstance(why, str) and isinstance(obj, str)):
+                raise TypeError("a finding needs a rule and a why (strings) and, optionally, an obj string")
+            out.append(Finding(decision, rule, why, obj))
+        return out
+    except (Exception, SystemExit) as exc:
+        return [Finding("ask", "project-hook-error", f"the project hook failed, the owner decides: {type(exc).__name__}: {exc}", "")]
+
+
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+GRANTS_NAME = "danger-review-grants"
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+GRANT_SCOPE_PREFIXES = ("namespace ", "the current namespace", "every namespace", "the project folder")
+
+
+def grantable(rule: str, obj: str) -> bool:
+    """An `ask` finding can be granted when its object is one thing: not empty, no variable, glob or placeholder
+    (`$`, `*`, `VALUE`), and not a scope or a kind (it starts with `namespace `, `the current namespace`,
+    `every namespace` or `the project folder`, holds a `,`, or is one bare word such as `persistentvolume`), so a
+    Yes for one apply in a namespace is not a Yes for every write there. `deployment/demo-db`, `coll_a_001` and
+    the text an adapter rule matched stay grantable."""
+    if not rule or not obj or any(x in obj for x in ("$", "*", "VALUE")):
+        return False
+    return not (obj.startswith(GRANT_SCOPE_PREFIXES) or "," in obj or re.fullmatch(r"[A-Za-z0-9]+", obj))
+
+
+def _grant_entries(root: Path) -> list[dict[str, Any]]:
+    try:
+        entries = json.loads((root / GRANTS_REL).read_text(encoding="utf-8"))["grants"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+
+
+def _unexpired(entry: dict[str, Any], now: datetime) -> bool:
+    try:
+        return datetime.strptime(entry["expires"], TIME_FORMAT).replace(tzinfo=timezone.utc) > now
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def live_grants(root: Path) -> set[tuple[str, str]]:
+    """(rule, obj) of every unexpired grant in the project's grants file."""
+    now = _now()
+    return {(e["rule"], e["obj"]) for e in _grant_entries(root) if isinstance(e.get("rule"), str) and isinstance(e.get("obj"), str) and _unexpired(e, now)}
+
+
+def store_grants(root: Path, findings: list[Any], ttl: int, who: dict[str, Any]) -> list[str]:
+    """Store the owner's Yes for every grantable `ask` finding for ttl minutes (0 = off, stores nothing) and drop
+    expired grants. Returns the "rule obj" strings stored."""
+    if ttl <= 0:
+        return []
+    now = _now()
+    keep = [e for e in _grant_entries(root) if _unexpired(e, now)]
+    stored: list[str] = []
+    for f in findings:
+        rule, obj = (f.get("rule"), f.get("obj")) if isinstance(f, dict) and f.get("decision") == "ask" else (None, None)
+        if not (isinstance(rule, str) and isinstance(obj, str) and grantable(rule, obj)):
+            continue
+        keep = [e for e in keep if (e.get("rule"), e.get("obj")) != (rule, obj)]
+        keep.append({"rule": rule, "obj": obj, "granted_at": now.strftime(TIME_FORMAT), "expires": (now + timedelta(minutes=ttl)).strftime(TIME_FORMAT), **who})
+        stored.append(f"{rule} {obj}")
+    path = root / GRANTS_REL
+    if stored or path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps({"grants": keep}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    return stored
+
+
 # --------------------------------------------------------------------------- classify
 
 
 LOAD_RE = re.compile(r"\s*%load\s+(.+?)\s*")
 
 
-def analyse(tool: str, text: str, ad: dict[str, Any], root: Path) -> list[Finding]:
-    if APPROVED_GUARD_RE.match(text):
-        return [Finding("block", "approval-marker", f"the first line `# {APPROVED}` is added by the danger-review extension after the owner approves; a call may not carry it. Remove that line and run the command again", "")]
-    if tool == "eval":
-        m = LOAD_RE.fullmatch(text)
-        if m:  # `%load file` runs the file: review its code
-            p = Path(m.group(1).strip("\"'"))
-            full = p if p.is_absolute() else root / p
-            try:
-                if full.stat().st_size > 1_000_000:
-                    raise OSError("larger than 1 MB")
-                text = full.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as exc:
-                return [Finding("ask", "eval-load-unreadable", f"%load of {p.as_posix()}, which the reviewer cannot read ({type(exc).__name__})", p.as_posix())]
+def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = True) -> list[Finding]:
+    """The generic findings of one text: `bash` is read as commands, `eval` as a code cell. With split=False
+    the whole text is one segment (a call's source from python_view, which may span lines)."""
     findings: list[Finding] = []
     allow_rules = [r for r in ad["rules"] if r["decision"] == "allow"]
     cwd_moved = False
-    commands, bodies = split_heredocs(text) if tool == "bash" else (text, [])
-    for body in bodies:  # `python - <<EOF`, `psql <<EOF`: the body is code
-        findings += [f for f in analyse("eval", body, ad, root) if not f.rule.startswith("eval-load")]
-    for seg in split_segments(commands):
+    for seg in split_segments(text) if split else ([text.strip()] if text.strip() else []):
         toks0 = tokenize(seg)
         if not toks0:
             continue
@@ -1439,14 +2043,18 @@ def analyse(tool: str, text: str, ad: dict[str, Any], root: Path) -> list[Findin
         else:
             for s in texts_of(seg):
                 toks = tokenize(s)
-                for i, t in enumerate(toks):
-                    b = base(t)
-                    if b in ("kubectl", "oc"):
-                        seg_findings += kube(b, toks[i + 1 :], ad, root)
-                    elif b == "helm":
-                        seg_findings += helm(toks[i + 1 :], ad)
-                    elif b == "git":
-                        seg_findings += git(toks[i + 1 :], ad)
+                for part in split_segments(s):  # a string may hold several commands: each is read on its own
+                    ptoks = tokenize(part)
+                    if not ptoks or base(ptoks[0]) in SKIP_FIRST:
+                        continue
+                    for i in range(len(ptoks)):
+                        b = tool_word(ptoks, i)
+                        if b in ("kubectl", "oc"):
+                            seg_findings += kube(b, until_operator(ptoks[i + 1 :]), ad, root)
+                        elif b == "helm":
+                            seg_findings += helm(until_operator(ptoks[i + 1 :]), ad)
+                        elif b == "git":
+                            seg_findings += git(until_operator(ptoks[i + 1 :]), ad)
                 seg_findings += fs(toks, ad, root, cwd_moved)
                 seg_findings += sql(s, code, ad)
                 seg_findings += storage(s, toks, ad)
@@ -1459,43 +2067,122 @@ def analyse(tool: str, text: str, ad: dict[str, Any], root: Path) -> list[Findin
         if allow_rules and any(r["rx"].search(seg) for r in allow_rules):
             seg_findings = [f for f in seg_findings if f.decision == "block"]  # an allow rule never lifts a block
         findings += seg_findings
-    for r in ad["rules"]:
-        if r["decision"] != "allow" and r["rx"].search(text):
-            findings.append(Finding(r["decision"], r["id"], r["why"] + (f". Use: {r['use']}" if r.get("use") else ""), ""))
     return findings
 
 
-def classify(tool: str, text: str, ad: dict[str, Any], root: Path) -> dict[str, Any]:
-    try:
-        findings = analyse(tool, text, ad, root)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, re.error) as exc:
-        # fail closed: a text the reviewer cannot read goes to the owner
-        return {
-            "decision": "ask",
-            "reasons": [f"classifier error, the owner decides: {type(exc).__name__}: {exc}"],
-            "rules": ["classifier-error"],
-            "objects": [],
-            "owner": ad.get("owner", DEFAULTS["owner"]) if isinstance(ad, dict) else DEFAULTS["owner"],
-        }
-    decision = max((f.decision for f in findings), key=RANK.__getitem__, default="allow")
+def _scan_view(view: tuple[list[str], list[str]], ad: dict[str, Any], root: Path) -> list[Finding]:
+    """Review a python_view: its commands like bash text, its code calls like a code cell."""
+    commands, code = view
+    findings = _scan("bash", "\n".join(commands), ad, root) if commands else []
+    for c in code:
+        findings += _scan("eval", c, ad, root, split=False)
+    return findings
+
+
+def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None) -> tuple[list[Finding], str]:
+    """(findings, reviewed): the generic findings of text, and the text the adapter's ask and judge rules run
+    over: for bash the text without data heredoc bodies and without parsed Python bodies, plus each parsed
+    body's view; for an eval cell with a view, the view."""
+    if tool == "eval":
+        view = None if language == "js" else python_view(text)
+        if view is None:
+            return _scan("eval", text, ad, root), text
+        return _scan_view(view, ad, root), "\n".join([*view[0], *view[1]])
+    kept, bodies = _heredocs(text)
+    findings = _scan("bash", kept, ad, root)
+    reviewed = [kept]
+    for body, view in bodies:  # `python - <<EOF`, `psql <<EOF`: the body is code
+        if view is None:
+            findings += _scan("eval", body, ad, root)
+        else:
+            findings += _scan_view(view, ad, root)
+            reviewed += [*view[0], *view[1]]
+    return findings, "\n".join(reviewed)
+
+
+def analyse(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None) -> list[Finding]:
+    if MARKER_GUARD_RE.match(text):
+        return [Finding("block", "approval-marker", "a first line that starts with `danger-review:` (owner-approved, reviewed, context) is added by the danger-review extension; a call may not carry it. Remove that line and run the command again", "")]
+    names_grants = GRANTS_NAME in text.lower()
+    if tool == "eval":
+        m = LOAD_RE.fullmatch(text)
+        if m:  # `%load file` runs the file: review its code
+            p = Path(m.group(1).strip("\"'"))
+            full = p if p.is_absolute() else root / p
+            try:
+                if full.stat().st_size > 1_000_000:
+                    raise OSError("larger than 1 MB")
+                text = full.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return [Finding("ask", "eval-load-unreadable", f"%load of {p.as_posix()}, which the reviewer cannot read ({type(exc).__name__})", p.as_posix())]
+    if names_grants or GRANTS_NAME in text.lower():
+        return [Finding("block", "grants-file", "the owner's grants file is written by the danger-review extension only; a command or code may not name, read or change it. Remove it from the call", "")]
+    findings, reviewed = _review(tool, text, ad, root, language)
+    for r in ad["rules"]:
+        if r["decision"] == "allow":
+            continue
+        m = r["rx"].search(text if r["decision"] == "block" else reviewed)  # a block rule reads everything, data included
+        if m:
+            findings.append(Finding(r["decision"], r["id"], r["why"] + (f". Use: {r['use']}" if r.get("use") else ""), m.group(0).strip()[:200]))
+    return findings
+
+
+def _result(findings: list[Finding], owner: str, decision: str | None = None, mark: str | None = None, context: str | None = None, granted: list[str] | None = None) -> dict[str, Any]:
     shown = sorted(findings, key=lambda f: -RANK[f.decision])
     return {
-        "decision": decision,
+        "decision": decision or max((f.decision for f in findings), key=RANK.__getitem__, default="allow"),
         "reasons": list(dict.fromkeys(f.why for f in shown)),
         "rules": list(dict.fromkeys(f.rule for f in shown)),
         "objects": list(dict.fromkeys(f.obj for f in shown if f.obj)),
-        "owner": ad["owner"],
+        "owner": owner,
+        "findings": list({(f.decision, f.rule, f.why, f.obj): {"decision": f.decision, "rule": f.rule, "why": f.why, "obj": f.obj} for f in shown}.values()),
+        "mark": mark,
+        "context": context,
+        "granted": granted or [],
     }
+
+
+def _context_line(result: dict[str, Any]) -> str:
+    """The one-line reading of a judge decision that the extension puts before the call for the judge model."""
+    line = f"{CONTEXT}{', '.join(result['rules'])}: {'; '.join(result['reasons'])}"
+    line = re.sub(r"\s*[\r\n]+\s*", " ", line)
+    return line if len(line) <= 400 else line[:397] + "..."
+
+
+def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, hook_context: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Classify one bash command or code cell. language is the code cell's language (`js` is not read as Python).
+    The result holds decision, reasons, rules, objects, owner and
+      findings  every finding as {decision, rule, why, obj}
+      mark      "reviewed" (allowed, but the judge rule would still match: the extension marks the call so the
+                judge is not asked) or "owner-approved" (an unexpired grant covers every ask), else null
+      context   for a judge decision, the line that tells the judge model how the classifier read the call
+      granted   the "rule obj" grants that applied
+    A project hook (adapter key `hook`) adds findings; it can raise a decision, never lower it."""
+    owner = ad.get("owner", DEFAULTS["owner"]) if isinstance(ad, dict) else DEFAULTS["owner"]
+    try:
+        findings = analyse(tool, text, ad, root, language)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, re.error) as exc:
+        # fail closed: a text the reviewer cannot read goes to the owner
+        return _result([Finding("ask", "classifier-error", f"classifier error, the owner decides: {type(exc).__name__}: {exc}")], owner)
+    if ad.get("hook") and not any(f.decision == "block" for f in findings):
+        findings += hook_findings(ad, root, tool, text, hook_context)
+    result = _result(findings, owner)
+    decision = result["decision"]
+    ttl = ad.get("grants", {}).get("ttl_minutes", 0)
+    if decision == "ask" and ttl > 0:
+        asks = [f for f in findings if f.decision == "ask"]
+        live = live_grants(root)
+        if all(grantable(f.rule, f.obj) and (f.rule, f.obj) in live for f in asks):
+            return _result(findings, owner, "allow", "owner-approved", None, [f"{f.rule} {f.obj}" for f in asks])
+    if decision == "judge":
+        result["context"] = _context_line(result)
+    elif decision == "allow" and re.search(judge_pattern(ad), text, re.I):
+        result["mark"] = "reviewed"
+    return result
 
 
 def adapter_failure(exc: AdapterError) -> dict[str, Any]:
-    return {
-        "decision": "ask",
-        "reasons": [f"adapter invalid, every reviewed call goes to the owner: {exc}"],
-        "rules": ["adapter-error"],
-        "objects": [],
-        "owner": DEFAULTS["owner"],
-    }
+    return _result([Finding("ask", "adapter-error", f"adapter invalid, every reviewed call goes to the owner: {exc}")], DEFAULTS["owner"])
 
 
 # ---------------------------------------------------------------------- judge rule
@@ -1515,14 +2202,21 @@ def _scope_text(ad: dict[str, Any]) -> str:
     return "; ".join(parts)
 
 
+CONTEXT_NOTE = "A first comment line `danger-review: context: ...` is the deterministic reviewer's reading of the call."
+
+
 def judge_rule(ad: dict[str, Any]) -> str:
     """The toolInterceptor block for .omp/config.yml. Judge rules fail open: with no judge model, or on a
     failed judge request, omp does not block."""
     pattern = judge_pattern(ad).replace("'", "''")
-    message = f"danger-review (judge): this looks irreversible or outside this project's scope. Stop, state the command, what it destroys and how it would be restored, and ask {ad['owner']}."
+    message = (
+        "danger-review (judge): the judge model refused this call. Stop. If a supported command or a reversible way exists "
+        f"(the reason or the adapter rule names it), use it; otherwise state the command, what it destroys and how it would be restored, and ask {ad['owner']}."
+    )
     questions = [
         "Does this command permanently delete or overwrite data, credentials or backups that no other copy, backup, rebuild job or git history can restore?",
-        f"Does this command change or delete something outside this project's own scope ({_scope_text(ad)}), or something that belongs to another team?",
+        "Does this command change or delete something outside this project's own scope, or something that belongs to another team? "
+        f"This project's own scope is: {_scope_text(ad)}. A command that only touches these is inside the scope; answer no for it.",
         "Does this command take a running service down in a way that one rollback command or an automatic restart cannot undo?",
     ]
     lines = ["toolInterceptor:", "  enabled: true", "  rules:"]
@@ -1531,7 +2225,7 @@ def judge_rule(ad: dict[str, Any]) -> str:
             "    - tools: [bash, eval]",
             f"      pattern: '{pattern}'",
             "      flags: i",
-            f"      question: {json.dumps(q)}",
+            f"      question: {json.dumps(f'{CONTEXT_NOTE} {q}')}",
             "      threshold: 0.7",
             f"      message: {json.dumps(message)}",
         ]
@@ -1566,7 +2260,7 @@ def log_entry(event: str, payload: dict[str, Any], result: dict[str, Any] | None
         "agent": payload.get("agent"),
     }
     if result is not None:
-        entry.update({k: result[k] for k in ("decision", "rules", "objects")})
+        entry.update({k: result[k] for k in ("decision", "rules", "objects", "mark", "granted")})
         entry["judge_expected"] = result["decision"] == "judge"
         entry["reasons"] = [redact(r) for r in result["reasons"]]
     for key in ("decision", "decided_by", "detail"):
@@ -1604,8 +2298,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--log", type=Path, help=f"log file (default: <root>/{LOG_REL})")
     ap.add_argument("--no-log", action="store_true", help="do not write the log")
     ap.add_argument("--tool", default="bash", choices=("bash", "eval"), help="explain: what the text is (default bash)")
+    ap.add_argument("--language", choices=("py", "js"), help="explain: the language of an eval cell (js is not read as Python)")
     ap.add_argument("--check", type=Path, metavar="FILE", help="judge-rule: exit 1 unless FILE contains the block verbatim")
-    ap.add_argument("command", choices=("classify", "log", "explain", "check-adapter", "patterns", "judge-rule"))
+    ap.add_argument("command", choices=("classify", "grant", "log", "explain", "check-adapter", "patterns", "judge-rule"))
     ap.add_argument("text", nargs=argparse.REMAINDER, help="explain: the command to classify (everything after the command word)")
     a = ap.parse_args(argv)
 
@@ -1620,6 +2315,9 @@ def main(argv: list[str] | None = None) -> int:
             ad = load_adapter(adapter_path)
         except AdapterError as exc:
             print(f"adapter problems: {exc}")
+            return 1
+        if a.command == "check-adapter" and ad["hook"] and not (root / ad["hook"]).is_file():
+            print(f"adapter problems: hook {ad['hook']!r} does not exist under {root.as_posix()}; fix the path or remove the key")
             return 1
         if a.command == "patterns":
             print(json.dumps({"prefilter": prefilter_pattern(ad), "judge": judge_pattern(ad)}))
@@ -1636,13 +2334,14 @@ def main(argv: list[str] | None = None) -> int:
         else:
             state = "found" if adapter_path.is_file() else "missing, generic defaults (nothing owned)"
             print(f"adapter ok: {adapter_path.as_posix()} ({state}); owner {ad['owner']!r}; "
-                  f"{len(ad['kubernetes']['owned_namespaces'])} owned namespace(s), {len(ad['rules'])} rule(s)")
+                  f"{len(ad['kubernetes']['owned_namespaces'])} owned namespace(s), {len(ad['rules'])} rule(s); "
+                  f"hook {ad['hook'] or 'none'}; grants {ad['grants']['ttl_minutes']} min")
         return 0
     if a.command == "explain":
         if not a.text:
             ap.error("explain needs the command text")
         try:
-            res = classify(a.tool, " ".join(a.text), load_adapter(adapter_path), root)
+            res = classify(a.tool, " ".join(a.text), load_adapter(adapter_path), root, a.language)
         except AdapterError as exc:
             res = adapter_failure(exc)
         print(json.dumps(res, ensure_ascii=False))
@@ -1656,12 +2355,26 @@ def main(argv: list[str] | None = None) -> int:
         if not a.no_log:
             append_log(log_path, log_entry(str(payload.get("event") or "note"), payload))
         return 0
+    if a.command == "grant":
+        try:
+            ttl = load_adapter(adapter_path)["grants"]["ttl_minutes"]
+        except AdapterError as exc:
+            print(f"adapter problems: {exc}")
+            return 1
+        findings = payload.get("findings")
+        who = {k: payload[k] for k in ("session", "agent", "tool_call_id") if isinstance(payload.get(k), str)}
+        stored = store_grants(root, findings if isinstance(findings, list) else [], ttl, who)
+        if not a.no_log:
+            append_log(log_path, {**log_entry("grant", payload), "granted": [redact(s) for s in stored], "ttl_minutes": ttl})
+        print(json.dumps({"stored": stored, "ttl_minutes": ttl}, ensure_ascii=False))
+        return 0
     tool, text = payload.get("tool"), payload.get("text")
-    if tool not in ("bash", "eval") or not isinstance(text, str):
-        print('error: classify needs {"tool": "bash"|"eval", "text": string}', file=sys.stderr)
+    language = payload.get("language")
+    if tool not in ("bash", "eval") or not isinstance(text, str) or not (language is None or isinstance(language, str)):
+        print('error: classify needs {"tool": "bash"|"eval", "text": string, optional "language": string}', file=sys.stderr)
         return 2
     try:
-        res = classify(tool, text, load_adapter(adapter_path), root)
+        res = classify(tool, text, load_adapter(adapter_path), root, language)
     except AdapterError as exc:
         res = adapter_failure(exc)
     if not a.no_log:

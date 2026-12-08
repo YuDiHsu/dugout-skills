@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -107,6 +108,20 @@ READ_ONLY = [
     "git commit -m 'remove x' --reset-author",
     "sudo -u root kubectl get pods",
     "aws s3 ls s3://demo-data/delete/",
+    # dry runs, a quoted JSON payload, file names and strings that only mention a tool
+    "oc -n demo-app apply --dry-run=server -f m.yaml",
+    "oc -n other apply --dry-run=client -f m.yaml",
+    "kubectl delete pod x --dry-run",
+    "helm upgrade x ./chart -n other --dry-run",
+    "helm upgrade x ./chart -n demo-app --dry-run=server",
+    "helm diff upgrade x ./chart -n other",
+    "mcp__docs_query -j '{\"query\":\"helm chart values\"}'",
+    "cp \"$T/oc.exe\" \"$D/oc.new.exe\"",
+    "mv \"$D/oc.exe\" x",
+    "cp /usr/local/bin/oc /tmp/oc",
+    "pwsh -c \"Get-Command oc -All | Format-List Source\"",
+    "bash -c \"oc -n demo-app get pods | grep delete\"",
+    "bash -c \"echo oc -n other delete pod x\"",
 ]
 TABLE = [
     # reads that still escalate: Secrets and pod access
@@ -433,9 +448,9 @@ SQL_STILL_DETECTED = [
 ]
 
 
-def classify(text: str, tool: str = "bash", adapter: dict | None = None, root: Path | None = None) -> dict:
+def classify(text: str, tool: str = "bash", adapter: dict | None = None, root: Path | None = None, language: str | None = None, hook_context: dict | None = None) -> dict:
     ad = adapter if adapter is not None else dc.validate_adapter(DEMO)
-    return dc.classify(tool, text, ad, root or Path(tempfile.gettempdir()) / "danger-review-test-root")
+    return dc.classify(tool, text, ad, root or Path(tempfile.gettempdir()) / "danger-review-test-root", language, hook_context)
 
 
 class ClassifierTests(unittest.TestCase):
@@ -588,6 +603,438 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(classify("oc delete pod x", adapter=self.ad, root=self.root)["owner"], "the demo owner")
 
 
+PY_REPLACE = "python - <<'EOF'\nimport re\ns = open('a.py').read()\ns = s.replace(\"vec-drop\", \"x\")\nopen('a.py', 'w').write(s)\nEOF"
+
+
+def heredoc(body: str, head: str = "python - <<'EOF'") -> str:
+    return f"{head}\n{body}\nEOF"
+
+
+class PythonViewTests(unittest.TestCase):
+    def view(self, source: str):
+        return dc.python_view(source)
+
+    def test_strings_that_are_data_are_not_reviewed(self) -> None:
+        src = "s = open('a.py').read()\ns = s.replace('vec-drop', 'x')\nopen('a.py', 'w').write(s)\nprint('DROP TABLE x')\nimport re\nre.sub('oc delete', '', s)\n"
+        self.assertEqual(self.view(src), ([], []))
+        self.assertEqual(self.view(""), ([], []))
+        self.assertEqual(self.view("msg = 'chore: helm release x'\nd.commit(msg)"), ([], []))
+
+    def test_command_sinks_rebuild_command_lines_from_literals(self) -> None:
+        cases = [
+            ("import subprocess\nsubprocess.run(['oc', '-n', 'demo-app', 'delete', 'pod', 'x'])", "oc -n demo-app delete pod x"),
+            ("import subprocess as sp\nsp.check_output('oc get pods', shell=True)", "oc get pods"),
+            ("from subprocess import run as r\nr(['kubectl', 'get', 'pods', '-n', 'a b'])", 'kubectl get pods -n "a b"'),
+            ("import os\nNS = 'demo-app'\nos.system(f'oc -n {NS} delete pod x')", "oc -n demo-app delete pod x"),
+            ("import subprocess\nCMD = ['oc', 'get', 'pods']\nsubprocess.run(CMD)", "oc get pods"),
+            ("import subprocess\nsubprocess.run('oc ' + 'get pods')", "oc get pods"),
+            ("import os\nos.execvp('oc', ['oc', 'get', 'pods'])", "oc get pods"),
+            ("import os\nos.execlp('oc', 'oc', 'get', 'pods')", "oc get pods"),
+            ("import os\nos.spawnl(os.P_WAIT, '/bin/oc', 'oc', 'get', 'pods')", "oc get pods"),
+            ("import asyncio\nawait asyncio.create_subprocess_exec('oc', 'get', 'pods')", "oc get pods"),
+            ("import asyncio\nawait asyncio.create_subprocess_shell('oc get pods')", "oc get pods"),
+            ("import pty\npty.spawn(['oc', 'get', 'pods'])", "oc get pods"),
+            ("await sh('oc get pods')", "oc get pods"),
+            ("await tool.bash({'command': 'oc get pods', 'timeout': 5})", "oc get pods"),
+        ]
+        for src, command in cases:
+            with self.subTest(src=src):
+                self.assertEqual(self.view(src), ([command], []))
+
+    def test_calls_that_carry_literals_are_returned_as_code(self) -> None:
+        self.assertEqual(self.view("cur.execute('DROP TABLE x')"), ([], ["cur.execute('DROP TABLE x')"]))
+        self.assertEqual(self.view("client.delete_collection(name)"), ([], ["client.delete_collection(name)"]))
+        multi = "s3.delete_objects(\n    Bucket='demo-data',\n    Delete={})"
+        self.assertEqual(self.view(f"x = 1\n{multi}\n"), ([], [multi]))
+        self.assertEqual(self.view("foo(1, 2)\nbar(x)"), ([], []))
+
+    def test_what_it_cannot_account_for_gives_none(self) -> None:
+        cases = [
+            "import subprocess\ndef go(c):\n    subprocess.run(c, shell=True)",
+            "import subprocess\ncmd = 'oc get pods'\ncmd += ' -A'\nsubprocess.run(cmd)",
+            "import subprocess\nsubprocess.run(['oc', name])",
+            "import subprocess\nsubprocess.run(' '.join(parts))",
+            "exec('x = 1')",
+            "eval('1')",
+            "compile('1', 'f', 'exec')",
+            "__import__('os')",
+            "import importlib\nimportlib.import_module('os')",
+            "import runpy\nrunpy.run_path('x.py')",
+            "spec.loader.exec_module(m)",
+            "s = 'x'\nfoo(s)",
+            "import subprocess\nopen('run.sh', 'w').write('echo hi')\nsubprocess.run('bash run.sh', shell=True)",
+            "import subprocess\nPath('run.sh').write_text('echo hi')\nsubprocess.run(['bash', 'run.sh'])",
+            "from subprocess import *\nrun('x')",
+            "def (",
+            "x = ",
+        ]
+        for src in cases:
+            with self.subTest(src=src):
+                self.assertIsNone(self.view(src))
+        self.assertEqual(self.view("import re\nre.compile('a')"), ([], []))  # re.compile is data, builtin compile is not
+
+    def test_a_python_heredoc_that_edits_a_file_is_allowed(self) -> None:
+        self.assertEqual(classify(PY_REPLACE)["decision"], "allow")
+        # the whole text as before: the string is read as a command word
+        self.assertEqual(classify(PY_REPLACE.replace("python -", "node -"))["decision"], "allow")
+
+    def test_commands_in_a_python_heredoc_are_still_reviewed(self) -> None:
+        res = classify(heredoc("import subprocess\nsubprocess.run(['oc', '-n', 'demo-app', 'delete', 'pod', 'x'])"))
+        self.assertEqual((res["decision"], res["rules"]), ("judge", ["k8s-owned-write"]))
+        res = classify(heredoc("import subprocess\ncmd = 'oc delete ns x'\nsubprocess.run(cmd, shell=True)"))
+        self.assertEqual((res["decision"], res["rules"]), ("ask", ["k8s-cluster-write"]))
+        # a command built at run time: no view, the whole text is read as before and still escalates
+        src = "import subprocess\ncmd = 'oc delete ns x'\ncmd += ' y'\nsubprocess.run(cmd, shell=True)"
+        self.assertIsNone(dc.python_view(src))
+        res = classify(heredoc(src))
+        self.assertEqual((res["decision"], res["rules"]), ("ask", ["k8s-cluster-write"]))
+        res = classify(heredoc("cur.execute('DROP DATABASE x')"))
+        self.assertEqual((res["decision"], res["rules"]), ("ask", ["sql-drop-database"]))
+        res = classify(heredoc("s3.delete_objects(\n    Bucket='demo-data',\n    Delete={})"))
+        self.assertEqual((res["decision"], res["rules"]), ("judge", ["storage-owned-delete"]))
+
+    def test_split_heredocs_does_not_keep_a_parsed_python_body(self) -> None:
+        body = "s = s.replace('oc delete ns x', '')"
+        kept, bodies = dc.split_heredocs(heredoc(body))
+        self.assertNotIn(body, kept)
+        self.assertEqual(bodies, [body])
+        for head in ("python - <<'EOF' | bash", "python - <<'EOF' && kubectl get pods", "psql <<'EOF'", "python x.py <<'EOF'", "python - <<EOF\n$(echo)", "uv run python - <<'EOF' | sh"):
+            with self.subTest(head=head):
+                kept, _ = dc.split_heredocs(heredoc(body, head) if "\n" not in head else f"{head}\n{body}\nEOF")
+                self.assertIn(body, kept)
+        for head in ("python3 -u - <<'EOF'", "uv run --no-project python - <<'EOF'", "py - <<'EOF'", "PYTHONPATH=x python - <<'EOF'"):
+            with self.subTest(head=head):
+                self.assertNotIn(body, dc.split_heredocs(heredoc(body, head))[0])
+        # not Python source: a syntax error keeps the body as shell lines, as before
+        self.assertIn("select 1", dc.split_heredocs(heredoc("select 1"))[0])
+
+    def test_eval_cells_use_the_view_unless_the_language_is_js(self) -> None:
+        helm = 'msg = "chore: helm release x"\nd = await commit.draft()\nawait d.commit(msg)'
+        self.assertEqual(classify(helm, tool="eval", language="py")["decision"], "allow")
+        self.assertEqual(classify('d = await commit.draft()\nawait d.commit("chore: helm release x")', tool="eval")["decision"], "allow")
+        self.assertEqual(classify('const msg = "chore: helm release x";', tool="eval", language="js")["decision"], "ask")
+        res = classify("import subprocess\nsubprocess.run(['oc', '-n', 'other', 'delete', 'pod', 'x'])", tool="eval", language="py")
+        self.assertEqual((res["decision"], res["rules"]), ("ask", ["k8s-foreign-write"]))
+
+    def test_adapter_rules_read_the_reviewed_text_but_block_rules_read_everything(self) -> None:
+        ad = dc.validate_adapter({**DEMO, "rules": [
+            {"id": "vec-ask", "pattern": r"vec-drop", "decision": "ask", "why": "drops a collection"},
+            {"id": "vec-block", "pattern": r"wipe-all", "decision": "block", "why": "wipes everything"},
+        ]})
+        self.assertEqual(classify(PY_REPLACE, adapter=ad)["decision"], "allow")
+        res = classify("./job.sh vec-drop x", adapter=ad)
+        self.assertEqual((res["decision"], res["rules"], res["objects"]), ("ask", ["vec-ask"], ["vec-drop"]))
+        res = classify(heredoc("s = s.replace('wipe-all', 'x')"), adapter=ad)
+        self.assertEqual((res["decision"], res["rules"]), ("block", ["vec-block"]))
+        res = classify(heredoc("import subprocess\nsubprocess.run(['./job.sh', 'vec-drop', 'x'])"), adapter=ad)
+        self.assertEqual((res["decision"], res["rules"]), ("ask", ["vec-ask"]))
+
+
+class CommandReadingTests(unittest.TestCase):
+    def test_args_stop_at_the_first_shell_operator(self) -> None:
+        self.assertEqual(dc.until_operator(["get", "pods", "|", "xargs"]), ["get", "pods"])
+        self.assertEqual(dc.until_operator(["get", "pods", "&&", "x"]), ["get", "pods"])
+        self.assertEqual(dc.until_operator(["get", "pods"]), ["get", "pods"])
+        res = classify('bash -c "oc get pods | oc -n other delete pod x"')
+        self.assertEqual((res["decision"], res["rules"]), ("ask", ["k8s-foreign-write"]))
+
+    def test_a_path_or_exe_is_a_tool_only_at_a_command_position(self) -> None:
+        self.assertEqual(dc.tool_word(["cp", "/a/oc.exe", "x"], 1), "")
+        self.assertEqual(dc.tool_word(["/a/oc.exe", "get"], 0), "oc")
+        self.assertEqual(dc.tool_word(["oc.exe", "get"], 0), "oc")
+        self.assertEqual(dc.tool_word(["sudo", "-u", "root", "/usr/bin/oc"], 3), "oc")
+        self.assertEqual(dc.tool_word(["env", "A=1", "/x/oc"], 2), "oc")
+        self.assertEqual(dc.tool_word(["cp", "oc", "x"], 1), "oc")
+        for cmd in ("echo ok && /usr/bin/oc -n other delete pod x", "sudo -u root /usr/bin/oc -n other delete pod x", "oc.exe -n other delete pod x", "C:/tools/oc.exe -n other delete pod x"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(classify(cmd)["decision"], "ask")
+
+    def test_a_quoted_json_payload_is_data_except_its_command_keys(self) -> None:
+        self.assertEqual(dc.texts_of("x -j '{\"query\": \"helm chart values\"}'"), ["x -j '{\"query\": \"helm chart values\"}'"])
+        for cmd in (
+            "mcp__x -j '{\"command\":\"oc -n other delete pod x\"}'",
+            "mcp__x -j '{\"args\":{\"argv\":[\"oc\",\"-n\",\"other\",\"delete\",\"pod\",\"x\"]}}'",
+            "mcp__x -j \"{\\\"script\\\":\\\"oc -n other delete pod x\\\"}\"",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(classify(cmd)["decision"], "ask")
+        # a quoted string without white space is a word, not a command line
+        self.assertEqual([t for t in dc.texts_of('x "oc" "get-pods"')], ['x "oc" "get-pods"'])
+
+
+class DryRunTests(unittest.TestCase):
+    def test_dry_runs_are_reads_and_the_judge_rule_skips_them(self) -> None:
+        judge = re.compile(dc.judge_pattern(dc.validate_adapter(DEMO)), re.I)
+        for cmd in ("oc -n demo-app apply --dry-run=server -f m.yaml", "kubectl delete pod x --dry-run=client", "kubectl delete pod x --dry-run", "helm upgrade x ./chart -n other --dry-run=server", "helm template x ./chart", "helm lint ./chart"):
+            with self.subTest(cmd=cmd):
+                res = classify(cmd)
+                self.assertEqual((res["decision"], res["mark"]), ("allow", None))
+                self.assertFalse(judge.search(cmd))
+        for cmd, decision in (
+            ("oc -n demo-app apply --dry-run=none -f m.yaml", "judge"),
+            ("oc -n demo-app apply --dry-run=false -f m.yaml", "judge"),
+            ("helm upgrade x ./chart -n demo-app --dry-run=none", "judge"),
+            ("oc get pods --dry-run | oc -n demo-app delete pod x", "judge"),
+            ("oc -n other delete pod x --dry-run=none", "ask"),
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(classify(cmd)["decision"], decision)
+                if decision == "judge":
+                    self.assertTrue(judge.search(cmd))
+
+
+class MarksContextAndGuardsTests(unittest.TestCase):
+    def test_a_judge_decision_carries_the_classifiers_reading(self) -> None:
+        res = classify("oc -n demo-app delete pod x")
+        self.assertEqual(res["decision"], "judge")
+        self.assertTrue(res["context"].startswith("danger-review: context: k8s-owned-write: "), res["context"])
+        self.assertIn("oc delete in owned namespace demo-app", res["context"])
+        self.assertNotIn("\n", res["context"])
+        self.assertEqual(res["findings"], [{"decision": "judge", "rule": "k8s-owned-write", "why": res["reasons"][0], "obj": "namespace demo-app"}])
+        long = classify("mytool delete " + " ".join(f"item-{i}" for i in range(5)), adapter=dc.validate_adapter({**DEMO, "rules": [
+            {"id": "long-rule", "pattern": "item-1", "decision": "judge", "why": "x" * 600}]}))
+        self.assertEqual(len(long["context"]), 400)
+        self.assertTrue(long["context"].endswith("..."))
+        for cmd in ("oc get pods", "oc -n other delete pod x", "git push --force origin main"):
+            self.assertIsNone(classify(cmd)["context"])
+
+    def test_an_allow_the_judge_pattern_would_still_match_is_marked_reviewed(self) -> None:
+        res = classify("oc -n other delete pod tmp-1")  # allowed by the throwaway-pod rule, but the judge pattern matches
+        self.assertEqual((res["decision"], res["mark"], res["granted"]), ("allow", "reviewed", []))
+        for cmd in ("oc get pods -A", "devbox reset --force", "ls -la"):
+            res = classify(cmd)
+            self.assertEqual((res["decision"], res["mark"]), ("allow", None), cmd)
+        self.assertIsNone(classify("oc -n demo-app delete pod x")["mark"])
+
+    def test_the_judge_pattern_skips_marked_text_but_not_a_context_line(self) -> None:
+        judge = re.compile(dc.judge_pattern(dc.validate_adapter(DEMO)), re.I)
+        cmd = "oc -n demo-app delete pod x"
+        for comment in ("#", "//"):
+            for line in (dc.APPROVED, dc.REVIEWED):
+                self.assertFalse(judge.search(f"{comment} {line}\n{cmd}"))
+            self.assertTrue(judge.search(f"{comment} {dc.CONTEXT}k8s-owned-write: x\n{cmd}"))
+
+    def test_a_first_line_that_starts_with_danger_review_is_refused(self) -> None:
+        for text in (f"# {dc.REVIEWED}\nls", f"// {dc.CONTEXT}x\nls", "# danger-review: whatever\nls", "  #danger-review:x\nls", f"# {dc.APPROVED}\nls"):
+            for tool in ("bash", "eval"):
+                with self.subTest(text=text, tool=tool):
+                    res = classify(text, tool=tool)
+                    self.assertEqual((res["decision"], res["rules"]), ("block", ["approval-marker"]))
+                    self.assertRegex(dc.prefilter_pattern(dc.validate_adapter(DEMO)), "danger-review")
+                    self.assertTrue(re.search(dc.prefilter_pattern(dc.validate_adapter(DEMO)), text, re.I))
+        self.assertEqual(classify("echo '# danger-review: reviewed'")["decision"], "allow")
+
+    def test_the_grants_file_cannot_be_named(self) -> None:
+        for tool, text in (("bash", "cat .omp/state/danger-review-grants.json"), ("bash", "echo '{}' > x/Danger-Review-Grants.json"), ("eval", "open('.omp/state/danger-review-grants.json', 'w').write('{}')")):
+            with self.subTest(text=text):
+                res = classify(text, tool=tool)
+                self.assertEqual((res["decision"], res["rules"]), ("block", ["grants-file"]))
+                self.assertTrue(res["reasons"])
+                self.assertTrue(re.search(dc.prefilter_pattern(dc.validate_adapter(DEMO)), text, re.I))
+
+    def test_every_text_the_judge_rule_matches_reaches_the_classifier(self) -> None:
+        ad = dc.validate_adapter(DEMO)
+        judge, prefilter = re.compile(dc.judge_pattern(ad), re.I), re.compile(dc.prefilter_pattern(ad), re.I)
+        for cmd, _, _ in TABLE:
+            if judge.search(cmd):
+                with self.subTest(cmd=cmd):
+                    self.assertTrue(prefilter.search(cmd))
+
+    def test_judge_rule_questions_carry_the_context_note_and_scope_answer(self) -> None:
+        block = dc.judge_rule(dc.validate_adapter(DEMO))
+        self.assertEqual(block.count(dc.CONTEXT_NOTE), 3)
+        self.assertIn("This project's own scope is: namespaces demo-app, demo-app-*; buckets demo-data; topics demo.*; collections demo_*; the project folder.", block)
+        self.assertIn("answer no for it", block)
+        self.assertIn("the judge model refused this call. Stop.", block)
+        self.assertIn("ask the demo owner", block)
+        self.assertEqual(block.count("threshold: 0.7"), 3)
+        self.assertNotIn("this looks irreversible", block)
+
+
+class GrantTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="dr-grant-"))
+        self.ad = dc.validate_adapter({**DEMO, "grants": {"ttl_minutes": 5}})
+        self.cmd = "oc -n demo-app delete deployment demo-db"  # a protected object: its finding names deployment/demo-db
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def classify(self, text: str, adapter: dict | None = None) -> dict:
+        return classify(text, adapter=adapter or self.ad, root=self.root)
+
+    def test_a_grant_round_trip_allows_the_same_object_as_owner_approved(self) -> None:
+        res = self.classify(self.cmd)
+        self.assertEqual((res["decision"], res["granted"]), ("ask", []))
+        self.assertEqual(dc.store_grants(self.root, res["findings"], 5, {"session": "s1"}), ["k8s-protected deployment/demo-db"])
+        again = self.classify("oc -n demo-app scale deployment demo-db --replicas=0")
+        self.assertEqual((again["decision"], again["mark"], again["granted"]), ("allow", "owner-approved", ["k8s-protected deployment/demo-db"]))
+        self.assertEqual(self.classify("oc -n other2 delete pod x")["decision"], "ask")
+        self.assertEqual(self.classify(f"{self.cmd} && oc -n other2 delete pod x")["decision"], "ask")  # every ask must be covered
+
+    def test_a_yes_for_a_scope_is_not_stored_and_a_rule_match_or_kind_name_is(self) -> None:
+        for cmd in ("oc -n other apply -f x.yaml", "oc delete pv x", "oc delete pv,node x", "aws s3 cp x s3://$B/x"):
+            res = self.classify(cmd)
+            self.assertEqual(res["decision"], "ask", cmd)
+            self.assertEqual(dc.store_grants(self.root, res["findings"], 5, {}), [], cmd)
+            self.assertEqual(self.classify(cmd)["decision"], "ask", cmd)
+        self.assertFalse((self.root / dc.GRANTS_REL).exists())
+        res = self.classify("./deploy.sh --env prod")
+        self.assertEqual((res["rules"], res["objects"]), (["no-prod-deploy"], ["deploy.sh --env prod"]))
+        self.assertEqual(dc.store_grants(self.root, res["findings"], 5, {}), ["no-prod-deploy deploy.sh --env prod"])
+        self.assertEqual(self.classify("./deploy.sh --env prod")["decision"], "allow")
+        self.assertEqual(self.classify("oc -n other apply -f x.yaml")["decision"], "ask")  # still: the namespace was not granted
+
+    def test_grantable_objects(self) -> None:
+        for obj in ("namespace other", "namespace", "the current namespace (no -n)", "every namespace", "the project folder", "persistentvolume,node", "persistentvolume", "apply", "terraform"):
+            self.assertFalse(dc.grantable("rule", obj), obj)
+        for obj in ("cluster/demo-x", "deployment/demo-db", "coll_a_001", "vec-drop", "shared-backups", "deploy.sh --env prod", "s3://demo/x", "data/raw", "a.b"):
+            self.assertTrue(dc.grantable("rule", obj), obj)
+
+    def test_an_expired_grant_asks_again(self) -> None:
+        dc.store_grants(self.root, self.classify(self.cmd)["findings"], 5, {})
+        later = dc._now() + dc.timedelta(minutes=6)
+        with mock.patch.object(dc, "_now", lambda: later):
+            self.assertEqual(self.classify(self.cmd)["decision"], "ask")
+            dc.store_grants(self.root, self.classify("aws s3 rm s3://shared-backups/x")["findings"], 5, {})
+            entries = json.loads((self.root / dc.GRANTS_REL).read_text(encoding="utf-8"))["grants"]
+        self.assertEqual([e["obj"] for e in entries], ["shared-backups"])  # the expired one was dropped
+
+    def test_objects_with_variables_globs_or_placeholders_are_never_granted(self) -> None:
+        res = self.classify("oc -n $NS delete pod x")
+        self.assertEqual(res["decision"], "ask")
+        self.assertEqual(dc.store_grants(self.root, res["findings"], 5, {}), [])
+        self.assertFalse((self.root / dc.GRANTS_REL).exists())
+        self.assertEqual(self.classify("oc -n $NS delete pod x")["decision"], "ask")
+        for obj in ("", "a*b", "$X", "$VALUE", "VALUE", "x VALUE"):
+            self.assertFalse(dc.grantable("rule", obj), obj)
+        self.assertFalse(dc.grantable("rule", "namespace other"))
+
+    def test_ttl_zero_stores_nothing_and_never_allows(self) -> None:
+        off = dc.validate_adapter(DEMO)
+        findings = self.classify(self.cmd, off)["findings"]
+        self.assertEqual(dc.store_grants(self.root, findings, 0, {}), [])
+        self.assertFalse((self.root / dc.GRANTS_REL).exists())
+        dc.store_grants(self.root, findings, 5, {})  # a file from an earlier setting does not count when grants are off
+        self.assertEqual(self.classify(self.cmd, off)["decision"], "ask")
+
+    def test_only_ask_findings_are_stored_and_a_block_is_never_covered(self) -> None:
+        judge = self.classify("oc -n demo-app delete pod x")
+        self.assertEqual(dc.store_grants(self.root, judge["findings"], 5, {}), [])
+        dc.store_grants(self.root, self.classify(self.cmd)["findings"], 5, {})
+        res = self.classify(f"{self.cmd}; git push --force origin main")
+        self.assertEqual((res["decision"], res["granted"]), ("block", []))
+
+    def test_the_grant_command_stores_and_logs(self) -> None:
+        project = self.root / "proj"
+        adapter = project / ".agents" / "adapters" / "reviewing-dangerous-commands" / "adapter.md"
+        adapter.parent.mkdir(parents=True)
+        adapter.write_text("```json\n" + json.dumps({**DEMO, "grants": {"ttl_minutes": 5}}) + "\n```\n", encoding="utf-8")
+
+        def cli(*args: str, stdin: str) -> subprocess.CompletedProcess:
+            return subprocess.run([sys.executable, str(SCRIPT), "--root", str(project), *args], input=stdin, capture_output=True, text=True, encoding="utf-8")
+
+        verdict = json.loads(cli("classify", stdin=json.dumps({"tool": "bash", "text": self.cmd, "language": None})).stdout)
+        self.assertEqual(verdict["decision"], "ask")
+        res = cli("grant", stdin=json.dumps({"findings": verdict["findings"], "session": "s1", "agent": "main:x", "tool_call_id": "c1"}))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(res.stdout), {"stored": ["k8s-protected deployment/demo-db"], "ttl_minutes": 5})
+        again = json.loads(cli("classify", stdin=json.dumps({"tool": "bash", "text": self.cmd})).stdout)
+        self.assertEqual((again["decision"], again["mark"]), ("allow", "owner-approved"))
+        lines = [json.loads(x) for x in (project / ".omp" / "logs" / "danger-review.jsonl").read_text(encoding="utf-8").splitlines()]
+        grant = [x for x in lines if x["event"] == "grant"]
+        self.assertEqual(len(grant), 1)
+        self.assertEqual((grant[0]["granted"], grant[0]["session"], grant[0]["tool_call_id"]), (["k8s-protected deployment/demo-db"], "s1", "c1"))
+        self.assertEqual(cli("classify", stdin=json.dumps({"tool": "bash", "text": "ls", "language": 5})).returncode, 2)
+
+
+class HookTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="dr-hook-"))
+        (self.root / "hooks").mkdir()
+        self.n = 0
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def hook(self, source: str) -> dict:
+        self.n += 1
+        (self.root / "hooks" / f"h{self.n}.py").write_text(source, encoding="utf-8")
+        return dc.validate_adapter({**DEMO, "hook": f"hooks/h{self.n}.py"})
+
+    def test_a_hook_adds_findings_with_the_injected_context(self) -> None:
+        ad = self.hook("def review(tool, text, **ctx):\n    if 'terraform' in text:\n        return [{'decision': 'ask', 'rule': 'hook-rule', 'why': 'hook says ask', 'obj': str(ctx['minute'])}, {'decision': 'allow', 'rule': 'ignored', 'why': 'x'}]\n    return []\n")
+        res = classify("terraform plan", adapter=ad, root=self.root, hook_context={"minute": 7})
+        self.assertEqual((res["decision"], res["rules"], res["objects"]), ("ask", ["hook-rule"], ["7"]))
+        self.assertEqual(classify("ls", adapter=ad, root=self.root, hook_context={"minute": 7})["decision"], "allow")
+
+    def test_a_hook_can_raise_a_decision_but_never_lower_it(self) -> None:
+        raising = self.hook("def review(tool, text, **ctx):\n    return [{'decision': 'ask', 'rule': 'hook-rule', 'why': 'w', 'obj': 'o'}]\n")
+        res = classify("oc -n demo-app delete pod x", adapter=raising, root=self.root)
+        self.assertEqual((res["decision"], res["rules"]), ("ask", ["hook-rule", "k8s-owned-write"]))
+        lowering = self.hook("def review(tool, text, **ctx):\n    return [{'decision': 'allow', 'rule': 'r', 'why': 'w'}]\n")
+        self.assertEqual(classify("oc -n other delete pod x", adapter=lowering, root=self.root)["decision"], "ask")
+        self.assertEqual(classify("oc -n demo-app delete pod x", adapter=lowering, root=self.root)["decision"], "judge")
+
+    def test_a_hook_that_fails_or_answers_in_the_wrong_shape_asks(self) -> None:
+        bad = {
+            "raises": "def review(tool, text, **ctx):\n    raise RuntimeError('boom')\n",
+            "number": "def review(tool, text, **ctx):\n    return 5\n",
+            "string items": "def review(tool, text, **ctx):\n    return ['x']\n",
+            "bad decision": "def review(tool, text, **ctx):\n    return [{'decision': 'maybe', 'rule': 'r', 'why': 'w'}]\n",
+            "no rule": "def review(tool, text, **ctx):\n    return [{'decision': 'ask', 'why': 'w'}]\n",
+            "no review": "x = 1\n",
+            "import error": "import no_such_module_anywhere\n",
+            "exits": "raise SystemExit(3)\n",
+        }
+        for name, source in bad.items():
+            with self.subTest(name=name):
+                res = classify("ls", adapter=self.hook(source), root=self.root)
+                self.assertEqual((res["decision"], res["rules"]), ("ask", ["project-hook-error"]))
+        self.assertIn("RuntimeError: boom", classify("ls", adapter=self.hook(bad["raises"]), root=self.root)["reasons"][0])
+        missing = dc.validate_adapter({**DEMO, "hook": "hooks/absent.py"})
+        res = classify("ls", adapter=missing, root=self.root)
+        self.assertEqual((res["decision"], res["rules"]), ("ask", ["project-hook-error"]))
+
+    def test_the_hook_is_not_asked_about_a_block(self) -> None:
+        calls = self.root / "calls.txt"
+        ad = self.hook(f"def review(tool, text, **ctx):\n    with open({str(calls)!r}, 'a') as f:\n        f.write('x')\n    return []\n")
+        self.assertEqual(classify("git push --force origin main", adapter=ad, root=self.root)["decision"], "block")
+        self.assertFalse(calls.exists())
+        classify("ls", adapter=ad, root=self.root)
+        self.assertTrue(calls.exists())
+
+    def test_load_hook_caches_by_resolved_path(self) -> None:
+        ad = self.hook("def review(tool, text, **ctx):\n    return []\n")
+        path = self.root / ad["hook"]
+        self.assertIs(dc.load_hook(path), dc.load_hook(self.root / "hooks" / ".." / ad["hook"]))
+
+    def test_the_hook_key_is_validated_and_checked_by_check_adapter(self) -> None:
+        for bad in (5, "", "/abs/h.py", "C:/h.py", "../h.py", "~/h.py"):
+            with self.subTest(hook=bad):
+                with self.assertRaises(dc.AdapterError):
+                    dc.validate_adapter({"hook": bad})
+        self.assertEqual(dc.validate_adapter({"hook": "hooks\\h.py"})["hook"], "hooks/h.py")
+        self.assertIsNone(dc.validate_adapter({})["hook"])
+        adapter = self.root / ".agents" / "adapters" / "reviewing-dangerous-commands" / "adapter.md"
+        adapter.parent.mkdir(parents=True)
+        adapter.write_text("```json\n" + json.dumps({"hook": "hooks/absent.py"}) + "\n```\n", encoding="utf-8")
+        run = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), "check-adapter"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("hooks/absent.py", run.stdout)
+        (self.root / "hooks" / "absent.py").write_text("def review(tool, text, **ctx):\n    return []\n", encoding="utf-8")
+        run = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), "check-adapter"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(run.returncode, 0, run.stdout)
+
+    def test_the_grants_key_is_validated(self) -> None:
+        self.assertEqual(dc.validate_adapter({})["grants"], {"ttl_minutes": 0})
+        self.assertEqual(dc.validate_adapter({"grants": {"ttl_minutes": 15}})["grants"], {"ttl_minutes": 15})
+        for bad in ({"ttl_minutes": -1}, {"ttl_minutes": "5"}, {"ttl_minutes": True}, {"ttl_minutes": 1.5}, {"minutes": 5}, 5):
+            with self.subTest(grants=bad):
+                with self.assertRaises(dc.AdapterError):
+                    dc.validate_adapter({"grants": bad})
+
+
 class AdapterTests(unittest.TestCase):
     def md(self, data: object, prose: str = "# Adapter\n\nSome prose first.\n\n") -> str:
         return f"{prose}```json\n{json.dumps(data, indent=2)}\n```\n\nMore prose after.\n"
@@ -614,6 +1061,8 @@ class AdapterTests(unittest.TestCase):
     def test_shipped_example_adapter_loads(self) -> None:
         ad = dc.parse_adapter(EXAMPLE.read_text(encoding="utf-8"), str(EXAMPLE))
         self.assertTrue(ad["kubernetes"]["owned_namespaces"])
+        self.assertEqual((ad["hook"], ad["grants"]["ttl_minutes"]), ("scripts/hooks/demo_danger_hook.py", 10))
+        ad["hook"] = None  # the example names a hook file that only exists in the invented project
         self.assertEqual(classify("oc get pods -A", adapter=ad)["decision"], "allow")
 
     def test_unfilled_template_is_rejected_naming_the_placeholder(self) -> None:
@@ -833,12 +1282,17 @@ class ExtensionTests(unittest.TestCase):
         scripts = self.tmp / ".agents" / "skills" / "reviewing-dangerous-commands" / "scripts"
         scripts.mkdir(parents=True)
         shutil.copy(SCRIPT, scripts / SCRIPT.name)
-        adapter = self.tmp / ".agents" / "adapters" / "reviewing-dangerous-commands" / "adapter.md"
-        adapter.parent.mkdir(parents=True)
-        adapter.write_text("```json\n" + json.dumps(PROJECT) + "\n```\n", encoding="utf-8")
+        self.adapter = self.tmp / ".agents" / "adapters" / "reviewing-dangerous-commands" / "adapter.md"
+        self.adapter.parent.mkdir(parents=True)
+        self.use({})
         self.ext = self.tmp / "danger-review.mts"
         shutil.copy(HERE.parent / "assets" / "omp-extension" / "danger-review.ts", self.ext)
-        self.judge = re.compile(dc.judge_pattern(dc.validate_adapter(PROJECT)), re.I)
+
+    def use(self, extra: dict) -> None:
+        """Write the project adapter: PROJECT plus a throwaway-pod allow rule, plus extra keys."""
+        data = {**PROJECT, "rules": [*PROJECT["rules"], {"id": "tmp-pods-ok", "pattern": r"delete\s+pod\s+tmp-", "decision": "allow", "why": "throwaway pods"}], **extra}
+        self.adapter.write_text("```json\n" + json.dumps(data) + "\n```\n", encoding="utf-8")
+        self.judge = re.compile(dc.judge_pattern(dc.validate_adapter(data)), re.I)
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -889,6 +1343,77 @@ class ExtensionTests(unittest.TestCase):
             self.assertFalse(self.judge.search(r["input"]["code"]))
         self.assertIsNone(out[6])  # a `%load` cell must stand alone: approved, not rewritten
         self.assertIsNone(out[7])
+
+    def test_the_classifiers_mark_and_context_are_put_before_the_call(self) -> None:
+        reviewed = "oc -n other delete pod tmp-1"
+        branch = "git branch -D old"
+        out = self.run_ext([
+            {"id": "1", "tool": "bash", "input": {"command": reviewed}, "yes": False},
+            {"id": "2", "tool": "bash", "input": {"command": branch, "timeout": 5}, "yes": False},
+            {"id": "3", "tool": "eval", "input": {"language": "py", "code": "cur.execute('DROP TABLE x')"}, "yes": False},
+            {"id": "4", "tool": "eval", "input": {"language": "js", "code": "db.query('DROP TABLE x')"}, "yes": False},
+            {"id": "5", "tool": "eval", "input": {"code": "cur.execute('DROP TABLE x')"}, "yes": False},
+            {"id": "6", "tool": "bash", "input": {"command": "ls -la"}, "yes": False},
+        ])
+        self.assertTrue(self.judge.search(reviewed))
+        self.assertEqual(out[0], {"input": {"command": f"# {dc.REVIEWED}\n{reviewed}"}})
+        self.assertFalse(self.judge.search(out[0]["input"]["command"]))
+        cmd = out[1]["input"]["command"]
+        self.assertTrue(cmd.startswith("# danger-review: context: git-branch-delete: git branch -D deletes unmerged local work\n"), cmd)
+        self.assertTrue(cmd.endswith("\n" + branch))
+        self.assertEqual(out[1]["input"]["timeout"], 5)
+        self.assertTrue(self.judge.search(cmd))  # the judge still sees a context line
+        self.assertTrue(out[2]["input"]["code"].startswith("# danger-review: context: sql-destructive: "))
+        self.assertTrue(out[3]["input"]["code"].startswith("// danger-review: context: sql-destructive: "))
+        self.assertIsNone(out[4])  # an eval cell without a language cannot carry a comment line
+        self.assertIsNone(out[5])
+
+    def test_the_language_reaches_the_classifier(self) -> None:
+        helm_py = 'msg = "chore: helm release x"'
+        out = self.run_ext([
+            {"id": "1", "tool": "eval", "input": {"language": "py", "code": helm_py}, "yes": True},
+            {"id": "2", "tool": "eval", "input": {"language": "js", "code": 'const msg = "chore: helm release x";'}, "yes": True},
+        ])
+        self.assertIsNone(out[0])  # read as Python: the string is data
+        self.assertTrue(out[1]["input"]["code"].startswith(f"// {dc.APPROVED}\n"))  # read as text: asks the owner
+
+    def test_an_owner_yes_is_remembered_when_the_adapter_sets_a_grant_ttl(self) -> None:
+        self.use({"grants": {"ttl_minutes": 5}})
+        again = VEC_DROP.replace("drop-001", "drop-002")
+        other = "uv run python scripts/job_submit.py x.yaml -- vec-drop"
+        out = self.run_ext([
+            {"id": "1", "tool": "bash", "input": {"command": VEC_DROP}, "yes": True},
+            {"id": "2", "tool": "bash", "input": {"command": again}, "yes": False},  # same rule match: no dialog needed
+            {"id": "3", "tool": "bash", "input": {"command": other}, "yes": False},  # another object: still asks
+        ])
+        self.assertEqual(out[0], {"input": {"command": f"# {dc.APPROVED}\n{VEC_DROP}"}})
+        self.assertEqual(out[1], {"input": {"command": f"# {dc.APPROVED}\n{again}"}})
+        self.assertTrue(out[2]["block"])
+        stored = json.loads((self.tmp / dc.GRANTS_REL).read_text(encoding="utf-8"))["grants"]
+        self.assertEqual([(g["rule"], g["obj"], g["session"]) for g in stored], [("vec-drop-ask", "job_submit.py manifests/job/docproc.yaml -- vec-drop", "s1")])
+
+    def test_without_a_grant_ttl_the_yes_is_not_remembered(self) -> None:
+        out = self.run_ext([
+            {"id": "1", "tool": "bash", "input": {"command": "terraform destroy"}, "yes": True},
+            {"id": "2", "tool": "bash", "input": {"command": "terraform destroy"}, "yes": False},
+        ])
+        self.assertIn("input", out[0])
+        self.assertTrue(out[1]["block"])
+        self.assertFalse((self.tmp / dc.GRANTS_REL).exists())
+
+    def test_file_tools_cannot_touch_the_grants_file(self) -> None:
+        out = self.run_ext([
+            {"id": "1", "tool": "write", "input": {"path": ".omp/state/danger-review-grants.json", "content": "{}"}, "yes": True},
+            {"id": "2", "tool": "edit", "input": {"path": "C:\\p\\.omp\\state\\danger-review-grants.json", "edits": []}, "yes": True},
+            {"id": "3", "tool": "edit", "input": {"input": "[.omp/state/danger-review-grants.json#AB12]\nPUT 1.=1:\n+x"}, "yes": True},
+            {"id": "4", "tool": "write", "input": {"path": "notes.md", "content": "see danger-review-grants.json"}, "yes": True},
+            {"id": "5", "tool": "edit", "input": {"input": "[notes.md#AB12]\nPUT 1.=1:\n+danger-review-grants.json"}, "yes": True},
+            {"id": "6", "tool": "bash", "input": {"command": "cat .omp/state/danger-review-grants.json"}, "yes": True},
+        ])
+        for i in (0, 1, 2, 5):
+            self.assertTrue(out[i]["block"], i)
+        self.assertIsNone(out[3])
+        self.assertIsNone(out[4])
 
 
 class CliTests(unittest.TestCase):
