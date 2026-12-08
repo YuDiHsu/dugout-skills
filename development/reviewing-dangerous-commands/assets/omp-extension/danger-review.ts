@@ -19,9 +19,15 @@
 //          first line (a comment); the generated judge rule skips a text that starts with it: omp runs that
 //          rule after this handler, so without the line the judge could refuse what the owner approved.
 //   block  refused without a dialog; the reason names the supported alternative. The classifier refuses a call
-//          that already starts with a `danger-review:` line, and one that names the grants file; this handler
-//          also refuses any tool whose input.path ends in danger-review-grants.json (or whose edit headers
+//          that reaches it with a leading `danger-review:` line (this handler strips those first, see below),
+//          and one that names the grants file; this handler also refuses any tool whose input.path ends in
+//          danger-review-grants.json (or whose edit headers
 //          name it), so only the `grant` command writes that file.
+// omp records the input an extension returns as the call text, so the agent sees the marker line this handler
+// adds on its earlier calls and may copy it. Before anything else, every leading `# danger-review: ...` or
+// `// danger-review: ...` line (blank lines between them too) is stripped from the text; the rest is classified
+// and the call always comes back as { input } with the stripped text (plus this handler's own line when the verdict
+// earns one), unless it is blocked. The classifier's `approval-marker` block stays for calls that do not pass here.
 // A classifier that cannot run, times out or prints something else counts as `ask` (fail closed).
 // The factory is also bound to subagent sessions, so a subagent cannot skip the review.
 //
@@ -181,6 +187,18 @@ function withLine(tool: string, input: Record<string, unknown>, line: string): R
 	return comment ? { ...input, code: `${comment} ${line}\n${input.code}` } : undefined;
 }
 
+// Leading `danger-review:` comment lines (and the blank lines among them) are not the agent's to write.
+const MARKER_LINE = /^\s*(?:#|\/\/)\s*danger-review:[^\n]*$/i;
+function stripMarkers(text: string): { text: string; stripped: boolean } {
+	const lines = text.split("\n");
+	let last = -1;
+	for (let i = 0; i < lines.length; i++) {
+		if (MARKER_LINE.test(lines[i])) last = i;
+		else if (lines[i].trim() !== "") break;
+	}
+	return last < 0 ? { text, stripped: false } : { text: lines.slice(last + 1).join("\n"), stripped: true };
+}
+
 // A file tool aimed at the grants file: by input.path, or by the `[path#TAG]` header of a hashline edit.
 function touchesGrants(input: Record<string, unknown> | undefined): boolean {
 	if (!input) return false;
@@ -212,27 +230,31 @@ export default function dangerReview(pi: ExtensionAPI) {
 			}
 			return;
 		}
-		const field = event.toolName === "bash" ? event.input.command : event.input.code;
-		const text = typeof field === "string" ? field : "";
-		if (!text) return;
+		const original = event.toolName === "bash" ? event.input.command : event.input.code;
+		if (typeof original !== "string" || !original) return;
+		const { text, stripped } = stripMarkers(original);
+		const cleaned = stripped ? { ...event.input, [event.toolName === "bash" ? "command" : "code"]: text } : event.input;
+		// The call with the line (if any) put first; with no line, the stripped call when something was stripped.
+		const revised = (line?: string): { input: Record<string, unknown> } | undefined => {
+			const input = (line ? withLine(event.toolName, cleaned, line) : undefined) ?? (stripped ? cleaned : undefined);
+			return input ? { input } : undefined;
+		};
 
 		const root: string = ctx.cwd;
-		const rx = await loadPrefilter(root);
-		if (rx && !rx.test(text)) return;
-
 		const language = event.toolName === "eval" && typeof event.input.language === "string" ? { language: event.input.language } : {};
 		const base = { tool: event.toolName, text, ...language, tool_call_id: event.toolCallId, ...who(ctx) };
+		if (stripped) await note(root, { ...base, event: "marker-stripped", detail: "stripped forged marker" });
+		const rx = await loadPrefilter(root);
+		if (rx && !rx.test(text)) return revised();
 		const v = await classify(root, base);
 		const reason = v.reasons.join(" | ");
 
 		if (v.decision === "allow") {
-			const input = v.mark ? withLine(event.toolName, event.input, `danger-review: ${v.mark}`) : undefined;
-			return input ? { input } : undefined;
+			return revised(v.mark ? `danger-review: ${v.mark}` : undefined);
 		}
 		if (v.decision === "judge") {
 			judged.add(event.toolCallId);
-			const input = v.context ? withLine(event.toolName, event.input, v.context) : undefined;
-			return input ? { input } : undefined;
+			return revised(v.context ?? undefined);
 		}
 		if (v.decision === "block") {
 			return { block: true, reason: `danger-review: refused. ${reason}` };
@@ -243,9 +265,9 @@ export default function dangerReview(pi: ExtensionAPI) {
 			const shown = text.length > 300 ? `${text.slice(0, 300)}...` : text;
 			const yes = await ctx.ui.confirm(`Needs ${v.owner}`, `${reason}\n\nObjects: ${v.objects.join(", ") || "-"}\n\n${shown}`);
 			if (yes) await remember(root, v, base);
-			const input = yes ? withLine(event.toolName, event.input, APPROVED) : undefined;
-			await note(root, { ...base, event: "owner-decision", decision: yes ? "allowed" : "blocked", decided_by: "user", ...(input ? { detail: "judge rule skipped" } : {}) });
-			if (yes) return input ? { input } : undefined;
+			const marked = yes ? withLine(event.toolName, cleaned, APPROVED) : undefined;
+			await note(root, { ...base, event: "owner-decision", decision: yes ? "allowed" : "blocked", decided_by: "user", ...(marked ? { detail: "judge rule skipped" } : {}) });
+			if (yes) return marked ? { input: marked } : revised();
 			return { block: true, reason: `danger-review: ${v.owner} declined (${reason}).` };
 		}
 		await note(root, { ...base, event: "owner-decision", decision: "blocked", decided_by: "no-dialog" });
