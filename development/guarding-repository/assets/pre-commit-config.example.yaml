@@ -1,6 +1,6 @@
 # Example local hooks; copy into the project's .pre-commit-config.yaml and adjust paths and flags from the adapter.
 # Pinned skill copies under .agents/skills/ are excluded from the scanners (they contain the patterns the scanners detect); check_skills_lock.py guards those copies.
-default_install_hook_types: [pre-commit, commit-msg]
+default_install_hook_types: [pre-commit, commit-msg, pre-push]
 repos:
   - repo: local
     hooks:
@@ -33,3 +33,14 @@ repos:
         entry: python <hooks>/check_commit_msg.py --summary-script <none|cjk|latin>
         language: system
         stages: [commit-msg]
+      # Pre-push test selection: docs-only pushes and content that already passed the whole suite skip the tests,
+      # --fast-args runs only when no changed file matches --slow-paths, everything else runs the full command.
+      # Needs the recorder from assets/conftest-record-passed.py in the project's conftest.py for the "passed" path.
+      - id: prepush-tests
+        name: tests the pushed content needs
+        entry: python <hooks>/prepush_tests.py --docs "*.md" --docs "docs/**" --slow-paths "<slow glob>" --fast-args '-m "not slow"' --command "python -m pytest"
+        language: system
+        pass_filenames: false
+        always_run: true
+        verbose: true
+        stages: [pre-push]

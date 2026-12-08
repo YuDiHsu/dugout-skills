@@ -1,6 +1,6 @@
 ---
 name: guarding-repository
-description: "Installs and maintains repository guard rails that tools enforce instead of wording: pre-commit hooks for commit messages, secrets, new lint suppressions, deleted tests, workstation paths and dependency licences, plus an agent rule that blocks hook bypass and force-push. Use when setting up or changing commit checks, when a hook blocks a commit, when adding a dependency, or when an agent rule for git safety is needed."
+description: "Installs and maintains repository guard rails that tools enforce instead of wording: pre-commit hooks for commit messages, secrets, new lint suppressions, deleted tests, workstation paths and dependency licences, a pre-push hook that runs only the tests the pushed content needs, plus an agent rule that blocks hook bypass and force-push. Use when setting up or changing commit or push checks, when a hook blocks a commit or a push, when pushes run too many or too few tests, when adding a dependency, or when an agent rule for git safety is needed."
 ---
 
 # Guarding a repository
@@ -17,6 +17,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 - Commit message types, summary language and length.
 - The protected test folder and allowed absolute paths.
 - Requirement files, the permitted licence pattern and the exceptions file with its approver.
+- Pre-push test selection: the test command, the documentation globs, the slow-path globs and the quick-run arguments (the last two optional).
 - Whether server-side branch protection exists.
 
 ## Scripts
@@ -26,19 +27,24 @@ All in `scripts/` (Python 3.9+, standard library only, `--help`):
 - `scripts/check_guardrails.py`: new `noqa`/`type: ignore`, removed test functions, deleted test files, workstation paths.
 - `scripts/check_licenses.py`: licences of installed dependencies against an allow-list and a JSON exceptions file.
 - `scripts/check_skills_lock.py`: offline check that skills pinned under `.agents/skills/` still match `.agents/skills.lock.json` (catches hand edits; no clone or network needed). Newer upstream versions are checked when skills are updated, not in this hook.
+- `scripts/prepush_tests.py`: pre-push test selection from the files between `PRE_COMMIT_FROM_REF` and `PRE_COMMIT_TO_REF`. Path `none` (only documentation changed), `passed` (the pushed commit's tree already passed the whole suite here), `fast` (no slow path changed and quick arguments are given) or `full`; any uncertainty is `full`. As a module it also gives `worktree_tree`, `record_passed` and `record_if_unchanged` for the recorder.
+- `scripts/test_prepush_tests.py`: its tests (`python scripts/test_prepush_tests.py`, temporary git repository); copy it with the script and keep it in the project's test run.
 
 Copy the scripts into the project's hook folder (hooks must work on machines without this skill) and wire them as in `assets/pre-commit-config.example.yaml`. Keep project values in flags, not in edited copies.
+Assets: `assets/conftest-record-passed.py` holds the pytest hooks that record a passed tree; `assets/adapter-template.md` is the adapter.
 
 ## Steps
 1. Read the adapter; list which hooks the project already has.
 2. Copy the needed scripts; add the pre-commit entries with the adapter's flags.
 3. Add the crafted-input tests described in [references/testing-hooks.md](references/testing-hooks.md) to the project's test suite.
-4. Run `pre-commit run --all-files`; fix real findings in the code, not in the hook.
-5. Optional agent rule: copy `assets/omp-rules/git-safety.md` into the agent's rules folder and test one blocked and one allowed command. For review of every kind of risky command (reads versus writes, owned scope, a judge model), use `reviewing-dangerous-commands` instead of growing this rule.
-6. Record in the adapter what hooks cannot cover (they run locally and can be skipped); server-side protection is the owner's decision.
+4. Optional pre-push tests: copy `prepush_tests.py` and its tests, add the `prepush-tests` entry from the example config with the adapter's globs and arguments, and paste the hooks from `assets/conftest-record-passed.py` into the project's conftest (set its `HOOK` path). Test the selection as in the testing reference; success is `PREPUSH path=...` printed for each of the four paths and a full run recording a tree that a later push of the same content then skips.
+5. Run `pre-commit run --all-files`; fix real findings in the code, not in the hook.
+6. Optional agent rule: copy `assets/omp-rules/git-safety.md` into the agent's rules folder and test one blocked and one allowed command. For review of every kind of risky command (reads versus writes, owned scope, a judge model), use `reviewing-dangerous-commands` instead of growing this rule.
+7. Record in the adapter what hooks cannot cover (they run locally and can be skipped); server-side protection is the owner's decision.
 
 ## Rules
 - A hook that blocks a correct change is fixed or its exception recorded with the owner's approval; never bypassed with `--no-verify`.
+- A push never runs less than the content needs: docs-only and already-passed unchanged content skip, anything uncertain (git error, missing ref, new branch) runs the full suite. A shared worktree records only content unchanged from the start to the end of the run, and only after a whole-suite run with nothing skipped or deselected.
 - New licence exceptions need the owner's approval and a reason in the exceptions file.
 - Removing a failing test is never the fix.
 
