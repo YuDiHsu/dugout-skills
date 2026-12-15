@@ -27,3 +27,15 @@ Hooks run only where they are installed and can be skipped by the person committ
 | a zero or missing ref, an unknown commit, a folder that is not a repository, git not found | `full` |
 
 Also prove the recorder: a whole-suite run that passes with nothing skipped records the start tree and a later push of the same content is `passed`; a file edited or added while the run is in progress is not recorded (`record_if_unchanged` returns false); a run with `-m`, `-k`, `--deselect`, `--lf`, a skip, an xfail or an error records nothing; the passed-trees file stays in the git directory and the working tree stays clean.
+
+## Testing the snapshot hook
+`precommit_snapshot.py` is tested in a throwaway repository with a stub `pre-commit` on PATH that records where it ran and runs a snippet (the shipped `scripts/test_precommit_snapshot.py` does this). Prove each row, then once with the real pre-commit and a `verbose: true` local hook that prints `a.txt`:
+
+| Situation | Expected |
+| :--- | :--- |
+| staged change, plus an unstaged edit and an untracked file | the hook runs in a snapshot folder, sees the staged content and no untracked file; the commit holds the staged content |
+| a file in the shared tree is edited while the hook runs | the edit survives byte for byte |
+| the hook fails, or changes a file (even when it exits 0) | the commit fails, the shared tree, index and HEAD are unchanged, a patch and the apply command are printed, no snapshot is left |
+| the commit uses a temporary `GIT_INDEX_FILE` | the hook sees that index's content |
+| clean tree | the backed-up pre-commit hook (or `pre-commit run`) runs in the shared tree and its exit code decides |
+| `install` twice, `uninstall`, a foreign hook, `core.hooksPath`, a linked worktree | the original hook is restored byte for byte; a foreign hook is refused; the hook lands where git looks for it |
