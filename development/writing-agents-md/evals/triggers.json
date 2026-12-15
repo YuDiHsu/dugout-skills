@@ -1,0 +1,18 @@
+{
+  "should_trigger": [
+    "Write an AGENTS.md for this repository.",
+    "Our AGENTS.md has grown to 600 lines and contradicts itself; rewrite it.",
+    "What belongs in the instruction file versus a skill or a hook?",
+    "Review my nested instruction file and tell me what to cut.",
+    "Add a completion-evidence section to AGENTS.md.",
+    "Turn the rule never edit generated files into a scoped prohibition in the instruction file.",
+    "Should this rule be a line in AGENTS.md or enforced by a hook?",
+    "Our agent keeps ignoring the instructions file; how should I write it?"
+  ],
+  "should_not_trigger": [
+    "Create a new skill for our release procedure.",
+    "Install pre-commit hooks that block force-push.",
+    "Write the CHANGELOG entry for this release.",
+    "Write a handoff for the next session."
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "should_trigger": [
+    "Set up a new Python project with uv, a lock file, ruff and pre-commit.",
+    "Which Python version should I pin so it matches the production container image?",
+    "I am upgrading the Node runtime; where do I set the version?",
+    "Add lint and format checks to the project and run them in pre-commit.",
+    "Set up my new workstation so the development environment reproduces what runs in the cluster.",
+    "Which package manager and lock file should this repository use?",
+    "Add .gitignore, .editorconfig and a changelog to a new repository.",
+    "How do I make my laptop match production for this Django app?"
+  ],
+  "should_not_trigger": [
+    "Write the pre-commit hook that blocks secrets and checks commit messages.",
+    "The Microsoft Store python stub opens when I run python; fix my script.",
+    "Update the roadmap for next quarter.",
+    "Write a pull request description."
+  ]
+}

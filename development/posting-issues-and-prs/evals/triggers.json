@@ -1,0 +1,18 @@
+{
+  "should_trigger": [
+    "Open a pull request for this branch with a good title and labels.",
+    "Create an issue about the flaky test with gh issue create.",
+    "Retitle this merge request so it follows Conventional Commits.",
+    "Which labels should I put on this PR? We use from: team labels.",
+    "I am publishing a skill through a pull request; name and label it the way the repository expects.",
+    "Run glab mr create for the contract change, then relabel it.",
+    "File a bug report on the upstream repository.",
+    "Make a PR for this change."
+  ],
+  "should_not_trigger": [
+    "Make a pre-commit hook that rejects commit messages that are not Conventional Commits.",
+    "Record the decision to adopt Conventional Commits as an ADR.",
+    "Write a handoff file for the next session.",
+    "Add the changelog entry for this change."
+  ]
+}

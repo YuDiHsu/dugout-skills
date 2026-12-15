@@ -17,6 +17,7 @@ a SKILL.md it checks:
     installer copies PRINCIPLES.md there) and cites the sections it relies on as §N.M, all of which must exist;
   - every `scripts/*.py` compiles and answers `--help` with exit status 0 (skip with --no-run-scripts) and is
     mentioned in SKILL.md.
+  - `evals/` (trigger requests, checked by scripts/check_triggers.py) is an allowed top-level folder of a skill.
 
 Exit status: 0 all skills valid (warnings may print), 1 problems found, 2 usage error.
 
@@ -195,12 +196,12 @@ def validate_skill(skill_md: Path, root: Path, opts: argparse.Namespace, deny: l
         err("missing assets/adapter-template.md")
 
     # Files: top-level layout, denylist, references.
-    allowed_top = {"SKILL.md", "references", "scripts", "assets"}
+    allowed_top = {"SKILL.md", "references", "scripts", "assets", "evals"}
     for child in sorted(skill_dir.iterdir()):
         if child.name in SKIP_DIRS:
             continue
         if child.name not in allowed_top:
-            warns.append(f"{rel}: unexpected top-level entry {child.name!r} (expected SKILL.md, references/, scripts/, assets/)")
+            warns.append(f"{rel}: unexpected top-level entry {child.name!r} (expected SKILL.md, references/, scripts/, assets/, evals/)")
     for path in sorted(skill_dir.rglob("*")):
         if not path.is_file() or any(part in SKIP_DIRS for part in path.parts) or path.suffix not in TEXT_SUFFIXES:
             continue

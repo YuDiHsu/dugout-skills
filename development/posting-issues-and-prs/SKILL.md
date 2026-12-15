@@ -1,6 +1,6 @@
 ---
 name: posting-issues-and-prs
-description: "Names and labels an issue, pull request or merge request on any git hosting platform so that titles and labels follow one convention: a Conventional Commits style title, a from:<team> label plus one kind:* label, a survey of the target repository's own conventions first, and new labels only when none fits. Use before every command or API call that opens, retitles or relabels an issue, pull request or merge request (for example gh pr create, glab mr create, a REST call), on any repository, including one opened as a step of another task such as publishing a skill or a contract change."
+description: "Names and labels an issue, pull request or merge request on any git hosting platform so that titles and labels follow one convention: a Conventional Commits style title, a from:<team> label plus one kind:* label, a survey of the target repository's own conventions first, and new labels only when none fits. Use before every command or API call that opens, retitles or relabels an issue (including a bug report), pull request or merge request (for example gh pr create, glab mr create, a REST call), on any repository, including one opened as a step of another task such as publishing a skill or a contract change."
 ---
 
 # Posting issues and PRs/MRs

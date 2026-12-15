@@ -1,0 +1,18 @@
+{
+  "should_trigger": [
+    "I'm adding a new enemy to the game's JSON data files; what else do I have to update so the schema, the formulas and the generated catalogue stay in agreement?",
+    "Rename the item iron_sword across the data files and the rule documents without leaving stale references.",
+    "The generated catalogue is stale after I changed a formula in the registry. How do I regenerate it safely?",
+    "Retire the old skill from the game content, then update the schema and the validators.",
+    "I edited the crafting rules document; make sure the data files and the simulator output still match what it says.",
+    "Add a new class to the game data files and run the validator over the schemas.",
+    "A formula in the formula registry changed; which data files and catalogues does that touch?",
+    "I added a new boss to monsters.json and the build says the catalogue is out of date."
+  ],
+  "should_not_trigger": [
+    "Is the new class too strong? Run the balance simulation and tell me which number to lower.",
+    "Write the flavour text for the new quest NPC.",
+    "Add a line to the CHANGELOG for the new content release.",
+    "Where should the design documents for the crafting system live in the docs tree?"
+  ]
+}

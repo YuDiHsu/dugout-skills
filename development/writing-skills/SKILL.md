@@ -1,6 +1,6 @@
 ---
 name: writing-skills
-description: "Writes, generalises, reviews or revises a portable agent skill: deciding whether a procedure deserves a skill, naming it, writing a description that triggers correctly, the SKILL.md shape with a project adapter, references, assets and scripts, and validating and test-installing it. Use when creating a new skill, turning a project-specific skill into a generic one, when a skill triggers wrongly or is skipped, or when reviewing a skill before it is committed."
+description: "Writes, generalises, reviews or revises a portable agent skill (a reusable workflow packaged for any agent): deciding whether a procedure deserves a skill, naming it, writing a description that triggers correctly, the SKILL.md shape with a project adapter, references, assets and scripts, and validating and test-installing it. Use when creating a new skill, turning a project-specific skill into a generic one, when a skill triggers wrongly or is skipped, or when reviewing a skill before it is committed."
 ---
 
 # Writing a skill
@@ -39,8 +39,9 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 ## Check it
 1. Run the validator; fix every finding in the skill, not in the validator.
 2. Test-install into temporary folders (user level and a project); never into the real user folder.
-3. Dry-run the skill on a small real task in a scratch project: activate it from a plain request and check it found the adapter, followed the steps and reported back as written. Adjust the description if it did not activate.
-4. Add the skill to the repository's tables and changelog in the same commit.
+3. Write `evals/triggers.json` (5-8 requests that must find the skill, 3-5 near-misses that belong to a sibling; format in [references/skill-anatomy.md](references/skill-anatomy.md)) and run the repository's trigger check if it has one. Change the description only for a real gap.
+4. Dry-run the skill on a small real task in a scratch project: activate it from a plain request and check it found the adapter, followed the steps and reported back as written. Adjust the description if it did not activate.
+5. Add the skill to the repository's tables and changelog in the same commit.
 
 ## Revise it
 - Change the skill upstream, never a pinned copy in a project; projects re-pin.
@@ -48,4 +49,4 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 - Delete guidance whose reason no longer holds, especially after a model change.
 
 ## Report back
-The skill path, its description, the adapter fields, validator and test-install exit status, the dry-run result, and what was not tested.
+The skill path, its description, the adapter fields, validator and test-install exit status, the trigger-eval result, the dry-run result, and what was not tested.

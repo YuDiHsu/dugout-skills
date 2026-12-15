@@ -1,0 +1,18 @@
+{
+  "should_trigger": [
+    "The mage build clears the benchmark fight in half the time of every other class. Tune it with the simulator.",
+    "Run the balance report and tell me whether the new reference setup passes the checks.",
+    "I want to change the damage threshold from 0.4 to 0.5 and check balance against the targets.",
+    "This item is too weak in the simulation; which lever should I pull first?",
+    "Justify why the boss health number is 12000, using simulation results.",
+    "This variant fails the win-rate guard rail in the balance report; what should I adjust?",
+    "Read this balance report and tell me which class is too strong.",
+    "The warrior feels overpowered at level 30; can you check the numbers?"
+  ],
+  "should_not_trigger": [
+    "Add a new item to the game data files and regenerate the catalogue.",
+    "Draft the quest dialogue for the blacksmith NPC.",
+    "Record the decision that the level cap is 60.",
+    "Update the schema validator after I renamed a content field."
+  ]
+}

@@ -1,6 +1,6 @@
 ---
 name: recording-decisions
-description: Records an owner's decision about the product or system the project builds, or the answer to an open question about it, as a short immutable decision record (ADR, MADR-lite) and updates everything the decision affects. Use when the user states, changes, confirms or reverses such a rule, answers a listed question, turns a proposed value into a confirmed one, or asks why something was decided; also to check or re-index the records folder.
+description: Records an owner's decision about the product or system the project builds, or the answer to an open question about it, as a short immutable decision record (ADR, MADR-lite) and updates everything the decision affects. Use when the user states, changes, confirms or reverses such a rule, picks one of several options, answers a listed question, turns a proposed value into a confirmed one, or asks why something was decided; also to check or re-index the records folder.
 ---
 
 # Recording decisions
