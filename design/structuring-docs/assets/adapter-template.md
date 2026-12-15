@@ -20,3 +20,7 @@ Copy to `.agents/adapters/structuring-docs/adapter.md` in the project and fill e
 
 ## See also
 - Delivery of the docs to another repository, if any: `<runbook path>`.
+
+## README and CONTRIBUTING (optional)
+- Language of README and CONTRIBUTING: `<language>`.
+- Contacts shown in the README: `<owner or team, channel>`.

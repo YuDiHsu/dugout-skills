@@ -1,6 +1,6 @@
 ---
 name: structuring-docs
-description: Decides where a document lives and how a documentation tree is organised, split, named, moved or retired, and when a folder deserves its own nested AGENTS.md. Use when a file mixes readers or change units and needs splitting, a new topic needs a home, folders or file names change, a generated folder is added, a tutorial, how-to, reference or explanation is being mixed in one file, or someone proposes a new AGENTS.md.
+description: Decides where a document lives and how a documentation tree is organised, split, named, moved or retired, and when a folder deserves its own nested AGENTS.md. Use when a file mixes readers or change units and needs splitting, a new topic needs a home, folders or file names change, a generated folder is added, a tutorial, how-to, reference or explanation is being mixed in one file, someone proposes a new AGENTS.md, or a README or CONTRIBUTING.md needs its content organised.
 ---
 
 # Structuring documentation
@@ -32,6 +32,7 @@ Four reader needs: tutorial (learning, doing), how-to (working, doing), referenc
 - Generated files live only in the generated folder, with a fixed banner naming the command. Never mix generated and hand-written content in one file.
 - Entry points: one short README per docs root that states the type table and the order of authority; no file index (agents list folders; indexes go stale).
 - Do not add a folder for one file unless the type is new.
+- README (reader: someone opening the repo) and CONTRIBUTING.md (reader: whoever changes the code) are short front doors: one line of prose plus a command block per step, details linked to docs/. Content split and skeletons: [references/readme-and-contributing.md](references/readme-and-contributing.md).
 
 ## Split or move
 Detailed procedure and verification: [references/split-and-move.md](references/split-and-move.md).

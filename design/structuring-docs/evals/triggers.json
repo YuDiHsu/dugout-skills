@@ -7,7 +7,9 @@
     "We are adding a generated folder of API docs; where does it go and how do we mark it generated?",
     "Retire the old design notes folder and move what is still useful.",
     "Is this page a how-to or an explanation? It mixes readers.",
-    "Our docs folder is a mess; help me organise it."
+    "Our docs folder is a mess; help me organise it.",
+    "Our README is a wall of text, how should it be organised?",
+    "Where do developer setup steps go, README or CONTRIBUTING?"
   ],
   "should_not_trigger": [
     "Rewrite our AGENTS.md so it is shorter and stops contradicting itself.",
