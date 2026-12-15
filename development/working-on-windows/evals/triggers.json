@@ -1,0 +1,18 @@
+{
+  "should_trigger": [
+    "My PowerShell 5.1 script with && fails; how do I chain commands?",
+    "The script prints garbled Chinese on Windows; does it need UTF-8 with BOM?",
+    "Running python opens the Microsoft Store; what is going on?",
+    "This command only fails on Windows because of how the arguments are quoted.",
+    "Path too long error when cloning on Windows.",
+    "Line endings keep flipping between CRLF and LF in my repository on Windows.",
+    "Write a PowerShell hook script that works on a Windows workstation.",
+    "My script prints question marks instead of the non-ASCII characters in the console."
+  ],
+  "should_not_trigger": [
+    "Set up a Python project with a lock file and a runtime version that matches production.",
+    "Review this command before running it: rm -rf on a namespace.",
+    "Set up pre-commit hooks that block secrets.",
+    "Where should the docs live in the repository?"
+  ]
+}

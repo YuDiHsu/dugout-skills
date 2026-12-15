@@ -1,0 +1,18 @@
+{
+  "should_trigger": [
+    "Where should the new deployment guide live in the docs tree?",
+    "This 800-line file mixes a tutorial, a reference and a how-to; split it up.",
+    "Should the payments folder get its own nested AGENTS.md?",
+    "Reorganise and rename the documentation folders so they are easier to navigate.",
+    "We are adding a generated folder of API docs; where does it go and how do we mark it generated?",
+    "Retire the old design notes folder and move what is still useful.",
+    "Is this page a how-to or an explanation? It mixes readers.",
+    "Our docs folder is a mess; help me organise it."
+  ],
+  "should_not_trigger": [
+    "Rewrite our AGENTS.md so it is shorter and stops contradicting itself.",
+    "Change the term tenant to account everywhere in the documents.",
+    "Add an item to the roadmap for the migration.",
+    "Write a decision record for the folder naming rule."
+  ]
+}

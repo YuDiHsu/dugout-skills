@@ -1,0 +1,18 @@
+{
+  "should_trigger": [
+    "I changed the retry limit from 3 to 5; it is quoted in the README, the runbook and two guides. Update all of them.",
+    "Two documents disagree about the release process. Find out which is right and fix the other one.",
+    "Rename docs/setup.md to docs/install.md and fix every link and mention.",
+    "Retire the term workspace in favour of project across the documents without leaving the old term behind.",
+    "Add a new row to the registry table and update every place that quotes its count.",
+    "Set up a docs-impact check so the agent updates the affected documents when code paths change.",
+    "Which documents must follow when I change the API port number?",
+    "I bumped the version in package.json; where else is it written down?"
+  ],
+  "should_not_trigger": [
+    "Add an entry to the CHANGELOG and move the item on the ROADMAP to done.",
+    "Should the architecture documents be split into tutorials and reference pages?",
+    "Write a decision record for choosing PostgreSQL.",
+    "Write a handoff for the next session about the documentation migration."
+  ]
+}

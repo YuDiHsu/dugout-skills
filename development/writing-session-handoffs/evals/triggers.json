@@ -1,0 +1,18 @@
+{
+  "should_trigger": [
+    "I am restarting the session; write a handoff so the next agent can continue.",
+    "幫我寫交接，新的 session 要接手。",
+    "交接給另一個 agent：目前還有 job 在跑。",
+    "Ending the day with a rollout still running; leave notes for tomorrow.",
+    "The context has been compacted many times; write a handoff before we switch model.",
+    "Hand this work over to another agent and list which files the other agent owns.",
+    "新的對話要接手，請寫交接檔，說明哪些沒驗證。",
+    "I am running out of context; summarize what to do next for the new chat."
+  ],
+  "should_not_trigger": [
+    "Write the engineering record for the step we just finished.",
+    "Record our decision in an ADR.",
+    "Add a changelog entry and update the roadmap.",
+    "Write an AGENTS.md for the repository."
+  ]
+}

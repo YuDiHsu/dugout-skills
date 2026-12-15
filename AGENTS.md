@@ -19,9 +19,11 @@ This repository holds portable agent skills, grouped in top-level category folde
 ## Validate before committing
 - `python scripts/validate.py` must exit 0 (layout, front matter, name equals folder, description and body size, denylist, references and principles citations, scripts answer `--help`).
 - `python scripts/install.py user --dry-run --target <temp folder>` and `python scripts/install.py project <temp project> --dry-run --allow-uncommitted` must exit 0. Never install into the real `~/.agents/skills` while testing; use a temporary `--target`.
+- `python scripts/check_triggers.py` must exit 0: each skill's `evals/triggers.json` (5-8 requests that must find it, 3-5 near-misses from a sibling) is ranked lexically against all descriptions. It is a cheap offline proxy, not the harness's matching; fix a miss by adding the missing user word to the description, never by dropping the request. `--report` prints without failing. Add `evals/triggers.json` with every new skill and re-run after changing any description.
 - After changing INSTALL.md or `scripts/install.py`, run INSTALL.md's steps against a temporary folder.
+- `python scripts/test_check_triggers.py` and `python scripts/test_install.py` must pass after changing the scripts.
 - A skill that ships tests (`scripts/test_*.py`) must pass them after any change to the skill: run each with `python <path>` (standard library `unittest`, exits 0 on success).
-- Adding a skill: create the folder, front matter, adapter template, principles citation; add it to the tables in INSTALL.md and README.md.
+- Adding a skill: create the folder, front matter, adapter template, principles citation, `evals/triggers.json`; add it to the tables in INSTALL.md and README.md.
 
 ## Git
 - Commit messages: Conventional Commits, English (`type(scope): imperative summary`, scope = the skill or `install`, `validate`), the same convention as pull request titles (`posting-issues-and-prs`).

@@ -1,0 +1,18 @@
+{
+  "should_trigger": [
+    "Write the descriptions for the five new title unlocks in our game.",
+    "Review these NPC lines; they sound machine-written and generic.",
+    "Draft a quest text for the fishing village that fits the game's lore.",
+    "The text lint failed on the item descriptions in the copy folder; fix the wording.",
+    "Is it okay to use a real-world folk deity in this item description? Check it culturally.",
+    "Write UI strings for the settings screen of the game, gender-neutral toward the player.",
+    "Rewrite this skill description so it has no numbers in it.",
+    "Make the shopkeeper's greeting sound less like a chatbot."
+  ],
+  "should_not_trigger": [
+    "Change the damage numbers on the skill so it is weaker.",
+    "Add the new title to the data files and the schema.",
+    "Add the new quest chapter to the roadmap as an item with a done-when.",
+    "Rename the quest id everywhere in the rules documents."
+  ]
+}

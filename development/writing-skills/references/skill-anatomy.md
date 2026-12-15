@@ -10,7 +10,13 @@
 - Then "Use when" with situations, not abilities: the request a user types, the file being touched, the failure being seen.
 - Include the words users actually say, in the language they use for work.
 - Avoid claims about quality ("expert", "best practice") and project names.
-- Too broad: fires on unrelated work and crowds the context. Too narrow: never fires. Test both with plain requests.
+- Too broad: fires on unrelated work and crowds the context. Too narrow: never fires. Test both with plain requests (see Trigger evals).
+
+## Trigger evals
+- `evals/triggers.json` next to SKILL.md: `{"should_trigger": [...], "should_not_trigger": [...]}`. Write 5-8 requests as a user would type them (in the user's language where the description names one) that must find the skill, and 3-5 near-miss requests that belong to a sibling skill.
+- Near-misses share words with the skill but need another procedure; a request that is plainly unrelated tests nothing.
+- Revise the description only when a miss shows a real gap, such as a word users say that the description lacks. Do not copy the request into the description or drop a hard case to get a pass.
+- A repository may run these offline against all its descriptions with a lexical score. That is a cheap proxy, not the harness's real matching, and only the dry run in "Check it" shows the skill activates.
 
 ## Body
 - Imperative, concrete steps; give the reason when it is not obvious.
@@ -31,7 +37,7 @@
 
 ## Review checklist
 - Name equals folder, unique after flattening.
-- Description: what plus when, under the limit, no project tokens.
+- Description: what plus when, under the limit, no project tokens; `evals/triggers.json` present and its requests pass.
 - Project adapter paragraph present and standard; adapter template complete.
 - Steps have success checks; report-back section present.
 - References resolve and are pointed to from the body.

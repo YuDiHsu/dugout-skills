@@ -1,0 +1,18 @@
+{
+  "should_trigger": [
+    "Set up command review so an agent's shell commands are sorted into allow, ask and block.",
+    "The classifier escalated a read-only kubectl get command to the owner; why?",
+    "A dangerous command slipped through the reviewer: terraform destroy ran without asking.",
+    "Which commands should a judge model see and which should ask the owner?",
+    "Configure the adapter that lists owned namespaces and protected buckets for command review.",
+    "Generate the judge rule and check the omp extension is current.",
+    "An agent wants to read a Secret in a namespace the project does not own; should that go to the owner?",
+    "Is it safe to let the agent run commands that change the cluster without asking me?"
+  ],
+  "should_not_trigger": [
+    "Install pre-commit hooks that stop force-push.",
+    "Write a PowerShell script that deletes old logs on Windows.",
+    "Set up the runtime version and linting for a new project.",
+    "Write an AGENTS.md rule telling agents not to touch production."
+  ]
+}

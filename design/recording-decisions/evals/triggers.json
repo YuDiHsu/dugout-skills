@@ -1,0 +1,18 @@
+{
+  "should_trigger": [
+    "We decided that refunds are allowed within 30 days; record that decision.",
+    "The owner confirmed the proposed timeout of 60 seconds, so turn it into a confirmed decision.",
+    "Why did we decide to use Kafka instead of RabbitMQ? Find the decision.",
+    "Open question 3 about the retention period was answered: 90 days. Write it down.",
+    "The team reversed the earlier rule about weekend deployments; supersede the old record.",
+    "Re-index the decision records folder and check it.",
+    "Write an ADR for moving the service to a monorepo.",
+    "The boss says we go with option B. Please write that down."
+  ],
+  "should_not_trigger": [
+    "Write an engineering record with acceptance results for milestone step 2.",
+    "Add a changelog line for the new retention period.",
+    "Hand my in-flight work over to the next agent session.",
+    "Draft an AGENTS.md rule saying never to push on Fridays."
+  ]
+}

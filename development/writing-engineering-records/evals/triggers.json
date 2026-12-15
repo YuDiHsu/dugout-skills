@@ -1,0 +1,18 @@
+{
+  "should_trigger": [
+    "Write the engineering record for milestone step 3 with its acceptance results.",
+    "Regenerate the list of every open item across the records.",
+    "Mark limit L-4 as resolved in the record and add a revision log line.",
+    "The step is finished; document what was verified and what was not.",
+    "Correct the acceptance result in the record for step 2 and log the revision.",
+    "List the unverified items with their follow-up actions.",
+    "Update the status of the open items after the fix.",
+    "Write up the results of step 5 for the client."
+  ],
+  "should_not_trigger": [
+    "Record the owner's decision on the retention period as an ADR.",
+    "Write a handoff for the next session; jobs are still running.",
+    "Update the roadmap item to done and add a changelog line.",
+    "Split the docs folder into tutorials and reference."
+  ]
+}

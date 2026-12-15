@@ -1,0 +1,18 @@
+{
+  "should_trigger": [
+    "Add a CHANGELOG entry for the bug fix I just made.",
+    "What is left to do on the project? Check the roadmap.",
+    "Cut release 1.2.0: move Unreleased into a new version section.",
+    "Yank release 1.1.3 in the changelog because it shipped a broken migration.",
+    "Move the search item from Next to Now on the roadmap and add its done-when.",
+    "Lint the changelog and check it follows Keep a Changelog.",
+    "I am about to commit a behaviour change; what should I update first?",
+    "Time to ship v2.0; prepare the release notes."
+  ],
+  "should_not_trigger": [
+    "Record the owner's decision to drop Python 3.8 support as an ADR.",
+    "Update the version number quoted in the README and the install guide.",
+    "Write the engineering record for milestone step 4.",
+    "Set up a commit-msg hook that rejects bad commit messages."
+  ]
+}
