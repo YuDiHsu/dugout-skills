@@ -444,6 +444,34 @@ def _python_stdin(head: str) -> bool:
     return all(PYTHON_STDIN_FLAG_RE.fullmatch(t) for t in toks[1:])
 
 
+# global flags of this script that take a value (`--root X`); `--no-log` takes none
+OWN_VALUE_FLAGS = {"--root", "--adapter", "--log", "--tool", "--language", "--check"}
+
+
+def _own_cli_text(toks: list[str]) -> bool:
+    """The segment runs this script's `explain` or `classify`, whose arguments are sample text the script only
+    prints a verdict for: `python danger_classify.py --root X explain '<sample command>'`. Any other
+    subcommand (`grant` writes the grants file) and any other script keep the normal reading."""
+    toks = list(toks)
+    while toks and (base(toks[0]) in WRAPPERS or ASSIGN_RE.fullmatch(toks[0])):
+        toks = toks[1:]
+    if len(toks) >= 2 and base(toks[0]) == "uv" and toks[1] == "run":
+        toks = toks[2:]
+        while toks and toks[0].startswith("-"):
+            toks = toks[2:] if toks[0] in UV_VALUE_FLAGS else toks[1:]
+    if not toks or not PYTHON_RE.fullmatch(base(toks[0])):
+        return False
+    toks = toks[1:]
+    while toks and toks[0].startswith("-"):  # `py -3`, `python -u`
+        toks = toks[1:]
+    if not toks or toks[0].strip("\"'").replace("\\", "/").rsplit("/", 1)[-1] != "danger_classify.py":
+        return False
+    toks = toks[1:]
+    while toks and toks[0].startswith("-"):
+        toks = toks[2:] if toks[0] in OWN_VALUE_FLAGS else toks[1:]
+    return bool(toks) and toks[0] in ("explain", "classify")
+
+
 def _heredocs(text: str) -> tuple[str, list[tuple[str, tuple[list[str], list[str]] | None]]]:
     """split_heredocs with each returned body paired with its python_view (None when the body is not read as
     a Python syntax tree)."""
@@ -2106,7 +2134,7 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
             # tokenize drops backticks, so a command substitution is looked for in the segment itself
             cwd = None if "`" in seg or (first == "pushd" and target is None) else _cd_folder(target, cwd)
             continue
-        if first in SKIP_FIRST or first.startswith(("print(", "#", "//")):
+        if first in SKIP_FIRST or first.startswith(("print(", "#", "//")) or _own_cli_text(toks0):
             continue
         seg_findings: list[Finding] = []
         code = tool == "eval" or INLINE_CODE_RE.search(seg) is not None
