@@ -28,11 +28,16 @@
 // `// danger-review: ...` line (blank lines between them too) is stripped from the text; the rest is classified
 // and the call always comes back as { input } with the stripped text (plus this handler's own line when the verdict
 // earns one), unless it is blocked. The classifier's `approval-marker` block stays for calls that do not pass here.
+// The model is not shown those lines either: a `context` handler strips them from the bash and eval tool calls in
+// the messages sent to the model before each request, so there is nothing on earlier calls to copy. The session
+// file keeps them (omp does not rewrite persisted history from `context`), so the log and audits still see them.
 // A classifier that cannot run, times out or prints something else counts as `ask` (fail closed).
 // The factory is also bound to subagent sessions, so a subagent cannot skip the review.
 //
 // Documented API only: the `tool_call` / `tool_result` events (toolName, toolCallId, input.command for bash,
 // input.code and input.language for eval, input.path for file tools), returning { input } to revise what runs,
+// the `context` event (event.messages; assistant `content` holds `{ type: "toolCall", name, arguments }` blocks),
+// returning { messages } to change what the model sees,
 // ctx.cwd, ctx.hasUI, ctx.ui.confirm(title, message), ctx.agent, ctx.sessionManager.getSessionId(). Not
 // type-checked by omp at load time.
 import { execFile } from "node:child_process";
@@ -199,6 +204,35 @@ function stripMarkers(text: string): { text: string; stripped: boolean } {
 	return last < 0 ? { text, stripped: false } : { text: lines.slice(last + 1).join("\n"), stripped: true };
 }
 
+// The messages without leading marker lines on bash and eval tool calls, or undefined when none carries one.
+// Only the model's view changes; blocks and messages without a marker are passed through as they are.
+function withoutMarkers(messages: unknown[]): unknown[] | undefined {
+	let changed = false;
+	const out = messages.map((m) => {
+		if (!m || typeof m !== "object" || !("role" in m) || m.role !== "assistant" || !("content" in m)) return m;
+		const content = m.content;
+		if (!Array.isArray(content)) return m;
+		let hit = false;
+		const blocks = content.map((b: unknown) => {
+			if (!b || typeof b !== "object" || !("type" in b) || b.type !== "toolCall" || !("name" in b) || !("arguments" in b)) return b;
+			if (b.name !== "bash" && b.name !== "eval") return b;
+			const key = b.name === "bash" ? "command" : "code";
+			const args = b.arguments;
+			if (!args || typeof args !== "object" || !(key in args)) return b;
+			const value: unknown = Reflect.get(args, key);
+			if (typeof value !== "string") return b;
+			const { text, stripped } = stripMarkers(value);
+			if (!stripped) return b;
+			hit = true;
+			return { ...b, arguments: { ...args, [key]: text } };
+		});
+		if (!hit) return m;
+		changed = true;
+		return { ...m, content: blocks };
+	});
+	return changed ? out : undefined;
+}
+
 // A file tool aimed at the grants file: by input.path, or by the `[path#TAG]` header of a hashline edit.
 function touchesGrants(input: Record<string, unknown> | undefined): boolean {
 	if (!input) return false;
@@ -222,6 +256,12 @@ export default function dangerReview(pi: ExtensionAPI) {
 			.catch(() => null));
 
 	const judged = new Set<string>(); // tool calls the classifier sent on to the judge rule
+
+	// What the model sees of its earlier calls: without the lines this handler adds, so it has none to copy.
+	pi.on("context", async (event) => {
+		const messages = Array.isArray(event.messages) ? withoutMarkers(event.messages) : undefined;
+		return messages ? { messages } : undefined;
+	});
 
 	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName !== "bash" && event.toolName !== "eval") {

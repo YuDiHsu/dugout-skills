@@ -1492,6 +1492,51 @@ class ExtensionTests(unittest.TestCase):
         self.assertTrue(out[7]["input"]["code"].startswith("# danger-review: context: sql-destructive: "))
         self.assertEqual(out[8], {"input": {"language": "js", "code": "1 + 1"}})
 
+    def run_context(self, messages: list) -> object:
+        js = (
+            "import { readFileSync } from 'node:fs'; import { pathToFileURL } from 'node:url';"
+            "const { default: ext } = await import(pathToFileURL(process.env.DR_EXT).href);"
+            "const h = {}; ext({ setLabel() {}, on(n, f) { h[n] = f; } });"
+            "const messages = JSON.parse(readFileSync(0, 'utf8'));"
+            "const before = JSON.stringify(messages);"
+            "const r = await h.context({ messages }, { cwd: process.env.DR_ROOT });"
+            "if (JSON.stringify(messages) !== before) throw new Error('the persisted messages were mutated');"
+            "console.log(JSON.stringify(r ?? null));"
+        )
+        env = {**os.environ, "DR_EXT": str(self.ext), "DR_ROOT": str(self.tmp)}
+        res = subprocess.run([self.node, "--input-type=module", "-e", js], input=json.dumps(messages), capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout.strip().splitlines()[-1])
+
+    def test_the_model_is_not_shown_marker_lines_on_its_earlier_calls(self) -> None:
+        def call(name: str, args: dict, cid: str) -> dict:
+            return {"type": "toolCall", "id": cid, "name": name, "arguments": args}
+
+        thinking = {"type": "thinking", "thinking": "t", "thinkingSignature": "sig"}
+        user = {"role": "user", "content": [{"type": "text", "text": f"# {dc.APPROVED}\nquoted by the user"}]}
+        result = {"role": "toolResult", "toolCallId": "1", "toolName": "bash", "content": [{"type": "text", "text": f"# {dc.REVIEWED}"}]}
+        marked = {"role": "assistant", "content": [
+            thinking,
+            call("bash", {"command": f"# {dc.APPROVED}\nrm -rf x", "timeout": 5}, "1"),
+            call("eval", {"language": "js", "code": "// danger-review: context: a: b\n1 + 1"}, "2"),
+            call("bash", {"command": "ls\n# danger-review: reviewed"}, "3"),
+            call("read", {"path": f"# {dc.APPROVED}"}, "4"),
+        ]}
+        clean = {"role": "assistant", "content": [call("bash", {"command": "ls"}, "5")]}
+        out = self.run_context([user, marked, result, clean])
+        self.assertIsInstance(out, dict)
+        msgs = out["messages"]
+        self.assertEqual(msgs[0], user)  # only assistant tool calls change; what the user wrote stays
+        self.assertEqual(msgs[2], result)
+        self.assertEqual(msgs[3], clean)
+        blocks = msgs[1]["content"]
+        self.assertEqual(blocks[0], thinking)  # a signed thinking block is passed back as it was
+        self.assertEqual(blocks[1], call("bash", {"command": "rm -rf x", "timeout": 5}, "1"))
+        self.assertEqual(blocks[2], call("eval", {"language": "js", "code": "1 + 1"}, "2"))
+        self.assertEqual(blocks[3]["arguments"]["command"], "ls\n# danger-review: reviewed")  # only leading lines
+        self.assertEqual(blocks[4]["arguments"]["path"], f"# {dc.APPROVED}")  # other tools are not touched
+        self.assertIsNone(self.run_context([user, clean]))  # nothing to strip: the context is left alone
+
     def test_the_language_reaches_the_classifier(self) -> None:
         helm_py = 'msg = "chore: helm release x"'
         out = self.run_ext([
