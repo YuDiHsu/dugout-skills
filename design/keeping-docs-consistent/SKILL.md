@@ -1,6 +1,6 @@
 ---
 name: keeping-docs-consistent
-description: Changes a rule, number, name or term that appears in more than one document without leaving contradictions, and retires old terms safely, using a routing table, single sources of truth and a lint. Use for any edit that touches more than one document, adds or changes a registry or table entry, quotes a number from elsewhere, renames or moves a file, or retires a term; also when two documents disagree.
+description: Changes a rule, number, name or term that appears in more than one document without leaving contradictions, and retires old terms safely, using a routing table, single sources of truth and a lint. Use for any edit that touches more than one document, adds or changes a registry or table entry, quotes a number from elsewhere, renames or moves a file, or retires a term; also when two documents disagree. Also ships a docs-impact check (a project map from changed paths to the documents and skills that must follow, a commit-msg gate and an omp reminder before the agent reports done), so agents update the affected documents unprompted.
 ---
 
 # Keeping documents consistent
@@ -17,6 +17,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 - The routing table: topic, owning document, files that must follow, check that proves it.
 - The list of allowed mirrors and what holds each one equal (test, generator).
 - The lint command and the rules file it reads (retired terms, moved paths, allow-list, naming rules, generated-folder banner, an optional size threshold).
+- The docs-impact map path and where the commit-msg hook and the omp extension are installed (optional; see "Docs impact").
 - Generated files and the commands that regenerate them.
 
 ## Steps
@@ -27,6 +28,14 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 5. If two sources disagree and you cannot tell which is intended, stop and ask the owner. Do not pick a side.
 6. Run the lint, then the checks the routing row names.
 7. Add the changelog entry if the project keeps one.
+
+## Docs impact
+A map (`.agents/docs-impact.json`, owned by the project) says which changed paths make which documents due: rule id, `when` path globs and optional commit types, the documents it `require`s, why, and the `skill` whose procedure updates them. The map only routes; the procedures stay in skills (changelog entry, decision record, routing-table row), so a rule names a skill instead of repeating its steps. Two enforcement points use `scripts/docs_impact.py`:
+- Gate: a `commit-msg` hook (and `range` in pre-push or CI) refuses a commit whose staged paths trigger a rule while none of the required documents changed.
+- Reminder: the omp extension `assets/omp-extension/docs-impact.ts` runs `session` mode at `session_stop`, before the agent reports done, and asks it to continue with the unmet list once per distinct list. It never blocks and fails open.
+When the output names a rule: load its `skill`, update the document, run the commit again. If the change really affects no reader-facing document, waive it in the commit message with a reason of at least 10 characters: `Docs-impact: none (<reason>)` for all rules or `Docs-impact: <rule-id> n/a (<reason>)` for one; in the final reply, say which rule you judged not to apply and why.
+Install: copy the example map and edit it, run `check-map`, add the `commit-msg` hook entry, copy the extension and edit its two constants; the exact entries are in [references/docs-impact.md](references/docs-impact.md).
+Update the map in the same change that adds a document mirroring code, moves or retires one, or retires a skill; narrow a rule that is always waived.
 
 ## Authority
 Higher wins on conflict; the adapter gives the real order. A typical order: the owner's latest decision, rule documents, data and code, derived documents, generated files. Generated files are never an authority: fix the source and regenerate.
@@ -51,6 +60,8 @@ Higher wins on conflict; the adapter gives the real order. A typical order: the 
 
 ## Script
 `scripts/lint_docs.py` (Python 3.9+, standard library only; `--help`) reads a JSON rules file and fails on retired terms and patterns, mentions of moved paths, dead relative links, naming rule violations and missing or misplaced generated banners; an optional size threshold and stale allow-list rows are reported. The rules file schema and an example are in [references/lint-docs.md](references/lint-docs.md); `assets/lint-rules.example.json` is a starting point.
+
+`scripts/docs_impact.py` (same constraints, `--help`; tests in `scripts/test_docs_impact.py`) implements the docs-impact modes `commit-msg`, `range`, `session` and `check-map`; map schema, glob rules, hook and extension details are in [references/docs-impact.md](references/docs-impact.md).
 
 ## Report back
 Files changed (owner, followers, generated), references swept (search terms used), lint and check commands with exit status, and anything the owner still has to decide.

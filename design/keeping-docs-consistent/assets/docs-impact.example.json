@@ -1,0 +1,31 @@
+{
+  "base_branch": "main",
+  "trailer": "Docs-impact",
+  "rules": [
+    {
+      "id": "changelog",
+      "when": {
+        "paths": ["**"],
+        "exclude": ["docs/**", "*.md", "tests/**", ".agents/**"],
+        "types": ["feat", "fix", "perf"]
+      },
+      "require": ["CHANGELOG.md"],
+      "why": "users and operators read the changelog to learn what changed",
+      "skill": "maintaining-changelog-roadmap"
+    },
+    {
+      "id": "api-reference",
+      "when": { "paths": ["api/**"], "exclude": ["api/tests/**"] },
+      "require": ["docs/reference/api.md"],
+      "why": "the API reference documents every endpoint and field",
+      "skill": "keeping-docs-consistent"
+    },
+    {
+      "id": "ops-docs",
+      "when": { "paths": ["scripts/*_ctl.py"] },
+      "require": ["docs/operations.md", "README.md"],
+      "why": "operator commands are described in the operations guide",
+      "skill": "structuring-docs"
+    }
+  ]
+}

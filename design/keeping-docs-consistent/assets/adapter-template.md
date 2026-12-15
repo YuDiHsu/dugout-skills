@@ -6,6 +6,7 @@ Copy to `.agents/adapters/keeping-docs-consistent/adapter.md` in the project and
 - Lint rules file: `<path>` (see `assets/lint-rules.example.json` in the skill). Docs root(s) it scans: `<paths>`.
 - Authority order, highest first: `<owner decisions, rule documents, data and code, derived documents, generated files>` with their paths.
 - Generated files and folders: `<paths>`; regenerate with `<commands>`.
+- Docs-impact map: `<path, e.g. .agents/docs-impact.json>`; gate: `<commit-msg hook entry, range check in pre-push or CI>`; reminder: `<.omp/extensions/docs-impact.ts installed or not>`. Optional.
 
 ## Commands
 - Lint: `<python <skill>/scripts/lint_docs.py --rules <rules file>>`.
