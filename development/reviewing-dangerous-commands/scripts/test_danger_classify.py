@@ -874,6 +874,45 @@ class MarksContextAndGuardsTests(unittest.TestCase):
             self.assertEqual((res["decision"], res["mark"]), ("allow", None), cmd)
         self.assertIsNone(classify("oc -n demo-app delete pod x")["mark"])
 
+    def test_samples_given_to_the_own_explain_and_classify_are_data(self) -> None:
+        samples = ("git branch -D x", "rm -rf ~", "oc -n other delete ns x", "git push --force origin main")
+        heads = (
+            "uv run --no-project python .agents/skills/reviewing-dangerous-commands/scripts/danger_classify.py explain",
+            "py -3 C:\\skills\\scripts\\danger_classify.py explain",
+            "python3 path/danger_classify.py --root /p explain",
+            "python danger_classify.py --adapter a.md --no-log classify",
+        )
+        for head in heads:
+            for sample in samples:
+                cmd = f"{head} '{sample}'"
+                with self.subTest(cmd=cmd):
+                    res = classify(cmd)
+                    self.assertEqual((res["decision"], res["findings"]), ("allow", []))
+                    self.assertEqual(res["mark"], "reviewed" if re.search(dc.judge_pattern(dc.validate_adapter(DEMO)), cmd, re.I) else None)
+
+    def test_own_cli_samples_that_the_judge_pattern_matches_are_marked_reviewed(self) -> None:
+        cmd = "uv run --no-project python scripts/danger_classify.py explain 'oc -n other delete pod tmp-1'"
+        self.assertTrue(re.search(dc.judge_pattern(dc.validate_adapter(DEMO)), cmd, re.I))
+        res = classify(cmd)
+        self.assertEqual((res["decision"], res["mark"]), ("allow", "reviewed"))
+
+    def test_only_the_own_explain_segment_is_text_only(self) -> None:
+        head = "python scripts/danger_classify.py explain 'x'"
+        self.assertEqual(classify(f"{head} && rm -rf ~/y")["decision"], "ask")
+        self.assertEqual(classify(f"rm -rf ~/y; {head}")["decision"], "ask")
+        for cmd in (
+            "for c in 'git branch -D x'; do $c; done",
+            "python other.py explain 'rm -rf ~'",
+            "python scripts/danger_classify.py patterns 'rm -rf ~'",
+            "python scripts/danger_classify.py grant 'rm -rf ~'",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(classify(cmd)["decision"], "allow")
+
+    def test_own_explain_text_naming_the_grants_file_is_still_refused(self) -> None:
+        res = classify("python scripts/danger_classify.py explain 'cat .omp/state/danger-review-grants.json'")
+        self.assertEqual((res["decision"], res["rules"]), ("block", ["grants-file"]))
+
     def test_the_judge_pattern_skips_marked_text_but_not_a_context_line(self) -> None:
         judge = re.compile(dc.judge_pattern(dc.validate_adapter(DEMO)), re.I)
         cmd = "oc -n demo-app delete pod x"
