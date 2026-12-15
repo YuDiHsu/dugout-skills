@@ -60,7 +60,7 @@ Item template and move rules: [references/roadmap-format.md](references/roadmap-
 - Link to the document that owns a number; do not copy the number.
 
 ## Script
-`scripts/check_changelog.py` (Python 3.9+, standard library only; `--help` lists everything) lints both files: title and intro links, release heading shape and order, dates, change types, empty sections, one-line entries, link references, roadmap sections, item fields, status words, relative links. Flags that let the adapter fit it to the project: file paths, `--entry-script`, `--group-prefixes`, `--no-link-refs` (repository without a remote), `--roadmap-sections`, `--roadmap-fields`, `--statuses`, `--owner-section`, `--docs-field`. Reference: [references/check-changelog.md](references/check-changelog.md). Starting files: `assets/CHANGELOG.template.md`, `assets/ROADMAP.template.md`.
+`scripts/check_changelog.py` (Python 3.9+, standard library only; `--help` lists everything; tests in `scripts/test_check_changelog.py`) lints both files: title and intro links, release heading shape and order, dates, change types, empty sections, one-line entries, link references, roadmap sections, item fields, status words, relative links. Flags that let the adapter fit it to the project: file paths, `--entry-script`, `--group-prefixes`, `--no-link-refs` (repository without a remote), `--roadmap-sections`, `--roadmap-fields`, `--statuses`, `--owner-section`, `--docs-field`. Reference: [references/check-changelog.md](references/check-changelog.md). Starting files: `assets/CHANGELOG.template.md`, `assets/ROADMAP.template.md`.
 
 ## Report back
 The entry added (section and group), the roadmap items moved or removed, and the lint exit status with any remaining message.

@@ -45,7 +45,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 Find a decision by the id cited in the documents, or by the files in `affects`. The index lists id, title, status and date. When a record is superseded, follow `superseded-by` to the one in force. Never quote a superseded record as current.
 
 ## Script
-`scripts/check_decisions.py` (Python 3.9+, standard library only; `--help` lists every flag) validates file names, unique ids, front matter, status words, dates, required sections, two-way links, status-versus-link consistency and existing `affects` paths, and generates the index (`--write`). With `--immutable` it compares accepted records with a git baseline and fails if more than the status, back-links and `related` changed (`--allow-edit ID` for a typo fix). Details: [references/check-decisions.md](references/check-decisions.md).
+`scripts/check_decisions.py` (Python 3.9+, standard library only; `--help` lists every flag; tests in `scripts/test_check_decisions.py`) validates file names, unique ids, front matter, status words, dates, required sections, two-way links, status-versus-link consistency and existing `affects` paths, and generates the index (`--write`). With `--immutable` it compares accepted records with a git baseline and fails if more than the status, back-links and `related` changed (`--allow-edit ID` for a typo fix). Details: [references/check-decisions.md](references/check-decisions.md).
 
 ## Report back
 Record ids added or changed (with their status), the affected files updated, owner-decision rows removed, and the check exit status.

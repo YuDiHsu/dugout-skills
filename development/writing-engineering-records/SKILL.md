@@ -32,7 +32,7 @@ Ten numbered sections, evidence rules and the status vocabulary: [references/rec
 7. Add the changelog entry in the same commit.
 
 ## Script
-`scripts/generate_open_items.py` (Python 3.9+, standard library only; `--help`) reads the item tables of the records, lists every row whose status is open, links each to its record, and writes a banner with the regenerate command and a sha256 of the rows. `--check` exits 1 when the file is stale, for use in tests or hooks.
+`scripts/generate_open_items.py` (Python 3.9+, standard library only; `--help`; tests in `scripts/test_generate_open_items.py`) reads the item tables of the records, lists every row whose status is open, links each to its record, and writes a banner with the regenerate command and a sha256 of the rows. `--check` exits 1 when the file is stale, for use in tests or hooks.
 
 ## Rules
 - Records are explicitly named history logs: they keep versions and revision rows; current-state documents do not.
