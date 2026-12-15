@@ -1,0 +1,68 @@
+# Docs impact: map, modes, hooks and extension
+
+Detail for the "Docs impact" section of SKILL.md. The script is `scripts/docs_impact.py` (`--help` prints the same schema), the starting map is `assets/docs-impact.example.json`, the omp extension is `assets/omp-extension/docs-impact.ts`.
+
+## The map
+A JSON file the project owns (suggested path `.agents/docs-impact.json`, committed). Unknown keys, a missing `id` or `why`, a rule without `require`/`require_all`, a duplicate id or a bad glob make every mode exit 2 and name the problem; `check-map` validates only.
+
+| Key | Meaning |
+| :--- | :--- |
+| `base_branch` | Default `main`. `session` without `--base` starts at the merge base with `origin/<it>`, then `<it>`. |
+| `trailer` | Default `Docs-impact`. The commit trailer that waives rules. |
+| `rules[].id` | Unique; lowercase letters, digits, `-`, `_`; not `none`. Used in messages and waivers. |
+| `rules[].when.paths` | Globs; the rule applies when a changed path matches one and no `exclude` glob. |
+| `rules[].when.exclude` | Optional globs of paths that never trigger the rule. |
+| `rules[].when.types` | Optional Conventional Commit types. Checked in `commit-msg` and `range`; `session` has no commit type and ignores it. A commit whose subject has no type matches no typed rule. |
+| `rules[].require` | Satisfied when ANY changed path matches one of these globs. |
+| `rules[].require_all` | Optional; every glob must match some changed path. With both keys, both must hold. |
+| `rules[].why` | One sentence the author reads when the rule fires. |
+| `rules[].skill` | Optional; the skill whose procedure updates that document. It is printed so the agent loads it. |
+
+Globs are posix paths from the repository root. `*` and `?` stay inside one segment; `**` as a whole segment spans folders (`docs/**`, `src/**/test_*.py`); `[abc]` and `[!abc]` are classes. A pattern with no `/` matches the file name at any depth (`*.md`, `CHANGELOG.md` also match `pkg/CHANGELOG.md`); a leading `/` anchors at the root (`/CHANGELOG.md`); a trailing `/` means everything below (`docs/`). No backslashes, `..` or `//`.
+
+Write rules around what a reader would miss, not around folders. Exclude the documents themselves and tests, so editing only documentation never asks for more documentation.
+
+## Modes
+| Mode | Changed paths | Commit type and trailers |
+| :--- | :--- | :--- |
+| `commit-msg MSGFILE` | staged (`git diff --cached`) | from the message file; git comment lines ignored |
+| `range A..B` | each commit's own diff | each commit's own message |
+| `session [--base SHA]` | `git diff SHA` (commits since SHA plus tracked edits and staged) plus untracked files that are not ignored | trailers of the commits in `SHA..HEAD` waive for the whole session; no type filter |
+
+A rename counts as the old path (a delete) and the new path (an add), so moving code into an excluded folder still counts. Merge commits and `fixup!`, `squash!`, `amend!` commits are skipped. Output of unmet rules goes to stdout; exit 0 clean, 1 unmet, 2 usage, map or git error.
+
+Known limit: during `git commit --amend` the staged diff holds only the new changes, not the amended commit's earlier ones; `range` in a pre-push hook or CI sees the whole commit.
+
+## Waiver trailers
+```
+Docs-impact: none (internal refactor, nothing a reader can see)
+Docs-impact: changelog n/a (test helper only, not user-visible)
+```
+`none` waives every rule of that commit; `<rule-id> n/a` waives one. The reason needs at least 10 characters. A malformed trailer, a short reason or an unknown rule id waives nothing and is reported as a note next to the unmet rules. Use a waiver only when no reader-facing document is affected; say why in the reason.
+
+## Install
+1. Copy `assets/docs-impact.example.json` to `.agents/docs-impact.json`; replace the rules with the project's own, then run `python <skill>/scripts/docs_impact.py --map .agents/docs-impact.json check-map`.
+2. Commit-msg gate. In `.pre-commit-config.yaml` (use `uv run --no-project python` or the project's Python launcher for `python`):
+   ```yaml
+   - repo: local
+     hooks:
+       - id: docs-impact
+         name: docs impact
+         language: system
+         entry: python .agents/skills/keeping-docs-consistent/scripts/docs_impact.py --map .agents/docs-impact.json commit-msg
+         stages: [commit-msg]
+         pass_filenames: false
+         always_run: true
+   ```
+   pre-commit appends the message file path as the last argument. Install the hook type with `pre-commit install --hook-type commit-msg`. For pushes and CI add `docs_impact.py --map ... range origin/main..HEAD`.
+3. omp reminder. Copy `assets/omp-extension/docs-impact.ts` to `.omp/extensions/docs-impact.ts`. Edit the constants at the top if the map or the pinned skill sit elsewhere (`MAP`, `SCRIPT`, relative to the project root). `DOCS_IMPACT_PYTHON` overrides the Python launcher (for example `uv run --no-project python`). Copy it again after re-pinning the skill.
+4. Add the map path and the two enforcement points to the adapter ([assets/adapter-template.md](../assets/adapter-template.md)).
+
+## The extension
+- `session_start` remembers `HEAD`; `/new` and a session switch remember the current `HEAD` again and forget the list already sent.
+- `session_stop` (main session only, before the agent settles) runs `docs_impact.py --map <MAP> session --base <HEAD at start>`. Exit 1 returns `{ continue: true, additionalContext }`: the list, then "update these documents with the named skill, or explain in the final reply why a rule does not apply". It never blocks.
+- The same list is not sent twice in a session; a changed list is. Exit 0, no git, a missing script, a bad map, any other exit status or the 20 s timeout return nothing (fail open) and are logged once through `pi.logger`.
+- Uncommitted work counts even when it was there at session start; the reminder is advisory and the commit-msg hook is the gate.
+
+## Updating the map
+Change the map in the same change as the rule it reflects: a new document that mirrors code, a renamed or moved document (also update the lint rules, see SKILL.md), a retired skill. A rule that fires on every change and is always waived is too broad: narrow `paths` or add `exclude`. A document with no rule has no reminder; add one when it went stale once.

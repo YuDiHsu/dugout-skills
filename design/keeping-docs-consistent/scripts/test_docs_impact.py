@@ -1,0 +1,607 @@
+#!/usr/bin/env python3
+"""Tests for docs_impact.py and the docs-impact omp extension (Python 3.9+, standard library only).
+
+Run:  python test_docs_impact.py            (all tests)
+      python test_docs_impact.py -v         (one line per test)
+Every test works in a temporary git repository and reads and writes nothing outside it. The git tests are skipped
+when git is missing, the extension tests when node (with TypeScript type stripping) is missing.
+Exit status 0 all passed, 1 a test failed.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import docs_impact as di  # noqa: E402
+
+SCRIPT = HERE / "docs_impact.py"
+EXTENSION = HERE.parent / "assets" / "omp-extension" / "docs-impact.ts"
+EXAMPLE = HERE.parent / "assets" / "docs-impact.example.json"
+
+MAP = {
+    "base_branch": "main",
+    "trailer": "Docs-impact",
+    "rules": [
+        {
+            "id": "changelog",
+            "when": {"paths": ["**"], "exclude": ["docs/**", "*.md", "tests/**", ".agents/**"], "types": ["feat", "fix", "perf"]},
+            "require": ["CHANGELOG.md"],
+            "why": "users read the changelog to learn what changed",
+            "skill": "maintaining-changelog-roadmap",
+        },
+        {
+            "id": "api-docs",
+            "when": {"paths": ["api/**"]},
+            "require": ["docs/api.md"],
+            "why": "the API reference describes the endpoints",
+            "skill": "keeping-docs-consistent",
+        },
+    ],
+}
+
+
+def clean_env() -> dict:
+    """The environment without GIT_* variables, so a test run from inside a hook never touches the hook's repository."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
+    return env
+
+
+class GlobTests(unittest.TestCase):
+    def check(self, pattern: str, yes: list[str], no: list[str]) -> None:
+        rx = di.compile_glob(pattern)
+        for p in yes:
+            self.assertTrue(rx.match(p), f"{pattern} should match {p}")
+        for p in no:
+            self.assertFalse(rx.match(p), f"{pattern} should not match {p}")
+
+    def test_double_star_everything(self) -> None:
+        self.check("**", ["a", "a/b/c.py"], [])
+
+    def test_folder_prefix(self) -> None:
+        self.check("docs/**", ["docs/a.md", "docs/x/y.md"], ["doc/a.md", "src/docs/a.md", "docs"])
+        self.check("docs/", ["docs/a.md"], ["src/docs/a.md"])
+
+    def test_no_slash_matches_name_at_any_depth(self) -> None:
+        self.check("*.md", ["README.md", "docs/a.md", "a/b/c.md"], ["a.mdx", "a.md/b.py"])
+        self.check("CHANGELOG.md", ["CHANGELOG.md", "pkg/CHANGELOG.md"], ["CHANGELOG.md.bak"])
+
+    def test_leading_slash_anchors(self) -> None:
+        self.check("/CHANGELOG.md", ["CHANGELOG.md"], ["pkg/CHANGELOG.md"])
+
+    def test_double_star_in_the_middle(self) -> None:
+        self.check("src/**/test_*.py", ["src/test_a.py", "src/x/y/test_a.py"], ["src/a.py", "lib/test_a.py"])
+
+    def test_single_star_stays_in_a_segment(self) -> None:
+        self.check("src/*.py", ["src/a.py"], ["src/x/a.py"])
+
+    def test_question_and_classes(self) -> None:
+        self.check("a?.py", ["ab.py"], ["a.py", "abc.py"])
+        self.check("v[0-9].txt", ["v1.txt"], ["va.txt"])
+        self.check("v[!0-9].txt", ["va.txt"], ["v1.txt"])
+
+    def test_bad_globs(self) -> None:
+        for bad in ["", " a", "a**b", "[abc", "a//b", "../x", "a\\b", "[]", "[z-a]"]:
+            with self.assertRaises(ValueError, msg=bad):
+                di.compile_glob(bad)
+
+
+class WaiverParsingTests(unittest.TestCase):
+    ids = {"changelog", "api-docs"}
+
+    def parse(self, text: str) -> di.Waivers:
+        return di.parse_waivers(text, "Docs-impact", self.ids)
+
+    def test_forms(self) -> None:
+        self.assertTrue(self.parse("feat: x\n\nDocs-impact: none (internal refactor)").all)
+        self.assertEqual(self.parse("feat: x\n\ndocs-impact: changelog n/a (not user-visible)").rules, {"changelog"})
+
+    def test_rejected_forms_leave_a_note(self) -> None:
+        for text in ["Docs-impact: none (short)", "Docs-impact: none", "Docs-impact: changelog (long enough reason)", "Docs-impact: nope n/a (long enough reason)"]:
+            w = self.parse(text)
+            self.assertFalse(w.all or w.rules, text)
+            self.assertEqual(len(w.notes), 1, text)
+
+    def test_comment_lines_are_not_trailers(self) -> None:
+        self.assertFalse(self.parse("feat: x\n# Docs-impact: none (a long enough reason)").all)
+
+    def test_commit_type(self) -> None:
+        self.assertEqual(di.commit_type("feat(api)!: x"), "feat")
+        self.assertEqual(di.commit_type("Fix: x"), "fix")
+        self.assertEqual(di.commit_type("Update things"), "")
+
+
+@unittest.skipUnless(shutil.which("git"), "git is not on PATH")
+class GitCase(unittest.TestCase):
+    """A temporary repository with one initial commit and the map saved outside it."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="di-test-"))
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        self.env = clean_env()
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "commit.gpgsign", "false")
+        self.git("config", "core.autocrlf", "false")
+        self.map_path = self.tmp / "map.json"
+        self.use_map(MAP)
+        self.write("README.md", "# demo\n")
+        self.write("CHANGELOG.md", "# Changelog\n")
+        self.base = self.commit("chore: start")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def use_map(self, data: object) -> None:
+        self.map_path.write_text(json.dumps(data), encoding="utf-8")
+
+    def git(self, *args: str) -> str:
+        res = subprocess.run(["git", *args], cwd=self.repo, env=self.env, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(res.returncode, 0, f"git {args}: {res.stderr}")
+        return res.stdout.strip()
+
+    def write(self, rel: str, text: str = "x\n") -> None:
+        path = self.repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def stage(self, *rels: str) -> None:
+        self.git("add", "--", *rels)
+
+    def commit(self, message: str) -> str:
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def run_tool(self, *args: str, cwd: "Path | None" = None, map_path: "Path | None" = None) -> subprocess.CompletedProcess:
+        cmd = [sys.executable, str(SCRIPT), "--map", str(map_path or self.map_path), *args]
+        return subprocess.run(cmd, cwd=cwd or self.repo, env=self.env, capture_output=True, text=True, encoding="utf-8")
+
+    def message_check(self, message: str) -> subprocess.CompletedProcess:
+        msg = self.tmp / "COMMIT_EDITMSG"
+        msg.write_text(message, encoding="utf-8")
+        return self.run_tool("commit-msg", str(msg))
+
+
+class CommitMsgTests(GitCase):
+    def test_feat_without_changelog_fails_with_rule_skill_and_trailer(self) -> None:
+        self.write("src/app.py")
+        self.stage("src/app.py")
+        res = self.message_check("feat: add the thing\n")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("[changelog]", res.stdout)
+        self.assertIn("src/app.py", res.stdout)
+        self.assertIn("CHANGELOG.md", res.stdout)
+        self.assertIn("users read the changelog", res.stdout)
+        self.assertIn("maintaining-changelog-roadmap", res.stdout)
+        self.assertIn("Docs-impact: <rule-id> n/a (<reason>)", res.stdout)
+        self.assertIn("Docs-impact: none (<reason>)", res.stdout)
+        self.assertNotIn("[api-docs]", res.stdout)
+
+    def test_feat_with_changelog_passes(self) -> None:
+        self.write("src/app.py")
+        self.write("CHANGELOG.md", "# Changelog\n- app\n")
+        self.stage("src/app.py", "CHANGELOG.md")
+        self.assertEqual(self.message_check("feat: add the thing\n").returncode, 0)
+
+    def test_docs_only_change_passes(self) -> None:
+        self.write("docs/guide.md")
+        self.write("README.md", "# demo 2\n")
+        self.write("tests/test_a.py")
+        self.stage("docs/guide.md", "README.md", "tests/test_a.py")
+        self.assertEqual(self.message_check("feat: describe it\n").returncode, 0)
+
+    def test_type_filter(self) -> None:
+        self.write("src/app.py")
+        self.stage("src/app.py")
+        self.assertEqual(self.message_check("chore: tidy\n").returncode, 0)
+        self.assertEqual(self.message_check("Tidy up\n").returncode, 0)
+        self.assertEqual(self.message_check("fix(core)!: repair\n").returncode, 1)
+
+    def test_a_rule_without_types_applies_to_every_type(self) -> None:
+        self.write("api/v1.py")
+        self.stage("api/v1.py")
+        res = self.message_check("refactor: move things\n")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("[api-docs]", res.stdout)
+        self.assertNotIn("[changelog]", res.stdout)
+
+    def test_waive_all_with_a_reason(self) -> None:
+        self.write("src/app.py")
+        self.stage("src/app.py")
+        res = self.message_check("feat: add the thing\n\nDocs-impact: none (internal helper, nobody sees it)\n")
+        self.assertEqual(res.returncode, 0, res.stdout)
+
+    def test_a_short_reason_does_not_waive(self) -> None:
+        self.write("src/app.py")
+        self.stage("src/app.py")
+        res = self.message_check("feat: add the thing\n\nDocs-impact: none (too short)\n")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("at least 10 characters", res.stdout)
+
+    def test_a_trailer_in_a_git_comment_line_does_not_waive(self) -> None:
+        self.write("src/app.py")
+        self.stage("src/app.py")
+        res = self.message_check("feat: add the thing\n\n# Docs-impact: none (a long enough reason)\n")
+        self.assertEqual(res.returncode, 1)
+
+    def test_per_rule_waiver_leaves_the_other_rule(self) -> None:
+        self.write("api/v1.py")
+        self.stage("api/v1.py")
+        res = self.message_check("feat: new endpoint\n\nDocs-impact: changelog n/a (released together with the next one)\n")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("[api-docs]", res.stdout)
+        self.assertNotIn("[changelog]", res.stdout)
+        both = self.message_check(
+            "feat: new endpoint\n\nDocs-impact: changelog n/a (released together with the next one)\n"
+            "Docs-impact: api-docs n/a (the endpoint is private for now)\n"
+        )
+        self.assertEqual(both.returncode, 0, both.stdout)
+
+    def test_a_rename_counts_both_sides(self) -> None:
+        self.write("src/old.py")
+        self.commit("chore: add old")
+        (self.repo / "docs").mkdir()
+        self.git("mv", "src/old.py", "docs/old.py")  # the new side is excluded, the old side is code
+        res = self.message_check("feat: move it\n")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("src/old.py", res.stdout)
+        self.assertNotIn("docs/old.py", res.stdout)
+
+    def test_a_delete_counts(self) -> None:
+        self.write("src/old.py")
+        self.commit("chore: add old")
+        self.git("rm", "-q", "src/old.py")
+        self.assertEqual(self.message_check("fix: drop it\n").returncode, 1)
+
+    def test_fixup_and_merge_are_skipped(self) -> None:
+        self.write("src/app.py")
+        self.stage("src/app.py")
+        self.assertEqual(self.message_check("fixup! feat: add the thing\n").returncode, 0)
+        self.assertEqual(self.message_check("squash! feat: add the thing\n").returncode, 0)
+        (self.repo / ".git" / "MERGE_HEAD").write_text(self.base + "\n", encoding="utf-8")
+        self.assertEqual(self.message_check("feat: Merge branch 'x'\n").returncode, 0)
+
+    def test_works_from_a_subfolder(self) -> None:
+        self.write("src/app.py")
+        self.stage("src/app.py")
+        msg = self.tmp / "m.txt"
+        msg.write_text("feat: x\n", encoding="utf-8")
+        res = self.run_tool("commit-msg", str(msg), cwd=self.repo / "src")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("src/app.py", res.stdout)
+
+    def test_many_paths_are_abbreviated(self) -> None:
+        for i in range(8):
+            self.write(f"src/f{i}.py")
+        self.stage("src")
+        res = self.message_check("feat: many\n")
+        self.assertIn("(+3 more)", res.stdout)
+
+
+class RangeTests(GitCase):
+    def test_every_commit_uses_its_own_message(self) -> None:
+        self.write("src/a.py")
+        bad = self.commit("feat: a without changelog")
+        self.write("src/b.py")
+        self.write("CHANGELOG.md", "# Changelog\n- b\n")
+        self.commit("feat: b with changelog")
+        res = self.run_tool("range", f"{self.base}..HEAD")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn(bad[:9], res.stdout)
+        self.assertIn("src/a.py", res.stdout)
+        self.assertNotIn("src/b.py", res.stdout)
+        self.assertIn("1 of 2 commit(s)", res.stdout)
+
+    def test_clean_range_and_waived_commit_pass(self) -> None:
+        self.write("src/a.py")
+        self.commit("feat: a\n\nDocs-impact: none (generated file, see the generator)")
+        self.write("docs/x.md")
+        self.commit("docs: x")
+        self.assertEqual(self.run_tool("range", f"{self.base}..HEAD").returncode, 0)
+
+    def test_merge_commits_are_skipped(self) -> None:
+        self.git("checkout", "-q", "-b", "side")
+        self.write("docs/s.md")
+        self.commit("docs: side")
+        self.git("checkout", "-q", "main")
+        self.write("docs/m.md")
+        self.commit("docs: main")
+        self.git("merge", "-q", "--no-ff", "-m", "feat: merge side", "side")
+        self.assertEqual(self.run_tool("range", f"{self.base}..HEAD").returncode, 0)
+
+    def test_a_bad_range_is_a_usage_error(self) -> None:
+        res = self.run_tool("range", "nope..HEAD")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("docs-impact:", res.stderr)
+
+
+class SessionTests(GitCase):
+    def test_sees_uncommitted_staged_and_untracked(self) -> None:
+        self.write("README.md", "# edited\n")  # tracked, modified, excluded from the rule
+        self.write("src/staged.py")
+        self.stage("src/staged.py")
+        self.write("src/untracked.py")
+        res = self.run_tool("session", "--base", self.base)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("[changelog]", res.stdout)
+        self.assertIn("src/staged.py", res.stdout)
+        self.assertIn("src/untracked.py", res.stdout)
+        self.assertIn("maintaining-changelog-roadmap", res.stdout)
+        self.assertNotIn("README.md", res.stdout)
+
+    def test_sees_a_modified_tracked_file(self) -> None:
+        self.write("src/app.py")
+        base = self.commit("chore: app")
+        self.write("src/app.py", "changed\n")
+        self.assertEqual(self.run_tool("session", "--base", base).returncode, 1)
+
+    def test_sees_commits_since_the_base_and_ignores_types(self) -> None:
+        self.write("src/a.py")
+        self.commit("chore: a")  # the type filter does not apply in session mode
+        res = self.run_tool("session", "--base", self.base)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("src/a.py", res.stdout)
+
+    def test_ignored_files_do_not_count(self) -> None:
+        self.write(".gitignore", "build/\n")
+        base = self.commit("chore: ignore build")
+        self.write("build/out.py")
+        self.assertEqual(self.run_tool("session", "--base", base).returncode, 0)
+
+    def test_clean_session_and_satisfied_rule_pass(self) -> None:
+        self.assertEqual(self.run_tool("session", "--base", self.base).returncode, 0)
+        self.write("src/a.py")
+        self.write("CHANGELOG.md", "# Changelog\n- a\n")  # untracked or modified, either counts
+        self.assertEqual(self.run_tool("session", "--base", self.base).returncode, 0)
+
+    def test_a_trailer_in_a_session_commit_waives(self) -> None:
+        self.write("src/a.py")
+        self.commit("feat: a\n\nDocs-impact: none (generated by the build, nothing to say)")
+        self.write("src/b.py")
+        self.assertEqual(self.run_tool("session", "--base", self.base).returncode, 0)
+
+    def test_default_base_is_the_merge_base_with_the_base_branch(self) -> None:
+        self.git("checkout", "-q", "-b", "work")
+        self.write("src/a.py")
+        self.commit("feat: a")
+        res = self.run_tool("session")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("src/a.py", res.stdout)
+
+    def test_an_unknown_base_is_a_usage_error(self) -> None:
+        res = self.run_tool("session", "--base", "0" * 40)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("not a commit", res.stderr)
+
+    def test_outside_a_repository(self) -> None:
+        outside = self.tmp / "plain"
+        outside.mkdir()
+        self.assertEqual(self.run_tool("session", "--base", self.base, cwd=outside).returncode, 2)
+
+
+class MapTests(GitCase):
+    def bad(self, data: object, *needles: str) -> None:
+        self.use_map(data)
+        res = self.run_tool("check-map")
+        self.assertEqual(res.returncode, 2, res.stdout)
+        for n in needles:
+            self.assertIn(n, res.stderr)
+
+    def rule(self, **over: object) -> dict:
+        r = {"id": "r", "when": {"paths": ["src/**"]}, "require": ["CHANGELOG.md"], "why": "because"}
+        r.update(over)
+        return r
+
+    def test_valid_maps(self) -> None:
+        self.assertEqual(self.run_tool("check-map").returncode, 0)
+        only_all = self.rule(require_all=["a.md", "b.md"])
+        del only_all["require"]
+        self.use_map({"rules": [only_all]})
+        self.assertEqual(self.run_tool("check-map").returncode, 0)
+        self.bad({"rules": [self.rule(require=None)]}, "require: must be a list")
+
+    def test_unknown_keys(self) -> None:
+        self.bad({"rules": [self.rule()], "extra": 1}, "unknown key 'extra'")
+        self.bad({"rules": [self.rule(colour="red")]}, "unknown key 'colour'")
+        self.bad({"rules": [self.rule(when={"paths": ["a"], "path": ["b"]})]}, "unknown key 'path'")
+
+    def test_missing_fields(self) -> None:
+        r = self.rule()
+        del r["why"]
+        self.bad({"rules": [r]}, "why is required")
+        r = self.rule()
+        del r["id"]
+        self.bad({"rules": [r]}, "id must be")
+        r = self.rule()
+        del r["require"]
+        self.bad({"rules": [r]}, "needs require or require_all")
+        r = self.rule()
+        del r["when"]
+        self.bad({"rules": [r]}, "when is required")
+        self.bad({"rules": []}, "rules: must be a non-empty list")
+
+    def test_bad_globs_are_named(self) -> None:
+        self.bad({"rules": [self.rule(when={"paths": ["a**b"]})]}, "rules[0] (r).when.paths", "'**' must be a whole path segment")
+        self.bad({"rules": [self.rule(require=["[abc"])]}, "unclosed '['")
+        self.bad({"rules": [self.rule(when={"paths": ["a"], "exclude": ["x\\y"]})]}, "backslash")
+
+    def test_ids_and_types(self) -> None:
+        self.bad({"rules": [self.rule(), self.rule()]}, "duplicate id")
+        self.bad({"rules": [self.rule(id="none")]}, "id must be")
+        self.bad({"rules": [self.rule(when={"paths": ["a"], "types": ["Feat"]})]}, "when.types")
+        self.bad({"trailer": "no good", "rules": [self.rule()]}, "trailer")
+
+    def test_not_json_and_missing_file(self) -> None:
+        self.map_path.write_text("{nope", encoding="utf-8")
+        res = self.run_tool("check-map")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("not valid JSON", res.stderr)
+        res = self.run_tool("check-map", map_path=self.tmp / "missing.json")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("cannot read the map", res.stderr)
+
+    def test_a_bad_map_blocks_every_mode(self) -> None:
+        self.use_map({"rules": "x"})
+        msg = self.tmp / "m.txt"
+        msg.write_text("feat: x\n", encoding="utf-8")
+        for args in (["commit-msg", str(msg)], ["range", "HEAD..HEAD"], ["session", "--base", self.base]):
+            self.assertEqual(self.run_tool(*args).returncode, 2, args)
+
+    def test_a_custom_trailer_name(self) -> None:
+        self.use_map({"trailer": "Docs-skip", "rules": [self.rule()]})
+        self.write("src/a.py")
+        self.stage("src/a.py")
+        self.assertEqual(self.message_check("feat: x\n\nDocs-impact: none (a long enough reason)\n").returncode, 1)
+        self.assertEqual(self.message_check("feat: x\n\nDocs-skip: none (a long enough reason)\n").returncode, 0)
+
+    def test_the_shipped_example_is_valid(self) -> None:
+        res = self.run_tool("check-map", map_path=EXAMPLE)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_help_documents_the_modes(self) -> None:
+        res = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(res.returncode, 0)
+        for word in ("commit-msg", "range", "session", "check-map", "Docs-impact"):
+            self.assertIn(word, res.stdout)
+
+
+def node_supports_typescript(node: str) -> bool:
+    res = subprocess.run([node, "-e", "process.exit(process.features.typescript ? 0 : 1)"], capture_output=True)
+    return res.returncode == 0
+
+
+class ExtensionTests(GitCase):
+    """Runs assets/omp-extension/docs-impact.ts in node (type stripping) with fake omp events against a real
+    repository holding the map and a copy of the script where the extension looks for them."""
+
+    def setUp(self) -> None:
+        self.node = shutil.which("node")
+        if not self.node:
+            self.skipTest("node is not installed")
+        if not node_supports_typescript(self.node):
+            self.skipTest("this node cannot run TypeScript files")
+        if " " in sys.executable:
+            self.skipTest("DOCS_IMPACT_PYTHON cannot name a Python path with spaces")
+        super().setUp()
+        self.script = self.repo / ".agents" / "skills" / "keeping-docs-consistent" / "scripts" / "docs_impact.py"
+        self.script.parent.mkdir(parents=True)
+        shutil.copy(SCRIPT, self.script)
+        shutil.copy(self.map_path, self.repo / ".agents" / "docs-impact.json")
+        self.commit("chore: install docs-impact")
+        self.ext = self.tmp / "docs-impact.mts"
+        shutil.copy(EXTENSION, self.ext)
+
+    def drive(self, steps: list, root: "Path | None" = None) -> dict:
+        js = (
+            "import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'; import { pathToFileURL } from 'node:url';"
+            "import { join, dirname } from 'node:path';"
+            "const { default: ext } = await import(pathToFileURL(process.env.DI_EXT).href);"
+            "const h = {}; const logs = [];"
+            "ext({ setLabel() {}, on(n, f) { h[n] = f; }, logger: { warn: (m) => logs.push(m) } });"
+            "const ctx = { cwd: process.env.DI_ROOT }; const out = [];"
+            "for (const s of JSON.parse(readFileSync(0, 'utf8'))) {"
+            "  if (s.do === 'start') await h.session_start({ type: 'session_start' }, ctx);"
+            "  else if (s.do === 'switch') await h.session_switch({ type: 'session_switch' }, ctx);"
+            "  else if (s.do === 'write') { const p = join(ctx.cwd, s.path); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, s.text); }"
+            "  else if (s.do === 'stop') out.push((await h.session_stop({ type: 'session_stop' }, ctx)) ?? null);"
+            "}"
+            "console.log(JSON.stringify({ out, logs }));"
+        )
+        env = {**self.env, "DI_EXT": str(self.ext), "DI_ROOT": str(root or self.repo), "DOCS_IMPACT_PYTHON": sys.executable}
+        res = subprocess.run([self.node, "--input-type=module", "-e", js], input=json.dumps(steps), capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout.strip().splitlines()[-1])
+
+    def test_unmet_rules_continue_the_agent_with_the_list(self) -> None:
+        r = self.drive([{"do": "start"}, {"do": "write", "path": "src/app.py", "text": "x\n"}, {"do": "stop"}])
+        self.assertEqual(r["logs"], [])
+        reply = r["out"][0]
+        self.assertTrue(reply["continue"])
+        text = reply["additionalContext"]
+        self.assertIn("[changelog]", text)
+        self.assertIn("src/app.py", text)
+        self.assertIn("maintaining-changelog-roadmap", text)
+        self.assertIn("Update these documents with the named skill, or explain in the final reply why a rule does not apply.", text)
+        self.assertNotIn("decision", reply)  # never blocks
+
+    def test_a_session_with_nothing_changed_returns_nothing(self) -> None:
+        r = self.drive([{"do": "start"}, {"do": "stop"}])
+        self.assertEqual((r["out"], r["logs"]), ([None], []))
+
+    def test_changes_that_need_no_document_return_nothing(self) -> None:
+        r = self.drive([{"do": "start"}, {"do": "write", "path": "docs/a.md", "text": "x\n"}, {"do": "stop"}])
+        self.assertEqual((r["out"], r["logs"]), ([None], []))
+
+    def test_work_committed_before_the_session_is_not_counted(self) -> None:
+        self.write("src/old.py")
+        self.commit("feat: before the session")
+        r = self.drive([{"do": "start"}, {"do": "stop"}])
+        self.assertEqual(r["out"], [None])
+
+    def test_the_same_list_is_not_sent_twice_a_changed_list_is(self) -> None:
+        r = self.drive([
+            {"do": "start"},
+            {"do": "write", "path": "src/app.py", "text": "x\n"},
+            {"do": "stop"},
+            {"do": "stop"},
+            {"do": "write", "path": "api/v1.py", "text": "x\n"},
+            {"do": "stop"},
+            {"do": "stop"},
+            {"do": "write", "path": "CHANGELOG.md", "text": "# Changelog\n- x\n"},
+            {"do": "write", "path": "docs/api.md", "text": "x\n"},
+            {"do": "stop"},
+        ])
+        out = r["out"]
+        self.assertTrue(out[0]["continue"])
+        self.assertIsNone(out[1])
+        self.assertTrue(out[2]["continue"])
+        self.assertIn("[api-docs]", out[2]["additionalContext"])
+        self.assertIsNone(out[3])
+        self.assertIsNone(out[4])  # everything is documented now
+
+    def test_a_new_session_may_send_the_list_again(self) -> None:
+        r = self.drive([
+            {"do": "start"},
+            {"do": "write", "path": "src/app.py", "text": "x\n"},
+            {"do": "stop"},
+            {"do": "stop"},
+            {"do": "switch"},  # /new: a fresh session, the uncommitted work still counts
+            {"do": "stop"},
+        ])
+        self.assertTrue(r["out"][0]["continue"])
+        self.assertIsNone(r["out"][1])
+        self.assertTrue(r["out"][2]["continue"])
+
+    def test_a_missing_script_returns_nothing_and_logs_once(self) -> None:
+        self.script.unlink()
+        r = self.drive([{"do": "start"}, {"do": "write", "path": "src/app.py", "text": "x\n"}, {"do": "stop"}, {"do": "stop"}])
+        self.assertEqual(r["out"], [None, None])
+        self.assertEqual(len(r["logs"]), 1)
+        self.assertIn("docs-impact", r["logs"][0])
+
+    def test_a_bad_map_returns_nothing_and_logs_once(self) -> None:
+        (self.repo / ".agents" / "docs-impact.json").write_text("{nope", encoding="utf-8")
+        r = self.drive([{"do": "start"}, {"do": "write", "path": "src/app.py", "text": "x\n"}, {"do": "stop"}, {"do": "stop"}])
+        self.assertEqual(r["out"], [None, None])
+        self.assertEqual(len(r["logs"]), 1)
+
+    def test_no_git_repository_returns_nothing_and_logs_once(self) -> None:
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        r = self.drive([{"do": "start"}, {"do": "stop"}, {"do": "stop"}], root=plain)
+        self.assertEqual(r["out"], [None, None])
+        self.assertEqual(len(r["logs"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
