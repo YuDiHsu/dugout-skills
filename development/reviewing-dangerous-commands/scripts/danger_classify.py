@@ -767,14 +767,19 @@ def pod_target(arg: str) -> tuple[str, str]:
     return "pod", arg
 
 
-def _manifest_scan(files: list[str], root: Path) -> tuple[set[str], set[str], bool]:
-    """(kinds, namespaces, readable) of local manifest files; URLs and stdin are unreadable."""
+def _manifest_scan(files: list[str], cwd: str | None) -> tuple[set[str], set[str], bool]:
+    """(kinds, namespaces, readable) of local manifest files; URLs and stdin are unreadable, and so is a
+    relative file when the current folder is unknown."""
     kinds: set[str] = set()
     namespaces: set[str] = set()
     for f in files:
         if f == "-" or re.match(r"https?://", f):
             return kinds, namespaces, False
-        p = Path(f) if Path(f).is_absolute() else root / f
+        p = Path(f)
+        if not p.is_absolute():
+            if cwd is None:
+                return kinds, namespaces, False
+            p = Path(cwd) / f
         paths = sorted(x for x in p.rglob("*") if x.suffix in (".yaml", ".yml", ".json")) if p.is_dir() else [p]
         for fp in paths[:200]:
             try:
@@ -788,7 +793,7 @@ def _manifest_scan(files: list[str], root: Path) -> tuple[set[str], set[str], bo
     return kinds, namespaces, True
 
 
-def kube(cli: str, args: list[str], ad: dict[str, Any], root: Path) -> list[Finding]:
+def kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None) -> list[Finding]:
     k8s = ad["kubernetes"]
     a = parse_kube(args)
     if a.dry_run or not a.pos:  # --dry-run, =client, =server: nothing changes
@@ -870,7 +875,7 @@ def kube(cli: str, args: list[str], ad: dict[str, Any], root: Path) -> list[Find
     if verb == "delete" and "persistentvolumeclaim" in kinds:
         return [Finding("ask", "k8s-volume-delete", f"{label} deletes a volume claim and its data", where)]
     if a.files:
-        fkinds, fns, readable = _manifest_scan(a.files, root)
+        fkinds, fns, readable = _manifest_scan(a.files, cwd)
         if any(is_cluster(k) for k in fkinds):
             return [Finding("ask", "k8s-cluster-write", f"{label} applies cluster-wide objects from {', '.join(a.files)}", ",".join(sorted(fkinds)))]
         foreign = sorted(n for n in fns if not glob_any(owned_ns, n))
@@ -995,7 +1000,48 @@ def _inside(path: str, folder: str) -> bool:
     return p == f or p.startswith(f.rstrip(os.sep) + os.sep)
 
 
-def path_finding(p: str, ad: dict[str, Any], root: Path, cwd_moved: bool, label: str) -> Finding | None:
+ABS_RE = re.compile(r"^(?:/|[A-Za-z]:/)")
+GIT_BASH_DRIVE_RE = re.compile(r"^/([A-Za-z])(?:/|$)")
+HOME_FORM_RE = re.compile(r"(?:~|\$home|\$\{home\}|\$env:(?:userprofile|home)|%userprofile%|%homepath%)(?:/(.*))?", re.I | re.S)
+
+
+def _cd_target(args: list[str]) -> str | None:
+    """The folder word of a cd-like command's arguments (flags such as `-P`, `-Path`, `/d` skipped); None for none."""
+    rest = [a for a in args if not (a.startswith("-") and len(a) > 1)]
+    if len(rest) > 1 and rest[0].lower() == "/d":
+        rest = rest[1:]
+    return rest[0] if rest else None
+
+
+def _cd_folder(target: str | None, cwd: str | None) -> str | None:
+    """The folder a cd to `target` reaches from `cwd`; None when it cannot be known (`cd -`, variables,
+    command substitution, `~user`, a relative target from an unknown folder)."""
+    def home(rest: str = "") -> str | None:
+        try:
+            return os.path.normpath(os.path.join(str(Path.home()), rest))
+        except (RuntimeError, KeyError):
+            return None
+
+    if target is None:  # a bare `cd` goes home
+        return home()
+    norm = target.replace("\\", "/")
+    m = HOME_FORM_RE.fullmatch(norm)
+    if m:
+        rest = m.group(1) or ""
+        return None if re.search(r"[$%`]", rest) else home(rest)
+    if norm == "-" or norm.startswith("~") or re.search(r"[$%`]", norm):
+        return None
+    if os.name == "nt":
+        g = GIT_BASH_DRIVE_RE.match(norm)
+        if g:  # Git Bash `/c/x` is `C:/x`
+            norm = f"{g.group(1).upper()}:/{norm[g.end():]}"
+    if ABS_RE.match(norm):
+        return os.path.normpath(norm)
+    return None if cwd is None else os.path.normpath(os.path.join(cwd, norm))
+
+
+def path_finding(p: str, ad: dict[str, Any], root: Path, cwd: str | None, label: str) -> Finding | None:
+    """`cwd` is the folder relative paths are read from (the project root until a cd moves it); None is unknown."""
     norm = p.replace("\\", "/")
     low = norm.lower().rstrip("/") or "/"
     if low in ("/", "/*") or HOME_RE.fullmatch(low) or re.fullmatch(r"[a-z]:(?:/\*)?", low):
@@ -1004,13 +1050,17 @@ def path_finding(p: str, ad: dict[str, Any], root: Path, cwd_moved: bool, label:
         return Finding("judge", "fs-variable", f"{label} of a path built from variables ({p})", p)
     if norm.startswith("~"):
         return Finding("ask", "fs-outside", f"{label} in the home folder, outside the project ({p})", verb_obj("delete", p))
-    absolute = bool(re.match(r"^(?:/|[A-Za-z]:/)", norm))
-    if not absolute and cwd_moved:
+    absolute = bool(ABS_RE.match(norm))
+    if not absolute and cwd is None:
         return Finding("judge", "fs-after-cd", f"{label} of {p} after changing folder", p)
-    full = os.path.normpath(norm if absolute else os.path.join(str(root), norm))
+    folder = cwd or str(root)  # only a relative path reads it, and that case has a known folder
+    full = os.path.normpath(norm if absolute else os.path.join(folder, norm))
     if not _inside(full, str(root)):
         if norm == "/tmp" or norm.startswith("/tmp/") or _inside(full, tempfile.gettempdir()):
             return None
+        if not absolute and not _inside(folder, str(root)):
+            where = Path(full).as_posix()  # a relative word means nothing once the folder moved: name the real path
+            return Finding("ask", "fs-outside", f"{label} outside the project folder ({p} in {Path(folder).as_posix()}, that is {where})", verb_obj("delete", where))
         return Finding("ask", "fs-outside", f"{label} outside the project folder ({p})", verb_obj("delete", p))
     rel = Path(os.path.relpath(full, str(root))).as_posix()
     if rel in (".", "*", ".*") or rel.startswith("*"):
@@ -1026,7 +1076,7 @@ def path_finding(p: str, ad: dict[str, Any], root: Path, cwd_moved: bool, label:
     return Finding("judge", "fs-project-delete", f"{label} inside the project folder ({p}); recoverable only if git or a rebuild has it", rel)
 
 
-def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd_moved: bool) -> list[Finding]:
+def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None) -> list[Finding]:
     out: list[Finding] = []
     for i, t in enumerate(toks):
         b = base(t)
@@ -1060,7 +1110,7 @@ def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd_moved: bool) -> list
         else:
             continue
         for p in targets:
-            f = path_finding(p, ad, root, cwd_moved, label)
+            f = path_finding(p, ad, root, cwd, label)
             if f:
                 out.append(f)
         break
@@ -1074,7 +1124,7 @@ def code_rmtree(s: str, ad: dict[str, Any], root: Path) -> list[Finding]:
     out = []
     for m in RMTREE_RE.finditer(s):
         if m.group(2) is not None:
-            f = path_finding(m.group(2), ad, root, False, "rmtree")
+            f = path_finding(m.group(2), ad, root, str(root), "rmtree")
         else:
             expr = m.group(3).strip()
             f = Finding("judge", "fs-variable", f"rmtree of a path the reviewer cannot read ({expr})", expr)
@@ -2039,15 +2089,22 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
     the whole text is one segment (a call's source from python_view, which may span lines)."""
     findings: list[Finding] = []
     allow_rules = [r for r in ad["rules"] if r["decision"] == "allow"]
-    cwd_moved = False
+    cwd: str | None = str(root)  # the folder relative paths mean now; None once a cd leads somewhere unknown
+    pushed: list[str | None] = []
     for seg in split_segments(text) if split else ([text.strip()] if text.strip() else []):
         toks0 = tokenize(seg)
         if not toks0:
             continue
         first = base(toks0[0])
-        if first in CD_WORDS and len(toks0) > 1:
-            if "$" in toks0[1] or not _inside(os.path.join(str(root), toks0[1].replace("\\", "/")), str(root)):
-                cwd_moved = True
+        if first == "popd":
+            cwd = pushed.pop() if pushed else None
+            continue
+        if first in CD_WORDS:
+            if first == "pushd":
+                pushed.append(cwd)
+            target = _cd_target(toks0[1:])
+            # tokenize drops backticks, so a command substitution is looked for in the segment itself
+            cwd = None if "`" in seg or (first == "pushd" and target is None) else _cd_folder(target, cwd)
             continue
         if first in SKIP_FIRST or first.startswith(("print(", "#", "//")):
             continue
@@ -2065,12 +2122,12 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
                     for i in range(len(ptoks)):
                         b = tool_word(ptoks, i)
                         if b in ("kubectl", "oc"):
-                            seg_findings += kube(b, until_operator(ptoks[i + 1 :]), ad, root)
+                            seg_findings += kube(b, until_operator(ptoks[i + 1 :]), ad, cwd)
                         elif b == "helm":
                             seg_findings += helm(until_operator(ptoks[i + 1 :]), ad)
                         elif b == "git":
                             seg_findings += git(until_operator(ptoks[i + 1 :]), ad)
-                seg_findings += fs(toks, ad, root, cwd_moved)
+                seg_findings += fs(toks, ad, root, cwd)
                 seg_findings += sql(s, code, ad)
                 seg_findings += storage(s, toks, ad)
                 seg_findings += kafka(s, ad)
