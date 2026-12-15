@@ -21,6 +21,13 @@
       "skill": "keeping-docs-consistent"
     },
     {
+      "id": "agents-entry",
+      "when": { "paths": ["/justfile", "/Makefile", "/scripts/check.py"] },
+      "require": ["/AGENTS.md"],
+      "why": "AGENTS.md names the task entry command; renaming or removing the entry must update that line",
+      "skill": "writing-agents-md"
+    },
+    {
       "id": "ops-docs",
       "when": { "paths": ["scripts/*_ctl.py"] },
       "require": ["docs/operations.md", "README.md"],

@@ -15,7 +15,8 @@ First read the adapter (default `.agents/adapters/writing-agents-md/adapter.md`,
 Needs from the adapter (template: `assets/adapter-template.md`):
 - The tools that read the file and the smallest combined size cap among them.
 - The owner of the file and whose agreement a new nested file needs.
-- The project's check commands and hooks, so the file names them instead of restating them.
+- The project's check commands and hooks, so the file names them instead of restating them; the one task entry command (such as `just check`) that runs them.
+- The size caps for `scripts/check_instructions_size.py`: lines per file (default 200), and bytes or lines for the whole loaded chain.
 - For omp: the path of the generated rules file (default `.omp/RULES.md`) and its size cap in bytes (default 4000), or that the project does not use omp subagents.
 
 ## Include only what the agent cannot find
@@ -26,10 +27,10 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 - A rule that a lint, test or hook can enforce gets that check; the file keeps one line with the reason.
 - Connected code-index or library-docs tools: one line each on when to use them; for tools that send queries to an outside service, say to send only library names and generic questions, never project data or secrets.
 - Rules for the human or an orchestrating bot (launch flags, credential handling by the human) do not belong in the coding agent's file.
-- Size: aim well under 200 lines; tens of lines is typical. When the project grows, add nested files per subproject instead of growing the root.
+- Size: aim well under 200 lines; tens of lines is typical. When the project grows, add nested files per subproject instead of growing the root. A check holds the cap (next section).
 
 ## Shape
-1. Environment and standard commands, with the mandatory checks in order.
+1. Environment traps and the one entry command that runs the mandatory checks (the task file defines their order; the file does not list them again).
 2. Red lines: hard boundaries, an "ask before" list and an explicit "without asking" list.
 3. High-risk blind spots: one line per decision record an agent must read before touching an area.
 4. Definition of done: evidence (commands, exit status, key lines, diff stat, what was not verified and why), changelog and decision-record duties. Template: `assets/completion-evidence.md`.
@@ -62,6 +63,22 @@ omp's task subagents drop every context file named `AGENTS.md` but still receive
         pass_filenames: false
   ```
 - omp reads only the nearest non-empty `.omp/` folder from the working directory up: a nested `.omp/` without its own RULES.md hides the root one, so compile for each such folder (`--output`) or avoid nested `.omp/` folders. The file is re-read at session start, `/new` and `/clear`. Tests: `scripts/test_compile_rules.py`.
+
+## Growing the file
+Start short: the entry command, the red lines, the skills list. Then let the file grow only from evidence.
+- AGENTS.md names one entry command (`just check`, `make check`, a script). A new lint, test or generator changes that command's definition, not AGENTS.md. Name no individual tool the entry already runs.
+- Add a line when the agent makes the same mistake a second time or the user repeats a correction (the trigger Claude Code's memory documentation gives, <https://code.claude.com/docs/en/memory>, "When to add to CLAUDE.md"). Run the ordered questions of `where-a-rule-goes` first: most repeated mistakes belong to a tool or a skill.
+- When adding, remove at the same time what a tool now enforces or the code now shows. Net growth needs a reason.
+- Size is held by a check, not by intention: `scripts/check_instructions_size.py [PATH ...] [--root DIR] [--max-lines N] [--max-bytes N] [--chain-max-lines N] [--chain-max-bytes N]` reports lines and bytes of every AGENTS.md found and of the loaded chain (root down to the file's folder, plus `@path` imports), and exits 1 over a cap (default 200 lines per file; chain caps off until set from the adapter), 2 on a usage error. Put it in the entry command and in pre-commit; tests: `scripts/test_check_instructions_size.py`:
+  ```yaml
+  - repo: local
+    hooks:
+      - id: instructions-size
+        name: instruction files within the size cap
+        entry: <project python> .agents/skills/writing-agents-md/scripts/check_instructions_size.py --chain-max-bytes <cap>
+        language: system
+        files: (^|/)AGENTS\.md$
+  ```
 
 ## Nested files
 Only for rules that depend on the path, cannot be inferred, cannot be enforced by a tool, and are short and stable. A nested file adds to its parent and never repeats or contradicts it. Cross-cutting hard rules also get one line in the root file.
