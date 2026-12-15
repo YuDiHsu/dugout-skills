@@ -48,7 +48,7 @@ Docs-impact: changelog n/a (test helper only, not user-visible)
      hooks:
        - id: docs-impact
          name: docs impact
-         language: system
+         language: unsupported  # pre-commit 4.4.0 or later; older versions: system
          entry: python .agents/skills/keeping-docs-consistent/scripts/docs_impact.py --map .agents/docs-impact.json commit-msg
          stages: [commit-msg]
          pass_filenames: false

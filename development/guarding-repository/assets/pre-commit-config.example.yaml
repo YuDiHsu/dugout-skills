@@ -1,4 +1,5 @@
 # Example local hooks; copy into the project's .pre-commit-config.yaml and adjust paths and flags from the adapter.
+# `language: unsupported` needs pre-commit 4.4.0 or later; older versions call it `system`.
 # Pinned skill copies under .agents/skills/ are excluded from the scanners (they contain the patterns the scanners detect); check_skills_lock.py guards those copies.
 default_install_hook_types: [pre-commit, commit-msg, pre-push]
 repos:
@@ -7,31 +8,31 @@ repos:
       - id: secrets
         name: block environment files and secrets
         entry: python <hooks>/check_secrets.py --exclude "<hooks>/*" --exclude ".agents/skills/*"
-        language: system
+        language: unsupported
         pass_filenames: false
         always_run: true
       - id: guardrails
         name: block new suppressions, deleted tests, workstation paths
         entry: python <hooks>/check_guardrails.py --skip <hooks>/ --skip .agents/skills/
-        language: system
+        language: unsupported
         pass_filenames: false
         always_run: true
       - id: licenses
         name: dependency licences
         entry: python <hooks>/check_licenses.py --requirements <requirements file> --exceptions <exceptions file>
-        language: system
+        language: unsupported
         pass_filenames: false
         files: (requirements.*\.txt|<exceptions file>)$
       - id: skills-lock
         name: pinned skills match their lock
         entry: python <hooks>/check_skills_lock.py
-        language: system
+        language: unsupported
         pass_filenames: false
         files: ^\.agents/
       - id: commit-msg
         name: commit message format
         entry: python <hooks>/check_commit_msg.py --summary-script <none|cjk|latin>
-        language: system
+        language: unsupported
         stages: [commit-msg]
       # Pre-push test selection: docs-only pushes and content that already passed the whole suite skip the tests,
       # --fast-args runs only when no changed file matches --slow-paths, everything else runs the full command.
@@ -39,7 +40,7 @@ repos:
       - id: prepush-tests
         name: tests the pushed content needs
         entry: python <hooks>/prepush_tests.py --docs "*.md" --docs "docs/**" --slow-paths "<slow glob>" --fast-args '-m "not slow"' --command "python -m pytest"
-        language: system
+        language: unsupported
         pass_filenames: false
         always_run: true
         verbose: true
