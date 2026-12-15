@@ -12,7 +12,7 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
     "cluster_scoped_kinds": []
   },
   "git": {"protected_branches": ["<branch or glob>"]},
-  "filesystem": {"protected_paths": ["<path inside the project that must not be deleted>"]},
+  "filesystem": {"protected_paths": ["<path inside the project that must not be deleted>"], "scratch_paths": ["<git-ignored scratch folder inside the project, relative to its root, optional: delete the key if there is none>"]},
   "storage": {"owned_buckets": ["<bucket this project owns>"], "protected_buckets": ["<bucket it must never touch>"]},
   "sql": {"protected_databases": ["<database name>"]},
   "kafka": {"owned_topics": ["<topic or glob this project owns>"], "protected_topics": ["<topic it must never touch>"]},
@@ -27,6 +27,9 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
 ## Rules (optional, in the json block above)
 - Each rule: `{"id": "<kebab-id>", "pattern": "<portable regex, case-insensitive>", "decision": "allow|judge|ask|block", "why": "<reason shown to the agent>", "use": "<the supported command, optional>"}`.
 - `allow` lowers `judge` and `ask` findings in the matching command segment; it never lifts a `block`.
+
+## Scratch folders (optional, in the json block above)
+- `filesystem.scratch_paths`: project-relative folders such as `tmp` that are git-ignored scratch space. A recursive delete of the folder or anything inside it passes without the judge, like the system temp folder. Plain folder paths only: relative, no `..`, not `.`, no wildcards or variables. `protected_paths` win over scratch (a protected path inside a scratch folder still asks), and `tmp/../src` or a path built from variables is not scratch. Ask the owner before listing a folder that holds anything not rebuildable.
 
 ## Unknown-tool lists (optional, in the json block above)
 - A command whose tool the classifier does not model goes to the judge when it carries a weak delete or write word (`delete`, `remove`, `--force`, ...) in verb position and to the owner when it carries a strong one (`destroy`, `purge`, `wipe`, `drop`, ...).

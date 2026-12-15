@@ -15,7 +15,7 @@ First read the adapter (default `.agents/adapters/reviewing-dangerous-commands/a
 Needs from the adapter (template: `assets/adapter-template.md`, worked example: `assets/adapter-example.md`):
 - Who decides escalated commands (`owner`).
 - Owned Kubernetes namespaces (globs allowed), protected objects inside them, extra cluster-scoped kinds.
-- Protected git branches, protected project paths, owned and protected buckets, protected databases, owned and protected Kafka topics and Qdrant collections (each key is optional).
+- Protected git branches, protected project paths, git-ignored scratch folders (`filesystem.scratch_paths`, project-relative, such as `tmp`: recursive deletes inside them pass), owned and protected buckets, protected databases, owned and protected Kafka topics and Qdrant collections (each key is optional).
 - Project rules: a regex, a decision (`allow`, `judge`, `ask`, `block`), a reason, optionally the supported command.
 - Unknown-tool lists (optional): `unknown_tools.allow`, command words such as `terraform` or `az group` whose delete words (strong ones too) may pass, and `unknown_tools.deny`, command words such as `terraform apply` that always go to the judge.
 - Project hook (optional): `hook`, a path relative to the project root of a Python file whose `review(tool, text, **context)` returns the project's own findings (a hook only raises a decision, never lowers one). For facts the generic rules cannot know, such as a live object list.
@@ -26,7 +26,7 @@ Without an adapter nothing is owned: every write outside the project folder goes
 ## Decisions
 | Decision | Meaning | Who decides |
 | :--- | :--- | :--- |
-| `allow` | reads in any namespace, `-A` and cluster-scoped kinds; work in temp folders | nobody, no judge call |
+| `allow` | reads in any namespace, `-A` and cluster-scoped kinds; work in temp folders and the adapter's scratch folders; deleting a branch git proves is already merged into a protected branch | nobody, no judge call |
 | `judge` | a write or delete inside the project's own scope; a weak delete or write word (`delete`, `remove`, `reset`, `--force`, ...) in verb position in a command whose tool the classifier does not model | the harness's judge model |
 | `ask` | Secret reads outside owned namespaces or of Secret values; exec, rsh, cp, port-forward, attach into pods outside owned namespaces; writes outside owned scope; cluster-scoped writes; protected objects; a strong delete word (`destroy`, `purge`, `wipe`, `drop`, ...) in verb position in a command whose tool the classifier does not model | the owner |
 | `block` | force-push to or deleting a protected branch, `delete -A`, removing the root or home folder, a project `block` rule, a call that reaches the classifier directly with a first line that starts with `danger-review:` (the extension strips such lines first), a text that names the grants file | nobody, refused |
