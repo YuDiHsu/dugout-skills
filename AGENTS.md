@@ -24,4 +24,5 @@ This repository holds portable agent skills, grouped in top-level category folde
 - Adding a skill: create the folder, front matter, adapter template, principles citation; add it to the tables in INSTALL.md and README.md.
 
 ## Git
-- Commit messages: short imperative subject. Do not push or tag without the user's say.
+- Commit messages: Conventional Commits, English (`type(scope): imperative summary`, scope = the skill or `install`, `validate`), the same convention as pull request titles (`posting-issues-and-prs`).
+- Push feature branches freely; open a pull request and merge your own once the skill's tests and `scripts/validate.py` pass (owner, 2026-12-15); delete the branch after the merge. Ask the user before a tag or a release. Several agents share the local clone: each one that commits works in its own worktree (`git worktree add ../<folder> -b <branch> origin/main`), never in the shared checkout.
