@@ -1,6 +1,6 @@
 ---
 name: keeping-docs-consistent
-description: Changes a rule, number, name, version or term that is written in more than one document without leaving contradictions, and retires old terms safely, using a routing table, single sources of truth and a lint. Use for any edit that touches more than one document, adds or changes a registry or table entry, quotes a number from elsewhere, renames or moves a file, or retires a term; also when two documents disagree. Also ships a docs-impact check (a project map from changed paths to the documents and skills that must follow, a commit-msg gate and an omp reminder before the agent reports done), so agents update the affected documents unprompted.
+description: Changes a rule, number, name, version or term that is written in more than one document without leaving contradictions, and retires old terms safely, using a routing table, single sources of truth and a lint. Use for any edit that touches more than one document, adds or changes a registry or table entry, quotes a number from elsewhere, renames or moves a file (and every link and mention to it), or retires a term; also when two documents disagree. Also ships a docs-impact check (a project map from changed paths to the documents and skills that must follow, a commit-msg gate and an omp reminder before the agent reports done), so agents update the affected documents unprompted.
 ---
 
 # Keeping documents consistent
