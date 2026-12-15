@@ -1,0 +1,29 @@
+# Audit mode (existing project)
+
+Use when the project already has code, history, instruction files or hooks. Same exploration as step 1 of SKILL.md; the output is a list of mismatches, and no file, hook, setting or installed skill changes.
+
+## What to compare
+For each row, the expectation comes from the owning skill and the project's own AGENTS.md and adapters, not from this list.
+
+| Area | Mismatch to look for | Owning skill |
+| :--- | :--- | :--- |
+| Entry command | none exists, several compete, AGENTS.md names a command the task file lacks, or CI runs different checks | `setting-up-project-env` |
+| Runtime | local version differs from the deployment target; two package managers; no lock file | `setting-up-project-env` |
+| Hooks | hook config not installed, a hook never tested, a rule written in prose that a hook could enforce, no protection against a shared tree | `guarding-repository` |
+| Instruction files | over the size cap, restates code or docs, contradicts another file, commands that no longer exist, hard rules not marked or generated file stale, harness files that are copies instead of imports | `writing-agents-md` |
+| Rule placement | a rule in AGENTS.md that belongs to a tool, skill or path rule; a hard boundary in no always-loaded file | `writing-agents-md` (where-a-rule-goes) |
+| Command review | external systems owned by others with no protected list | `reviewing-dangerous-commands` |
+| Docs | a fact in two places with no check; a document with no rule in the docs-impact map; the AGENTS.md rule triggered by every tool config | `keeping-docs-consistent` |
+| Records | no changelog or roadmap; open owner questions kept in chat or comments; decisions with no record | `maintaining-changelog-roadmap`, `recording-decisions` |
+| Structure | README, CONTRIBUTING and docs mixed in one file; folder names that break the project's convention | `structuring-docs` |
+| Skills | not pinned, pinned copy edited in place, lock file out of date, adapter missing | `writing-skills`, the skills repository INSTALL.md |
+
+## Output
+One table, ordered by risk (a missing guard for something irreversible first):
+
+| # | Area | Found (file and line) | Expected | Fix by | Effort | Decision needed |
+| :-- | :--- | :--- | :--- | :--- | :--- | :--- |
+
+- "Found" cites a file or a command result; an inference is marked `[INFERENCE]`.
+- "Decision needed" lists the questionnaire question the owner must answer before the fix (for example, which resources belong to others); the questionnaire is asked only for those, never as a whole.
+- End with the number of gaps per area and the proposed first three fixes. The owner chooses; each chosen gap is closed by the owning skill with its own approval step, and the report says which were closed.

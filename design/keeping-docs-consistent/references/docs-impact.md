@@ -64,5 +64,10 @@ Docs-impact: changelog n/a (test helper only, not user-visible)
 - The same list is not sent twice in a session; a changed list is. Exit 0, no git, a missing script, a bad map, any other exit status or the 20 s timeout return nothing (fail open) and are logged once through `pi.logger`.
 - Uncommitted work counts even when it was there at session start; the reminder is advisory and the commit-msg hook is the gate.
 
+## The AGENTS.md rule: trigger on the entry command only
+The example map has an `agents-entry` rule. AGENTS.md names one task entry command (`just check`, `make check`, a script) and nothing below it (see the writing-agents-md skill, "Growing the file"), so the only change that makes the line wrong is renaming or removing the entry. Point the rule's `paths` at the one file that defines the entry (`/justfile`, `/Makefile` or `/scripts/check.py`: keep the one the project uses) and require `/AGENTS.md`.
+- Never trigger it on every tool config change (a new linter, a changed `pyproject.toml`, a hook entry): the entry's definition absorbs those, and a rule that fires on them makes AGENTS.md grow by one line per tool, which is the failure it exists to prevent.
+- The map matches paths, not kinds of change, so the rule also fires when the entry file is edited without changing the entry's name. Waive that case with `Docs-impact: agents-entry n/a (entry name unchanged, only its checks changed)`. If the waiver is used often, the entry file holds too much: move the recipes into other files and keep the entry file to the one definition.
+
 ## Updating the map
 Change the map in the same change as the rule it reflects: a new document that mirrors code, a renamed or moved document (also update the lint rules, see SKILL.md), a retired skill. A rule that fires on every change and is always waived is too broad: narrow `paths` or add `exclude`. A document with no rule has no reminder; add one when it went stale once.
