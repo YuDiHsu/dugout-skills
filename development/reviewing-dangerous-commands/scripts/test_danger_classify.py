@@ -1243,6 +1243,323 @@ class AdapterTests(unittest.TestCase):
         self.assertIn("bogus", str(ctx.exception))
 
 
+def adapter_with(**sections: dict) -> dict:
+    """The validated DEMO adapter with whole sections replaced."""
+    return dc.validate_adapter({**DEMO, **sections})
+
+
+class ScratchPathTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = Path(tempfile.mkdtemp(prefix="dr-scratch-")) / "proj"
+        cls.root.mkdir()
+        cls.ad = adapter_with(filesystem={"protected_paths": ["data/raw"], "scratch_paths": ["tmp", "build/scratch/"]})
+        cls.protected_ad = adapter_with(filesystem={"protected_paths": ["data/raw", "tmp/keep"], "scratch_paths": ["tmp", "build/scratch/"]})
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.root.parent, ignore_errors=True)
+
+    def c(self, cmd: str, ad: dict | None = None) -> dict:
+        return classify(cmd, adapter=ad or self.ad, root=self.root)
+
+    def test_deletes_in_a_scratch_folder_are_allowed(self) -> None:
+        abs_inside = (self.root / "tmp" / "x").as_posix()
+        for cmd in ("rm -rf tmp", "rm -rf tmp/", "rm -rf tmp/a/b", "rm -rf ./tmp/x", "rm -rf tmp/*", "rm -rf build/scratch/x", "rm -rf build/scratch",
+                    f"rm -rf {abs_inside}", "cd tmp && rm -rf x", "cd tmp/a && rm -rf ../b", "Remove-Item -Recurse -Force tmp/x", "find tmp -delete"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.c(cmd)["decision"], "allow", self.c(cmd))
+
+    def test_without_the_key_the_same_delete_is_judged(self) -> None:
+        res = self.c("rm -rf tmp/x", ad=adapter_with())
+        self.assertEqual((res["decision"], res["rules"]), ("judge", ["fs-project-delete"]))
+
+    def test_an_escape_from_the_scratch_folder_is_not_scratch(self) -> None:
+        for cmd in ("rm -rf tmp/../src", "rm -rf tmp/a/../../src", "cd tmp && rm -rf ../src", "cd tmp && rm -rf ../tmp2",
+                    "rm -rf tmpfoo", "rm -rf tmp2/x", "rm -rf build", "rm -rf build/scratch/../x", "rm -rf build/other"):
+            with self.subTest(cmd=cmd):
+                res = self.c(cmd)
+                self.assertEqual((res["decision"], res["rules"]), ("judge", ["fs-project-delete"]), res)
+
+    def test_protected_paths_win_over_scratch(self) -> None:
+        for cmd in ("rm -rf tmp/keep", "rm -rf tmp/keep/x", "rm -rf tmp/../data/raw/x", "cd tmp && rm -rf keep"):
+            with self.subTest(cmd=cmd):
+                res = self.c(cmd, ad=self.protected_ad)
+                self.assertEqual((res["decision"], res["rules"]), ("ask", ["fs-protected"]), res)
+        self.assertEqual(self.c("rm -rf tmp/x", ad=self.protected_ad)["decision"], "allow")  # a protected sibling does not spoil the rest
+
+    def test_variables_and_unknown_folders_stay_judged(self) -> None:
+        res = self.c("rm -rf tmp/$X")
+        self.assertEqual((res["decision"], res["rules"]), ("judge", ["fs-variable"]), res)
+        res = self.c("cd $X && rm -rf tmp")
+        self.assertEqual((res["decision"], res["rules"]), ("judge", ["fs-after-cd"]), res)
+
+    def test_the_project_the_git_folder_and_other_places_are_never_scratch(self) -> None:
+        self.assertEqual(self.c("rm -rf .")["rules"], ["fs-project"])
+        self.assertEqual(self.c("rm -rf tmp/../.git")["rules"], ["fs-git"])
+        self.assertEqual(self.c("rm -rf /elsewhere/tmp/x")["rules"], ["fs-outside"])
+
+    def test_a_python_rmtree_in_a_scratch_folder_is_allowed(self) -> None:
+        res = classify("import shutil\nshutil.rmtree('tmp/x')", tool="eval", adapter=self.ad, root=self.root)
+        self.assertEqual(res["decision"], "allow", res)
+        res = classify("import shutil\nshutil.rmtree('src')", tool="eval", adapter=self.ad, root=self.root)
+        self.assertEqual(res["decision"], "judge", res)
+
+    def test_the_key_is_validated_and_cleaned(self) -> None:
+        ad = dc.validate_adapter({"filesystem": {"scratch_paths": ["tmp/", ".\\work\\scratch", "a//b"]}})
+        self.assertEqual(ad["filesystem"]["scratch_paths"], ["tmp", "work/scratch", "a/b"])
+        self.assertEqual(dc.validate_adapter({})["filesystem"]["scratch_paths"], [])
+        for bad, expect in (("/tmp", "must be relative"), ("C:/tmp", "must be relative"), ("~/tmp", "must be relative"), ("../x", "must not contain `..`"),
+                            ("tmp/../x", "must not contain `..`"), (".", "must name a folder below the project root"), ("./", "must name a folder below the project root"),
+                            ("tmp/*", "must be a plain folder path"), ("$T/x", "must be a plain folder path")):
+            with self.subTest(bad=bad), self.assertRaises(dc.AdapterError) as ctx:
+                dc.validate_adapter({"filesystem": {"scratch_paths": [bad]}})
+            self.assertIn(f"filesystem.scratch_paths[0] {bad!r} {expect}", str(ctx.exception))
+        for bad in ("tmp", [""], [1], [["tmp"]]):
+            with self.subTest(bad=bad), self.assertRaises(dc.AdapterError) as ctx:
+                dc.validate_adapter({"filesystem": {"scratch_paths": bad}})
+            self.assertIn("filesystem.scratch_paths must be a list of non-empty strings", str(ctx.exception))
+
+    def test_check_adapter_reports_the_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            adapter = Path(tmp) / "adapter.md"
+
+            def check() -> subprocess.CompletedProcess:
+                return subprocess.run([sys.executable, str(SCRIPT), "--root", tmp, "--adapter", str(adapter), "check-adapter"], capture_output=True, text=True, encoding="utf-8")
+
+            adapter.write_text("```json\n" + json.dumps({"filesystem": {"scratch_paths": ["tmp", "build"]}}) + "\n```\n", encoding="utf-8")
+            res = check()
+            self.assertEqual(res.returncode, 0, res.stdout)
+            self.assertIn("2 scratch path(s)", res.stdout)
+            adapter.write_text("```json\n" + json.dumps({"filesystem": {"scratch_paths": ["../tmp"]}}) + "\n```\n", encoding="utf-8")
+            res = check()
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("filesystem.scratch_paths[0] '../tmp' must not contain `..`", res.stdout)
+
+
+def _git(cwd: Path, *args: str) -> str:
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+    run = subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always", *args], cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8")
+    if run.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} failed: {run.stderr}")
+    return run.stdout.strip()
+
+
+def _commit(cwd: Path, name: str) -> None:
+    (cwd / name).write_text(name, encoding="utf-8")
+    _git(cwd, "add", name)
+    _git(cwd, "commit", "-m", name)
+
+
+@unittest.skipUnless(shutil.which("git"), "git is not on PATH")
+class MergedBranchDeleteTests(unittest.TestCase):
+    """A real repository with a bare remote. main is protected (DEMO also protects release/*); HEAD is a feature branch."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.base = Path(tempfile.mkdtemp(prefix="dr-git-"))
+        cls.remote = cls.base / "remote.git"
+        cls.work = cls.base / "work"
+        cls.other = cls.base / "other"
+        cls.remote.mkdir()
+        _git(cls.remote, "init", "--bare")
+        _git(cls.remote, "symbolic-ref", "HEAD", "refs/heads/main")
+        cls.work.mkdir()
+        _git(cls.work, "init")
+        _git(cls.work, "checkout", "-B", "main")
+        _git(cls.work, "remote", "add", "origin", str(cls.remote))
+        _commit(cls.work, "c1")
+        for name in ("merged-local", "merged-local2", "merged-remote", "stale"):  # each lands in main and is pushed
+            _git(cls.work, "checkout", "-B", name, "main")
+            _commit(cls.work, f"{name}.txt")
+            _git(cls.work, "checkout", "main")
+            _git(cls.work, "merge", "--no-ff", "-m", f"merge {name}", name)
+        _git(cls.work, "push", "origin", "main", "merged-remote", "stale")
+        _git(cls.work, "remote", "set-head", "origin", "main")
+        _git(cls.work, "branch", "-D", "merged-remote")
+        _git(cls.work, "checkout", "-B", "unmerged-local", "main")
+        _commit(cls.work, "u1")
+        _git(cls.work, "checkout", "-B", "inner", "main")
+        _commit(cls.work, "i1")
+        _git(cls.work, "checkout", "-B", "feat", "main")
+        _git(cls.work, "merge", "--no-ff", "-m", "merge inner", "inner")  # inner is on HEAD (feat) only
+        _git(cls.work, "push", "origin", "feat")
+        # a second clone adds a commit to the remote's `stale` that this repository has not fetched
+        _git(cls.base, "clone", str(cls.remote), str(cls.other))
+        _git(cls.other, "checkout", "stale")
+        _commit(cls.other, "s2")
+        _git(cls.other, "push", "origin", "stale")
+        cls.ad = adapter_with(git={"protected_branches": ["main", "release/*"]})
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.base, ignore_errors=True)
+
+    def c(self, cmd: str, ad: dict | None = None) -> dict:
+        return classify(cmd, adapter=ad or self.ad, root=self.work)
+
+    def test_a_local_branch_merged_into_a_protected_branch_is_allowed(self) -> None:
+        for cmd in ("git branch -D merged-local", "git branch -d --force merged-local", "git branch -D merged-local merged-local2", "git -c core.pager=cat branch -D merged-local"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.c(cmd)["decision"], "allow", self.c(cmd))
+
+    def test_an_unmerged_local_branch_stays_judged(self) -> None:
+        res = self.c("git branch -D unmerged-local")
+        self.assertEqual((res["decision"], res["rules"], res["objects"]), ("judge", ["git-branch-delete"], ["unmerged-local"]), res)
+
+    def test_merged_only_into_the_current_branch_is_not_merged(self) -> None:
+        self.assertEqual(_git(self.work, "rev-parse", "--abbrev-ref", "HEAD"), "feat")
+        res = self.c("git branch -D inner")
+        self.assertEqual((res["decision"], res["objects"]), ("judge", ["inner"]), res)
+
+    def test_a_multi_branch_delete_lists_only_the_unmerged_ones(self) -> None:
+        res = self.c("git branch -D merged-local unmerged-local inner")
+        self.assertEqual((res["decision"], res["objects"]), ("judge", ["unmerged-local,inner"]), res)
+        self.assertEqual(len(res["findings"]), 1, res)
+        self.assertIn("not provably merged: unmerged-local, inner", res["reasons"][0])
+
+    def test_a_missing_or_protected_local_branch_is_judged(self) -> None:
+        for cmd in ("git branch -D no-such-branch", "git branch -D main", "git branch -D", "git branch -r -D origin/stale"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.c(cmd)["decision"], "judge", self.c(cmd))
+
+    def test_a_remote_branch_merged_into_a_protected_branch_is_allowed(self) -> None:
+        for cmd in ("git push origin --delete merged-remote", "git push origin :merged-remote", "git push origin --delete refs/heads/merged-remote", "git push -d origin merged-remote"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.c(cmd)["decision"], "allow", self.c(cmd))
+
+    def test_a_remote_branch_with_an_unfetched_commit_is_judged(self) -> None:
+        real_tip = _git(self.work, "ls-remote", "origin", "refs/heads/stale").split()[0]
+        self.assertNotEqual(real_tip, _git(self.work, "rev-parse", "origin/stale"), "the fixture's tracking ref is behind the remote")
+        for cmd in ("git push origin --delete stale", "git push origin :stale"):
+            with self.subTest(cmd=cmd):
+                res = self.c(cmd)
+                self.assertEqual((res["decision"], res["rules"], res["objects"]), ("judge", ["git-delete-branch"], ["stale"]), res)
+
+    def test_remote_branches_not_merged_or_not_there_are_judged(self) -> None:
+        for cmd in ("git push origin --delete feat", "git push origin --delete no-such-branch", "git push origin --delete merged-remote feat"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.c(cmd)["decision"], "judge", self.c(cmd))
+        res = self.c("git push origin --delete merged-remote stale")
+        self.assertEqual(res["objects"], ["stale"], res)
+
+    def test_only_a_configured_remote_name_is_asked(self) -> None:
+        for cmd in (f"git push {self.remote.as_posix()} --delete merged-remote", "git push nowhere --delete merged-remote", "git push 'ext::sh -c id' --delete merged-remote"):
+            with self.subTest(cmd=cmd):
+                with mock.patch.object(dc, "_git_run", wraps=dc._git_run) as run:
+                    self.assertEqual(self.c(cmd)["decision"], "judge")
+                self.assertFalse([c for c in run.call_args_list if "ls-remote" in c.args[1]], run.call_args_list)
+
+    def test_protected_branch_deletes_stay_blocked(self) -> None:
+        for cmd in ("git push origin --delete main", "git push origin :main", "git push origin --delete release/1.0", "git push origin --delete merged-remote main"):
+            with self.subTest(cmd=cmd):
+                res = self.c(cmd)
+                self.assertEqual((res["decision"], res["rules"]), ("block", ["git-delete-protected"]), res)
+
+    def test_the_repository_folder_is_the_tracked_one(self) -> None:
+        self.assertEqual(self.c(f"cd {self.work.as_posix()} && git branch -D merged-local")["decision"], "allow")
+        self.assertEqual(classify("git branch -D merged-local", adapter=self.ad, root=self.base)["decision"], "judge")  # not a repository
+        self.assertEqual(classify(f"cd {self.other.as_posix()} && git branch -D merged-local", adapter=self.ad, root=self.work)["decision"], "judge")  # other has no such branch
+
+    def test_an_unknown_folder_keeps_the_judge(self) -> None:
+        for cmd in ("cd $X && git branch -D merged-local", "cd $X && git push origin --delete merged-remote", "cd - && git branch -D merged-local",
+                    "git -C ../other branch -D merged-local", "git --git-dir=x branch -D merged-local", "{ cd ../other; git branch -D merged-local; }",
+                    'bash -c "cd ../other && git branch -D merged-local"'):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.c(cmd)["decision"], "judge", self.c(cmd))
+
+    def test_git_that_cannot_answer_keeps_the_judge(self) -> None:
+        cmds = ("git branch -D merged-local", "git push origin --delete merged-remote")
+        for outcome in (None, (128, ""), (0, "")):
+            with self.subTest(outcome=outcome), mock.patch.object(dc, "_git_run", return_value=outcome):
+                for cmd in cmds:
+                    self.assertEqual(self.c(cmd)["decision"], "judge", cmd)
+        real = dc._git_run  # the listing works, only the ancestry question fails
+        with mock.patch.object(dc, "_git_run", side_effect=lambda cwd, args, timeout: None if args[0] == "merge-base" else real(cwd, args, timeout)):
+            for cmd in cmds:
+                self.assertEqual(self.c(cmd)["decision"], "judge", cmd)
+
+    def test_git_missing_or_slow_never_raises(self) -> None:
+        with mock.patch.object(dc.subprocess, "Popen", side_effect=FileNotFoundError("git")):
+            self.assertIsNone(dc._git_run(str(self.work), ["status"], 1))
+            self.assertEqual(self.c("git branch -D merged-local")["decision"], "judge")
+
+        class Slow:
+            killed = False
+
+            def wait(self, timeout: float | None = None) -> int:
+                if not self.killed:
+                    raise subprocess.TimeoutExpired("git", timeout or 0)
+                return -9
+
+            def kill(self) -> None:
+                self.killed = True
+
+        with mock.patch.object(dc.subprocess, "Popen", side_effect=lambda *a, **k: Slow()):
+            self.assertIsNone(dc._git_run(str(self.work), ["status"], 1))
+            self.assertEqual(self.c("git push origin --delete merged-remote")["decision"], "judge", self.c("git push origin --delete merged-remote"))
+
+    def test_the_probe_stops_asking_once_its_time_is_spent(self) -> None:
+        probe = dc._GitProbe(str(self.work))
+        probe.left = 0
+        self.assertIsNone(probe.run(["status"]))
+        self.assertIsNone(probe.refs())
+
+
+BLOCK_ENV = {"id": "no-env", "pattern": r"\.env", "decision": "block", "why": "the .env file holds secrets"}
+ASK_ENV = {"id": "ask-env", "pattern": r"\.env", "decision": "ask", "why": "asks about .env"}
+
+
+class MessageValueTests(unittest.TestCase):
+    ad = dc.validate_adapter({"rules": [BLOCK_ENV]})
+
+    def c(self, cmd: str, ad: dict | None = None) -> dict:
+        return classify(cmd, adapter=ad or self.ad)
+
+    def test_a_message_that_mentions_a_blocked_word_is_not_a_read(self) -> None:
+        for cmd in ('git commit -m "docs: .env 不印出"', "git commit -m 'docs: .env'", 'git commit -am "docs: .env"', 'git commit -m".env"', 'git commit --message ".env"',
+                    'git commit --message=".env"', "git commit --amend -m '.env' && echo ok", 'git tag -a v1 -m ".env"', 'git merge x -m ".env"',
+                    'git notes add -m ".env"', 'git revert abc -m ".env"', 'git -C sub commit -m ".env"', 'git commit -m "a" -m ".env"', 'git commit -m "line1\n.env\nline3"',
+                    "(git commit -m '.env')", 'gh pr create --title "fix .env" --body "do not print .env"', "gh issue edit 3 --body='.env'", 'gh pr edit 4 --title ".env" --base main'):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.c(cmd)["decision"], "allow", self.c(cmd))
+
+    def test_a_message_that_runs_something_is_still_read(self) -> None:
+        for cmd in ('git commit -m "$(cat .env)"', 'git commit -m "`cat .env`"', 'git commit -m "x $(cat .env)"', 'git commit -m "x"$(cat .env)', 'git commit -m "a" -m "$(cat .env)"',
+                    'git commit -m "\\$HOME $(cat .env)"', 'gh pr create --body "$(cat .env)"', 'gh pr create --body="$(cat .env)"', 'git commit -m ".env"$X'):
+            with self.subTest(cmd=cmd):
+                res = self.c(cmd)
+                self.assertEqual((res["decision"], res["rules"]), ("block", ["no-env"]), res)
+
+    def test_only_the_message_is_dropped_not_the_rest_of_the_line(self) -> None:
+        for cmd in ("git commit -F .env", "git commit -m 'x' -F .env", "git commit -m 'x' -- .env", "cat .env && git commit -m 'x'", "git commit -m 'x'; cat .env",
+                    "git commit -m 'x' | cat .env", "git commit -m 'x'\ncat .env", "git commit -m 'x' && cat .env", "git commit -m '.env' && cat .env",
+                    "git commit -m .env", "git commit -m x .env", "git log --grep '.env'", "echo '.env'", "git branch -m '.env'",
+                    "git commit -F - <<'EOF'\n.env\nEOF", "gh pr create --title 'x' --body-file .env",
+                    "gh api repos/x/y -f body='.env'", "git commit -m 'x' --message $'.env'"):
+            with self.subTest(cmd=cmd):
+                res = self.c(cmd)
+                self.assertEqual((res["decision"], res["rules"]), ("block", ["no-env"]), res)
+
+    def test_a_message_inside_a_larger_quote_is_not_unwrapped(self) -> None:
+        for cmd in ("bash -c \"git commit -m 'a\" ; cat .env ; echo \"'\"", 'bash -c "git commit -m \\".env\\""', "echo \"git commit -m 'x'\"; cat .env"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.c(cmd)["decision"], "block", self.c(cmd))
+
+    def test_other_rules_still_read_the_message(self) -> None:
+        ad = dc.validate_adapter({"rules": [BLOCK_ENV, ASK_ENV]})
+        res = self.c('git commit -m "docs: .env"', ad)
+        self.assertEqual((res["decision"], res["rules"]), ("ask", ["ask-env"]), res)
+
+    def test_the_helper_empties_only_the_values(self) -> None:
+        self.assertEqual(dc.strip_message_values("git commit -m 'a b' -F f && git tag -a v -m \"c\""), "git commit -m '' -F f && git tag -a v -m ''")
+        self.assertEqual(dc.strip_message_values("git commit --message='x'"), "git commit --message=''")
+        text = 'git commit -m "$(date)" && echo "-m x"'
+        self.assertEqual(dc.strip_message_values(text), text)
+        self.assertEqual(dc.strip_message_values("git status"), "git status")
+
+
 class PatternSyncTests(unittest.TestCase):
     """The harness runs PREFILTER and JUDGE as JavaScript regexes; they must cover what the classifier decides."""
 

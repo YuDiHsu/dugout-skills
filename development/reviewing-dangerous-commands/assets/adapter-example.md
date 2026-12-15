@@ -15,7 +15,7 @@ A filled adapter for an invented project, `demo-app`. Every name below is made u
     "cluster_scoped_kinds": ["consoleplugin"]
   },
   "git": {"protected_branches": ["main", "release/*"]},
-  "filesystem": {"protected_paths": ["data/raw", "backups"]},
+  "filesystem": {"protected_paths": ["data/raw", "backups"], "scratch_paths": ["tmp", "build/scratch"]},
   "storage": {"owned_buckets": ["demo-data"], "protected_buckets": ["shared-backups"]},
   "sql": {"protected_databases": ["billing"]},
   "kafka": {"owned_topics": ["demo.*"], "protected_topics": ["shared-events"]},
@@ -34,6 +34,7 @@ A filled adapter for an invented project, `demo-app`. Every name below is made u
 - Reads (`oc get`, `describe`, `logs`, `auth can-i`, `api-resources`, ...) pass anywhere without a rule here: they are generic.
 - `owned_namespaces` accepts globs. Writes there go to the judge; writes elsewhere go to the owner.
 - `protected` objects stay with the owner even inside an owned namespace.
+- `scratch_paths` lists git-ignored scratch folders: `rm -rf tmp/x` passes without the judge, while `rm -rf tmp/../src` and `rm -rf data/raw/x` do not (an escape is not scratch, and a protected path wins).
 - `rules` add project facts the generic rules cannot know. A `judge` rule is also added to the generated `toolInterceptor` pattern, so regenerate the block after editing it.
 - `unknown_tools.allow` lets `demo-cli cache purge` (a local cache the tool rebuilds) pass, even though `purge` is a strong word; `demo-cli db drop` is not covered by that prefix, so it goes to the owner (`drop` is strong). `demo-cli export --name purge-old` passes without an entry: a word in an option value is not a verb. `unknown_tools.deny` sends `terraform apply`, which has no delete word, to the judge on every call.
 - `hook` names a Python file of the demo-app project that adds findings the generic rules cannot know (for example a deploy outside the maintenance window); it can raise a decision, never lower one. `grants.ttl_minutes: 10` remembers the maintainer's Yes for ten minutes for the same rule and object, so a repeated `oc -n other delete pod x` does not ask again; an object with a variable, glob or placeholder is never remembered.
