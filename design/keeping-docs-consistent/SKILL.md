@@ -59,7 +59,7 @@ Higher wins on conflict; the adapter gives the real order. A typical order: the 
 - Silence a lint hit by widening the allow-list; fix the text or retire the term properly.
 
 ## Script
-`scripts/lint_docs.py` (Python 3.9+, standard library only; `--help`) reads a JSON rules file and fails on retired terms and patterns, mentions of moved paths, dead relative links, naming rule violations and missing or misplaced generated banners; an optional size threshold and stale allow-list rows are reported. The rules file schema and an example are in [references/lint-docs.md](references/lint-docs.md); `assets/lint-rules.example.json` is a starting point.
+`scripts/lint_docs.py` (Python 3.9+, standard library only; `--help`; tests in `scripts/test_lint_docs.py`) reads a JSON rules file and fails on retired terms and patterns, mentions of moved paths, dead relative links, naming rule violations and missing or misplaced generated banners; an optional size threshold and stale allow-list rows are reported. The rules file schema and an example are in [references/lint-docs.md](references/lint-docs.md); `assets/lint-rules.example.json` is a starting point.
 
 `scripts/docs_impact.py` (same constraints, `--help`; tests in `scripts/test_docs_impact.py`) implements the docs-impact modes `commit-msg`, `range`, `session` and `check-map`; map schema, glob rules, hook and extension details are in [references/docs-impact.md](references/docs-impact.md).
 
