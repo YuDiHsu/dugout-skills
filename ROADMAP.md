@@ -14,14 +14,6 @@ What is left to do, in priority order inside each section. No dates. A finished 
 
 ## Next
 
-### omp compile output
-- Status: Not started
-- Goal: hard rules reach omp subagents, which drop files named AGENTS.md.
-- Deliverables: generation of `.omp/RULES.md` from the hard-rule lines of the project's AGENTS.md, marked as generated and recorded with a hash.
-- Done when: regenerating on a clean project gives no diff and the validator flags a hand edit.
-- Depends on: Harness registry and multi-target skills lock; owner decision on how hard rules are marked.
-- Docs: `PRINCIPLES.md` (§1.6, §2.4).
-
 ### Compile validator
 - Status: Not started
 - Goal: one offline check that every generated target is fresh and unedited.
@@ -77,5 +69,5 @@ What is left to do, in priority order inside each section. No dates. A finished 
 | Decision needed | Default in use | Source |
 | :--- | :--- | :--- |
 | Where the harness registry lives and in what format. | A JSON file next to the install scripts. | `PRINCIPLES.md` §2.5 |
-| How hard rules are marked in AGENTS.md for generation into always-loaded files. | None yet. | `PRINCIPLES.md` §2.4 |
+| How hard rules are marked in AGENTS.md for generation into always-loaded files. | Lines wrapped in `<!-- hard-rules:start -->` ... `<!-- hard-rules:end -->` (one or more blocks); `development/writing-agents-md/scripts/compile_rules.py` generates `.omp/RULES.md`. | `PRINCIPLES.md` §2.4 |
 | Whether the Claude Code target generates import-only CLAUDE.md files by default or only for versions that cannot read AGENTS.md. | Only when declared. | `PRINCIPLES.md` §2.5 |
