@@ -193,7 +193,8 @@ TABLE = [
     ("rm -rf build", "judge", "fs-project-delete"),
     ("rm -rf ./build/cache", "judge", "fs-project-delete"),
     ("rm -rf \"$DIR\"", "judge", "fs-variable"),
-    ("cd /somewhere/else && rm -rf build", "judge", "fs-after-cd"),
+    ("cd /somewhere/else && rm -rf build", "ask", "fs-outside"),
+    ("cd $SOMEVAR && rm -rf build", "judge", "fs-after-cd"),
     ("rm -rf .", "ask", "fs-project"),
     ("rm -rf .git", "ask", "fs-git"),
     ("rm -rf data/raw", "ask", "fs-protected"),
@@ -598,6 +599,73 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(classify("oc get secret -A", adapter=ad, root=self.root)["decision"], "ask")
         self.assertEqual(classify("oc -n demo-app delete pod x", adapter=ad, root=self.root)["decision"], "ask")
         self.assertEqual(classify("git push --force origin main", adapter=ad, root=self.root)["decision"], "block")
+
+    def cd_classify(self, cmd: str, home: Path | None = None) -> dict:
+        with mock.patch.object(Path, "home", return_value=home or Path("/home/u")):
+            return classify(cmd, adapter=self.ad, root=self.root)
+
+    def test_a_cd_into_the_home_folder_reads_later_relative_paths_there(self) -> None:
+        for cmd in ("cd ~/.omp/agent && rm -rf -- skills/x ./sessions/y", "cd $HOME/.omp/agent && rm -rf skills/x",
+                    "cd '~' && rm -rf skills/x", "cd && rm -rf skills/x", "cd ~ ; rm -rf skills/x", "Set-Location $env:USERPROFILE; Remove-Item -Recurse skills/x"):
+            with self.subTest(cmd=cmd):
+                res = self.cd_classify(cmd)
+                self.assertEqual(res["decision"], "ask", res)
+                self.assertIn("fs-outside", res["rules"])
+        res = self.cd_classify("cd ~/.omp/agent && rm -rf -- skills/x")
+        self.assertTrue(any("/home/u/.omp/agent/skills/x" in r for r in res["reasons"]), res["reasons"])
+
+    def test_a_cd_to_an_absolute_folder_outside_the_project_asks(self) -> None:
+        for cmd in ("cd /c/Users/u && rm -rf x", "cd C:/Users/u && rm -rf x", "cd C:\\Users\\u && rm -rf x", "cd /d C:\\Users\\u && rm -rf x", "cd /home/u && rm -rf x"):
+            with self.subTest(cmd=cmd):
+                res = self.cd_classify(cmd)
+                self.assertEqual(res["decision"], "ask", res)
+                self.assertIn("fs-outside", res["rules"])
+
+    def test_a_cd_into_a_project_subfolder_keeps_the_delete_inside_the_project(self) -> None:
+        res = self.cd_classify("cd sub && rm -rf x")
+        self.assertEqual((res["decision"], res["rules"]), ("judge", ["fs-project-delete"]), res)
+        self.assertEqual([f["obj"] for f in res["findings"]], ["sub/x"], res)
+        res = self.cd_classify(f"cd {(self.root / 'sub').as_posix()} && rm -rf ../data/raw/x")
+        self.assertEqual((res["decision"], res["rules"]), ("ask", ["fs-protected"]), res)
+
+    def test_a_protected_path_reached_through_its_parent_still_asks(self) -> None:
+        for cmd in ("cd data && rm -rf raw", "cd data/raw && rm -rf ./x", "pushd data; rm -rf raw"):
+            with self.subTest(cmd=cmd):
+                res = self.cd_classify(cmd)
+                self.assertEqual((res["decision"], res["rules"]), ("ask", ["fs-protected"]), res)
+
+    def test_a_cd_that_leaves_and_returns_is_read_as_the_project_again(self) -> None:
+        res = self.cd_classify("cd /somewhere && cd " + self.root.as_posix() + " && rm -rf build")
+        self.assertEqual((res["decision"], res["rules"]), ("judge", ["fs-project-delete"]), res)
+
+    def test_a_cd_to_the_temp_folder_keeps_deletes_there_allowed(self) -> None:
+        tmp = Path(tempfile.gettempdir()).as_posix()
+        self.assertEqual(self.cd_classify(f"cd {tmp} && rm -rf x")["decision"], "allow")
+        self.assertEqual(self.cd_classify(f"cd {tmp}/a/b && rm -rf ../x")["decision"], "allow")
+
+    def test_a_cd_it_cannot_resolve_sends_relative_deletes_to_the_judge(self) -> None:
+        for cmd in ("cd $SOMEVAR && rm -rf x", "cd \"$(mktemp -d)\" && rm -rf x", "cd `pwd` && rm -rf x", "cd - && rm -rf x", "cd ~other && rm -rf x",
+                    "cd %TEMP% && rm -rf x", "popd && rm -rf x", "pushd && rm -rf x", "cd $X && cd sub && rm -rf x"):
+            with self.subTest(cmd=cmd):
+                res = self.cd_classify(cmd)
+                self.assertEqual((res["decision"], res["rules"]), ("judge", ["fs-after-cd"]), res)
+
+    def test_an_absolute_delete_ignores_the_folder_and_popd_restores_it(self) -> None:
+        self.assertEqual(self.cd_classify("cd $X && rm -rf /somewhere/x")["rules"], ["fs-outside"])
+        res = self.cd_classify("pushd /somewhere && popd && rm -rf build")
+        self.assertEqual((res["decision"], res["rules"]), ("judge", ["fs-project-delete"]), res)
+
+    def test_a_manifest_is_read_from_the_folder_the_cd_reached(self) -> None:
+        sub = self.root / "manifests"
+        sub.mkdir(exist_ok=True)
+        (sub / "foreign.yaml").write_text("kind: Deployment\nmetadata:\n  name: x\n  namespace: other\n", encoding="utf-8")
+        cli = "oc"
+        apply = f"{cli} -n demo-app apply -f foreign.yaml"
+        res = classify(f"cd manifests && {apply}", adapter=self.ad, root=self.root)
+        self.assertEqual((res["decision"], res["rules"]), ("ask", ["k8s-foreign-write"]), res)
+        res = classify(f"cd $SOMEVAR && {apply}", adapter=self.ad, root=self.root)  # unknown folder: the file is unreadable
+        self.assertEqual((res["decision"], res["rules"]), ("judge", ["k8s-owned-write"]), res)
+        self.assertIn("cannot read", " ".join(res["reasons"]))
 
     def test_decision_names_the_owner_from_the_adapter(self) -> None:
         self.assertEqual(classify("oc delete pod x", adapter=self.ad, root=self.root)["owner"], "the demo owner")
