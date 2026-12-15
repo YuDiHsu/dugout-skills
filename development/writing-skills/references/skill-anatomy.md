@@ -30,6 +30,12 @@
 - Only what the skill reads. A field no step uses is removed.
 - Projects fill it once; the skill says what to do when a field is empty (discover it, then ask once).
 
+## Sources (maintainers only)
+- `references/sources.md` holds one table, `Claim | Source | Checked` (template: `assets/sources-template.md`; rules: PRINCIPLES §5). Collect it while writing: every recommendation the skill makes gets a row with a primary URL, or `house convention (PRINCIPLES §x.y)` when nothing outside the repository backs it.
+- Write a date in `Checked` only after reading the source again for that claim; otherwise write `unverified`.
+- Never link or mention it from the skill's own SKILL.md or references (this guide is the exception): it must not be loaded while the skill is used. The skills repository's `check_sources.py` script lists old and `unverified` rows; validation fails on a missing or malformed file.
+- Revising a skill: re-read the sources of the claims you touch, then fix the claim and the date in the same change.
+
 ## Scripts
 - Python standard library, a module docstring that doubles as `--help`, explicit `encoding="utf-8"` on every text read, write and subprocess pipe, forward slashes in paths written to files.
 - Exit codes documented: 0 success, 1 a finding, 2 usage or precondition error.
@@ -40,5 +46,6 @@
 - Description: what plus when, under the limit, no project tokens; `evals/triggers.json` present and its requests pass.
 - Project adapter paragraph present and standard; adapter template complete.
 - Steps have success checks; report-back section present.
-- References resolve and are pointed to from the body.
+- References resolve and are pointed to from the body (except `sources.md`).
+- `references/sources.md` present; every row has a URL or `house convention` and a date or `unverified`; SKILL.md does not mention it.
 - Validator and test installs pass; dry run activated the skill from a plain request.

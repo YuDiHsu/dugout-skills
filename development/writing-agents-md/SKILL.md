@@ -58,7 +58,7 @@ omp's task subagents drop every context file named `AGENTS.md` but still receive
       - id: omp-rules-current
         name: .omp/RULES.md matches AGENTS.md
         entry: <project python> .agents/skills/writing-agents-md/scripts/compile_rules.py check AGENTS.md
-        language: system
+        language: unsupported  # pre-commit 4.4.0 or later; older versions: system
         files: ^(AGENTS\.md|\.omp/RULES\.md)$
         pass_filenames: false
   ```
@@ -76,7 +76,7 @@ Start short: the entry command, the red lines, the skills list. Then let the fil
       - id: instructions-size
         name: instruction files within the size cap
         entry: <project python> .agents/skills/writing-agents-md/scripts/check_instructions_size.py --chain-max-bytes <cap>
-        language: system
+        language: unsupported  # pre-commit 4.4.0 or later; older versions: system
         files: (^|/)AGENTS\.md$
   ```
 

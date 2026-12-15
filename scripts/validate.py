@@ -23,7 +23,10 @@ a SKILL.md it checks:
     `errors=`) need `encoding=`; an explicit `encoding=None` is the locale default and counts as missing. A call with
     `*args`/`**kwargs`, or with a mode that is not a string literal, is not judged (the runtime check in AGENTS.md
     covers it).
-  - `evals/` (trigger requests, checked by scripts/check_triggers.py) is an allowed top-level folder of a skill.
+  - `evals/` (trigger requests, checked by scripts/check_triggers.py) is an allowed top-level folder of a skill;
+  - `references/sources.md` exists with a `Claim | Source | Checked` table whose rows each have a URL or `house
+    convention` and a date or `unverified` (PRINCIPLES §5, same check as scripts/check_sources.py), and SKILL.md does
+    not mention sources.md. The stale and unreachable-URL report is `scripts/check_sources.py`, not this script.
 
 Exit status: 0 all skills valid (warnings may print), 1 problems found, 2 usage error.
 
@@ -34,12 +37,16 @@ Denylist file: one token per line, `#` starts a comment, matching is case-insens
 from __future__ import annotations
 import argparse
 import ast
+import datetime
 import py_compile
 import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_sources  # noqa: E402
 
 ALLOWED_KEYS = {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -286,6 +293,9 @@ def validate_skill(skill_md: Path, root: Path, opts: argparse.Namespace, deny: l
         err("SKILL.md: missing `Needs from the adapter` list")
     if not (skill_dir / "assets" / "adapter-template.md").is_file():
         err("missing assets/adapter-template.md")
+
+    # Sources: references/sources.md lists every claim's source (PRINCIPLES §5); the stale report is `scripts/check_sources.py`.
+    errors += [f"{rel}: {problem}" for problem in check_sources.load_skill(skill_dir, datetime.date.today())[1]]
 
     # Files: top-level layout, denylist, references.
     allowed_top = {"SKILL.md", "references", "scripts", "assets", "evals"}

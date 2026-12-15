@@ -168,6 +168,15 @@ Scripts: `scripts/tool.py`.
 """
 
 
+SOURCES_MD = """\
+# Sources
+
+| Claim | Source | Checked |
+| :--- | :--- | :--- |
+| Demo claim | house convention (PRINCIPLES §1.1) | 2026-12-16 |
+"""
+
+
 class ValidateEndToEnd(unittest.TestCase):
     """Run validate.py on a throw-away repository so the check is wired into the skill and repository scans."""
 
@@ -180,6 +189,8 @@ class ValidateEndToEnd(unittest.TestCase):
         (skill / "assets").mkdir()
         (skill / "SKILL.md").write_text(SKILL_MD, encoding="utf-8")
         (skill / "assets" / "adapter-template.md").write_text("# Adapter\n", encoding="utf-8")
+        (skill / "references").mkdir()
+        (skill / "references" / "sources.md").write_text(SOURCES_MD, encoding="utf-8")
         self.skill = skill
         (self.root / "scripts").mkdir()
 
@@ -196,6 +207,28 @@ class ValidateEndToEnd(unittest.TestCase):
         (self.skill / "scripts" / "tool.py").write_text('open("f", encoding="utf-8")\nopen("g", "rb")\n', encoding="utf-8")
         r = self.run_validate()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_missing_sources_file_fails_validation(self):
+        (self.skill / "scripts" / "tool.py").write_text("pass\n", encoding="utf-8")
+        (self.skill / "references" / "sources.md").unlink()
+        r = self.run_validate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("cat/demo: missing references/sources.md", r.stderr)
+
+    def test_malformed_sources_row_fails_validation(self):
+        (self.skill / "scripts" / "tool.py").write_text("pass\n", encoding="utf-8")
+        (self.skill / "references" / "sources.md").write_text(SOURCES_MD + "| Bad row | the vendor docs | someday |\n", encoding="utf-8")
+        r = self.run_validate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("cat/demo: references/sources.md: line 6: Source has neither a URL", r.stderr)
+        self.assertIn("line 6: Checked must be YYYY-MM-DD or `unverified`", r.stderr)
+
+    def test_skill_md_that_links_sources_fails_validation(self):
+        (self.skill / "scripts" / "tool.py").write_text("pass\n", encoding="utf-8")
+        (self.skill / "SKILL.md").write_text(SKILL_MD + "\nSources: [list](references/sources.md).\n", encoding="utf-8")
+        r = self.run_validate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("SKILL.md must not mention sources.md", r.stderr)
 
     def test_skill_script_without_encoding_fails_validation(self):
         (self.skill / "scripts" / "tool.py").write_text('import pathlib\n\nx = pathlib.Path("f").read_text()\n', encoding="utf-8")
