@@ -101,7 +101,7 @@ class CheckChangelogTest(unittest.TestCase):
         self.assertIn(needle, r.stderr)
 
     def test_help(self) -> None:
-        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0)
         self.assertIn("--changelog", r.stdout)
 
@@ -114,7 +114,7 @@ class CheckChangelogTest(unittest.TestCase):
     def test_default_files_in_cwd(self) -> None:
         (self.dir / "CHANGELOG.md").write_text(CHANGELOG, encoding="utf-8")
         (self.dir / "ROADMAP.md").write_text(ROADMAP, encoding="utf-8")
-        r = subprocess.run([sys.executable, str(SCRIPT)], cwd=self.dir, capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT)], cwd=self.dir, capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_missing_title(self) -> None:
@@ -212,10 +212,10 @@ class CheckChangelogTest(unittest.TestCase):
 
     # --- usage ---
     def test_missing_file_exits_2(self) -> None:
-        r = subprocess.run([sys.executable, str(SCRIPT), "--changelog", str(self.dir / "none.md")], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--changelog", str(self.dir / "none.md")], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 2)
         self.assertIn("file not found", r.stderr)
-        r = subprocess.run([sys.executable, str(SCRIPT)], cwd=self.dir, capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT)], cwd=self.dir, capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 2)
 
     def test_bad_choice_exits_2(self) -> None:

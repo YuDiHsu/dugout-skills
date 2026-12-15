@@ -17,12 +17,13 @@ This repository holds portable agent skills, grouped in top-level category folde
 - No hand-written CLAUDE.md or other harness file here; AGENTS.md is the single instruction source (PRINCIPLES §2.5).
 
 ## Validate before committing
-- `python scripts/validate.py` must exit 0 (layout, front matter, name equals folder, description and body size, denylist, references and principles citations, scripts answer `--help`).
+- `python scripts/validate.py` must exit 0 (layout, front matter, name equals folder, description and body size, denylist, references and principles citations, scripts answer `--help`, every bundled `*.py` names its text encoding: `open()` in text mode, `read_text()`, `write_text()`, `TextIOWrapper()` and text-mode `subprocess` calls carry `encoding=`, an explicit `encoding=None` does not count; PRINCIPLES §3.5).
 - `python scripts/install.py user --dry-run --target <temp folder>` and `python scripts/install.py project <temp project> --dry-run --allow-uncommitted` must exit 0. Never install into the real `~/.agents/skills` while testing; use a temporary `--target`.
 - `python scripts/check_triggers.py` must exit 0: each skill's `evals/triggers.json` (5-8 requests that must find it, 3-5 near-misses from a sibling) is ranked lexically against all descriptions. It is a cheap offline proxy, not the harness's matching; fix a miss by adding the missing user word to the description, never by dropping the request. `--report` prints without failing. Add `evals/triggers.json` with every new skill and re-run after changing any description.
 - After changing INSTALL.md or `scripts/install.py`, run INSTALL.md's steps against a temporary folder.
-- `python scripts/test_check_triggers.py` and `python scripts/test_install.py` must pass after changing the scripts.
+- `python scripts/test_check_triggers.py`, `python scripts/test_install.py` and `python scripts/test_validate.py` must pass after changing the scripts.
 - A skill that ships tests (`scripts/test_*.py`) must pass them after any change to the skill: run each with `python <path>` (standard library `unittest`, exits 0 on success).
+- Run every skill test on Python 3.10+ with `python -X warn_default_encoding -W error::EncodingWarning <path>` and with `PYTHONWARNDEFAULTENCODING=1 PYTHONWARNINGS=error::EncodingWarning` set in the environment, so the interpreters the tests start are held to the same rule: a text read or write that relies on the locale encoding (PEP 597 `EncodingWarning`) fails the test. This catches what the static check cannot see: `Path.open()`, code a test generates and runs, and calls with `*args` or `**kwargs`. Python 3.15 made UTF-8 the default (PEP 686), but bundled scripts support 3.9+, so they still pass `encoding=`.
 - Adding a skill: create the folder, front matter, adapter template, principles citation, `evals/triggers.json`; add it to the tables in INSTALL.md and README.md.
 
 ## Git

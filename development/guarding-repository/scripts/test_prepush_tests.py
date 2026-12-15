@@ -207,7 +207,7 @@ class CommandLineTests(RepoCase):
     def test_the_path_line_comes_first_and_dry_run_runs_nothing(self):
         head = self.push("src/app.py")
         marker = self.root / "ran.txt"
-        cmd = f'python -c "open(r\'{marker}\', \'w\').close()"'
+        cmd = f'python -c "open(r\'{marker}\', \'w\', encoding=\'utf-8\').close()"'
         code, out = self.run_cli("--dry-run", "--command", cmd, head=head)
         self.assertEqual(code, 0)
         self.assertTrue(out.startswith("PREPUSH path=full"), out)
@@ -227,7 +227,7 @@ class CommandLineTests(RepoCase):
 
     def test_fast_passes_the_fast_arguments_and_full_does_not(self):
         probe = self.root / "args.txt"
-        cmd = f"python -c \"import sys; open(r'{probe}', 'w').write(' '.join(sys.argv[1:]))\""
+        cmd = f"python -c \"import sys; open(r'{probe}', 'w', encoding='utf-8').write(' '.join(sys.argv[1:]))\""
         head = self.push("src/app.py")
         code, _ = self.run_cli("--command", cmd, "--slow-paths", "infra/*", "--fast-args", '-m "not slow"', head=head)
         self.assertEqual((code, probe.read_text(encoding="utf-8")), (0, "-m not slow"))

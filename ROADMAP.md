@@ -56,14 +56,6 @@ What is left to do, in priority order inside each section. No dates. A finished 
 - Depends on: Compile validator; a project that needs it.
 - Docs: `PRINCIPLES.md` (§2.1, §2.2).
 
-### Encoding check in validation
-- Status: Not started
-- Goal: the explicit UTF-8 rule for bundled scripts is enforced by a tool, not by wording.
-- Deliverables: a validate.py check that flags text reads, writes and subprocess pipes without an explicit encoding.
-- Done when: validation fails on a bundled script that omits the encoding.
-- Depends on: none.
-- Docs: `PRINCIPLES.md` (§2.7, §3.5), `scripts/validate.py`.
-
 ## Owner decisions
 
 | Decision needed | Default in use | Source |

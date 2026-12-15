@@ -47,7 +47,7 @@ class SkillsLockTest(unittest.TestCase):
         return subprocess.run([sys.executable, str(SCRIPT), "--project", str(self.root), *extra], capture_output=True, text=True, encoding="utf-8")
 
     def test_help(self) -> None:
-        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0)
         self.assertIn("--allow-unlocked", r.stdout)
 
@@ -120,7 +120,7 @@ class SkillsLockTest(unittest.TestCase):
     def test_default_project_is_cwd(self) -> None:
         self.skill("alpha")
         self.pinned("alpha")
-        r = subprocess.run([sys.executable, str(SCRIPT)], cwd=self.root, capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT)], cwd=self.root, capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stdout)
 
 

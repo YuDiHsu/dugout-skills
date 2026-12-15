@@ -37,7 +37,7 @@ class CommitMsgTest(unittest.TestCase):
         self.assertIn(needle, r.stderr)
 
     def test_help(self) -> None:
-        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0)
         self.assertIn("--max-summary", r.stdout)
 
@@ -86,7 +86,7 @@ class CommitMsgTest(unittest.TestCase):
         self.assertRejected("feat: add a thing\nbody right away\n", "second line must be blank")
 
     def test_usage_errors_exit_2(self) -> None:
-        r = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 2)
         r = self.run_msg("feat: x\n", "--summary-script", "klingon")
         self.assertEqual(r.returncode, 2)
