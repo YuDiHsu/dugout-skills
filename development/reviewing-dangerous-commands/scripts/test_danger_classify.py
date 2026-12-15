@@ -344,7 +344,7 @@ TABLE = [
     ("psql -c 'DROP TABLE x'", "judge", "sql-destructive"),
     ("kubectl apply -f - <<EOF\nkind: ConfigMap\nmetadata:\n  name: x\n  namespace: other\nEOF", "ask", None),
     # SQL keywords count only as whole words; a keyword in a name or an option value is not a verb either
-    ("uv run python scripts/job_submit.py manifests/job/docproc.yaml -- vec-drop --setting eg2-768-001 --confirm <collection> --run-id drop-001", "allow", None),
+    ("uv run python scripts/job_submit.py jobs/indexer.yaml -- vec-drop --setting vec-001 --confirm <collection> --run-id drop-001", "allow", None),
     ("psql -c 'select 1' -v name=vec-drop", "allow", None),
     # verb position for tools the classifier does not model: option values and names are data
     ("mytool run --run-id drop-001", "allow", None),
@@ -423,8 +423,8 @@ KNOWN_WITH_DELETE_WORDS = [
 ]
 # the owner-approved project command; the project lists its launcher prefix in allow and asks by its own rule
 VEC_DROP = (
-    "uv run python scripts/job_submit.py manifests/job/docproc.yaml -- vec-drop --setting eg2-768-001"
-    " --confirm lakehouse_lab_chunk_embeddinggemma2_768_001 --run-id drop-001"
+    "uv run python scripts/job_submit.py jobs/indexer.yaml -- vec-drop --setting vec-001"
+    " --confirm demo_chunks_v1 --run-id drop-001"
 )
 PROJECT = {
     "unknown_tools": {"allow": ["uv run python scripts/job_submit.py"]},
@@ -1632,7 +1632,7 @@ class PatternSyncTests(unittest.TestCase):
         sql_part = re.compile(dc.JUDGE, re.I)
         prefilter_part = re.compile(dc.PREFILTER, re.I)
         names = (
-            "uv run python scripts/job_submit.py manifests/job/docproc.yaml -- vec-drop --setting eg2-768-001 --confirm <collection> --run-id drop-001",
+            "uv run python scripts/job_submit.py jobs/indexer.yaml -- vec-drop --setting vec-001 --confirm <collection> --run-id drop-001",
             "mytool vec-drop x", "mytool drop-active x", "docker run --cap-drop ALL img", "mytool no-drop x",
             "mytool my_drop x", "mytool dropbox x", "mytool re-truncate x", "mytool vec-delete from x",
             "mytool auto-update x set y", "mytool re-call x system.y",
@@ -1915,7 +1915,7 @@ class ExtensionTests(unittest.TestCase):
         self.assertEqual(out[1], {"input": {"command": f"# {dc.APPROVED}\n{again}"}})
         self.assertTrue(out[2]["block"])
         stored = json.loads((self.tmp / dc.GRANTS_REL).read_text(encoding="utf-8"))["grants"]
-        self.assertEqual([(g["rule"], g["obj"], g["session"]) for g in stored], [("vec-drop-ask", "job_submit.py manifests/job/docproc.yaml -- vec-drop", "s1")])
+        self.assertEqual([(g["rule"], g["obj"], g["session"]) for g in stored], [("vec-drop-ask", "job_submit.py jobs/indexer.yaml -- vec-drop", "s1")])
 
     def test_without_a_grant_ttl_the_yes_is_not_remembered(self) -> None:
         out = self.run_ext([
