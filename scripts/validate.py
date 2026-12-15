@@ -16,7 +16,13 @@ a SKILL.md it checks:
   - principles: the root PRINCIPLES.md exists; each SKILL.md links `references/PRINCIPLES.md` (a virtual path: the
     installer copies PRINCIPLES.md there) and cites the sections it relies on as §N.M, all of which must exist;
   - every `scripts/*.py` compiles and answers `--help` with exit status 0 (skip with --no-run-scripts) and is
-    mentioned in SKILL.md.
+    mentioned in SKILL.md;
+  - every bundled `*.py` (a skill's `scripts/` and `assets/`, and this repository's `scripts/`) names its text encoding
+    (PRINCIPLES §3.5): `open()` / `io.open()` in text mode, `Path.read_text()` / `write_text()`, `io.TextIOWrapper()`,
+    and `subprocess.run/call/check_call/check_output/Popen` in text mode (`text=True`, `universal_newlines=True` or
+    `errors=`) need `encoding=`; an explicit `encoding=None` is the locale default and counts as missing. A call with
+    `*args`/`**kwargs`, or with a mode that is not a string literal, is not judged (the runtime check in AGENTS.md
+    covers it).
   - `evals/` (trigger requests, checked by scripts/check_triggers.py) is an allowed top-level folder of a skill.
 
 Exit status: 0 all skills valid (warnings may print), 1 problems found, 2 usage error.
@@ -26,8 +32,8 @@ Denylist file: one token per line, `#` starts a comment, matching is case-insens
 """
 
 from __future__ import annotations
-
 import argparse
+import ast
 import py_compile
 import re
 import subprocess
@@ -109,6 +115,92 @@ def parse_principles(path: Path) -> dict[int, int] | None:
         elif current and re.match(r"^\d+\. ", line):
             sections[current] += 1
     return sections
+
+
+SUBPROCESS_FUNCS = {"run", "call", "check_call", "check_output", "Popen"}
+
+
+def _kwarg(call: ast.Call, name: str) -> ast.keyword | None:
+    return next((k for k in call.keywords if k.arg == name), None)
+
+
+def _has_encoding(call: ast.Call, position: int | None) -> bool:
+    """True when the call passes a non-None encoding by keyword or at `position` (None: keyword only)."""
+    kw = _kwarg(call, "encoding")
+    if kw is not None:
+        return not (isinstance(kw.value, ast.Constant) and kw.value.value is None)
+    if position is not None and len(call.args) > position:
+        arg = call.args[position]
+        return not (isinstance(arg, ast.Constant) and arg.value is None)
+    return False
+
+
+def _truthy_flag(call: ast.Call, name: str) -> bool:
+    kw = _kwarg(call, name)
+    return kw is not None and not (isinstance(kw.value, ast.Constant) and not kw.value.value)
+
+
+def _text_mode(call: ast.Call) -> bool:
+    """True when the open() mode is a string literal without `b`; the default mode is text."""
+    mode = _kwarg(call, "mode")
+    node = mode.value if mode is not None else (call.args[1] if len(call.args) > 1 else None)
+    if node is None:
+        return True
+    return isinstance(node, ast.Constant) and isinstance(node.value, str) and "b" not in node.value
+
+
+def check_encoding(path: Path, root: Path) -> list[str]:
+    """Return `path:line: <call> without encoding=` for every text I/O call in one Python file that omits the encoding."""
+    try:
+        tree = ast.parse(path.read_bytes(), filename=str(path))
+    except (SyntaxError, ValueError):
+        return []  # compile errors are reported by the script check
+    rel = path.relative_to(root).as_posix()
+    sub_modules: set[str] = set()  # names bound to the subprocess module
+    sub_funcs: dict[str, str] = {}  # local name -> subprocess function
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            sub_modules.update((a.asname or a.name) for a in node.names if a.name == "subprocess")
+        elif isinstance(node, ast.ImportFrom) and node.module == "subprocess":
+            sub_funcs.update({(a.asname or a.name): a.name for a in node.names if a.name in SUBPROCESS_FUNCS})
+    problems: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if any(isinstance(a, ast.Starred) for a in node.args) or any(k.arg is None for k in node.keywords):
+            continue
+        func = node.func
+        attr = func.attr if isinstance(func, ast.Attribute) else None
+        base = func.value.id if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) else None
+        label = ""
+        if (isinstance(func, ast.Name) and func.id == "open") or (attr == "open" and base == "io"):
+            if _text_mode(node) and not _has_encoding(node, 3):
+                label = "open(...)"
+        elif attr in ("read_text", "write_text"):
+            if not _has_encoding(node, 0 if attr == "read_text" else 1):
+                label = f"{attr}()"
+        elif (isinstance(func, ast.Name) and func.id == "TextIOWrapper") or attr == "TextIOWrapper":
+            if not _has_encoding(node, 1):
+                label = "TextIOWrapper(...)"
+        else:
+            name = sub_funcs.get(func.id) if isinstance(func, ast.Name) else (attr if base in sub_modules and attr in SUBPROCESS_FUNCS else None)
+            if name and not _has_encoding(node, None):
+                errors_kw = _kwarg(node, "errors")
+                text_mode = _truthy_flag(node, "text") or _truthy_flag(node, "universal_newlines") or errors_kw is not None
+                if text_mode:
+                    label = f"subprocess.{name}(...)"
+        if label:
+            problems.append(f"{rel}:{node.lineno}: {label} without encoding=")
+    return sorted(problems, key=lambda p: int(p.split(":")[1]))
+
+
+def check_encoding_tree(folder: Path, root: Path) -> list[str]:
+    problems: list[str] = []
+    if folder.is_dir():
+        for path in sorted(folder.rglob("*.py")):
+            if not any(part in SKIP_DIRS for part in path.parts):
+                problems += check_encoding(path, root)
+    return problems
 
 
 def path_exists(skill_dir: Path, target: Path) -> bool:
@@ -223,6 +315,8 @@ def validate_skill(skill_md: Path, root: Path, opts: argparse.Namespace, deny: l
                         errors.append(f"{path.relative_to(root).as_posix()}:{no}: referenced path `{target}` does not exist in the skill")
 
     # Scripts.
+    for sub in ("scripts", "assets"):
+        errors += check_encoding_tree(skill_dir / sub, root)
     for script in sorted((skill_dir / "scripts").glob("*.py")) if (skill_dir / "scripts").is_dir() else []:
         srel = script.relative_to(root).as_posix()
         if f"scripts/{script.name}" not in text:
@@ -297,6 +391,9 @@ def main() -> int:
         print(f"{'FAIL' if errors else 'ok  '} {label}")
         all_errors += errors
         all_warns += warns
+    repo_scripts = check_encoding_tree(root / "scripts", root)
+    print(f"{'FAIL' if repo_scripts else 'ok  '} scripts (encoding)")
+    all_errors += repo_scripts
     for w in all_warns:
         print(f"warning: {w}", file=sys.stderr)
     if all_errors:

@@ -34,7 +34,7 @@ class SecretsTest(unittest.TestCase):
         self.git("commit", "-q", "-m", "base")
 
     def git(self, *args: str) -> None:
-        subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=str(self.root), env=GIT_ENV, capture_output=True, text=True, check=True)
+        subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=str(self.root), env=GIT_ENV, capture_output=True, text=True, encoding="utf-8", check=True)
 
     def write(self, rel: str, text: str) -> None:
         p = self.root / rel
@@ -56,7 +56,7 @@ class SecretsTest(unittest.TestCase):
         self.assertIn(needle, r.stderr)
 
     def test_help(self) -> None:
-        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0)
         self.assertIn("--exclude", r.stdout)
 
@@ -103,7 +103,7 @@ class SecretsTest(unittest.TestCase):
         self.assertEqual(self.stage_hook("tools/hooks/h.txt", text, "--exclude", "tools/hooks/*").returncode, 0)
 
     def test_usage_error_exits_2(self) -> None:
-        r = subprocess.run([sys.executable, str(SCRIPT), "--bogus"], cwd=str(self.root), capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--bogus"], cwd=str(self.root), capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 2)
 
 

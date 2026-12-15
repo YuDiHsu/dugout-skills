@@ -1,0 +1,224 @@
+"""Tests for the encoding check in scripts/validate.py (standard library unittest; run: python scripts/test_validate.py)."""
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import validate  # noqa: E402
+
+VALIDATE = Path(__file__).resolve().parent / "validate.py"
+
+# Source that must be flagged: (source of one statement, expected label).
+FLAGGED = [
+    ('open("f")', "open(...)"),
+    ('open("f", "r")', "open(...)"),
+    ('open("f", mode="w")', "open(...)"),
+    ('open("f", "w", newline="")', "open(...)"),
+    ('open("f", encoding=None)', "open(...)"),
+    ('open("f", "r", -1, None)', "open(...)"),
+    ('io.open("f")', "open(...)"),
+    ('p.read_text()', "read_text()"),
+    ('p.read_text(errors="replace")', "read_text()"),
+    ('p.read_text(encoding=None)', "read_text()"),
+    ('p.write_text("x")', "write_text()"),
+    ('p.write_text("x", newline="")', "write_text()"),
+    ('p.write_text("x", encoding=None)', "write_text()"),
+    ('io.TextIOWrapper(buf)', "TextIOWrapper(...)"),
+    ('TextIOWrapper(buf, line_buffering=True)', "TextIOWrapper(...)"),
+    ('io.TextIOWrapper(buf, encoding=None)', "TextIOWrapper(...)"),
+    ('subprocess.run(cmd, text=True)', "subprocess.run(...)"),
+    ('subprocess.run(cmd, capture_output=True, universal_newlines=True)', "subprocess.run(...)"),
+    ('subprocess.check_output(cmd, text=True)', "subprocess.check_output(...)"),
+    ('subprocess.check_call(cmd, text=True)', "subprocess.check_call(...)"),
+    ('subprocess.call(cmd, text=True)', "subprocess.call(...)"),
+    ('subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)', "subprocess.Popen(...)"),
+    ('subprocess.run(cmd, text=True, encoding=None)', "subprocess.run(...)"),
+    ('subprocess.run(cmd, errors="replace")', "subprocess.run(...)"),
+    ('subprocess.run(cmd, text=flag)', "subprocess.run(...)"),
+]
+
+# Source that is allowed.
+ALLOWED = [
+    'open("f", "rb")',
+    'open("f", mode="wb")',
+    'open("f", "r+b")',
+    'open("f", encoding="utf-8")',
+    'open("f", "w", encoding="utf-8", newline="")',
+    'open("f", "r", -1, "utf-8")',
+    'io.open("f", "rb")',
+    'io.open("f", encoding="utf-8")',
+    'p.read_text(encoding="utf-8")',
+    'p.read_text("utf-8")',
+    'p.write_text("x", encoding="utf-8")',
+    'p.write_text("x", "utf-8")',
+    'io.TextIOWrapper(buf, encoding="utf-8")',
+    'io.TextIOWrapper(buf, "utf-8")',
+    'subprocess.run(cmd)',
+    'subprocess.run(cmd, capture_output=True)',
+    'subprocess.run(cmd, text=False)',
+    'subprocess.run(cmd, text=True, encoding="utf-8")',
+    'subprocess.run(cmd, universal_newlines=True, encoding="utf-8")',
+    'subprocess.run(cmd, encoding="utf-8", errors="replace")',
+    'subprocess.check_output(cmd, text=True, encoding="utf-8")',
+    'subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, encoding="utf-8")',
+    # Not judged: the arguments are not visible, or the call is not one of the checked functions.
+    'open("f", mode)',
+    'open(*args)',
+    'open("f", **options)',
+    'p.read_text(**options)',
+    'subprocess.run(cmd, text=True, **options)',
+    'webbrowser.open("https://example.org")',
+    'archive.open("member")',
+    'runner.run(cmd, text=True)',
+    'json.loads(text)',
+]
+
+
+class CheckEncoding(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def check(self, source: str, name: str = "s.py") -> list:
+        path = self.root / name
+        path.write_text(textwrap.dedent(source), encoding="utf-8")
+        return validate.check_encoding(path, self.root)
+
+    def test_each_flagged_call_is_reported_with_path_line_and_call(self):
+        for stmt, label in FLAGGED:
+            with self.subTest(stmt):
+                self.assertEqual(self.check(f"import subprocess\nimport io\n\n{stmt}\n"), [f"s.py:4: {label} without encoding="])
+
+    def test_each_allowed_form_passes(self):
+        for stmt in ALLOWED:
+            with self.subTest(stmt):
+                self.assertEqual(self.check(f"import subprocess\nimport io\n\n{stmt}\n"), [])
+
+    def test_calls_inside_functions_and_nested_expressions_are_found(self):
+        problems = self.check(
+            """
+            from pathlib import Path
+
+            def load(p):
+                with open(p) as f:
+                    return [line for line in f] + Path(p).read_text().splitlines()
+            """
+        )
+        self.assertEqual(problems, ["s.py:5: open(...) without encoding=", "s.py:6: read_text() without encoding="])
+
+    def test_multiline_call_reports_its_first_line(self):
+        problems = self.check(
+            """
+            import subprocess
+
+            subprocess.run(
+                ["git", "status"],
+                capture_output=True,
+                text=True,
+            )
+            """
+        )
+        self.assertEqual(problems, ["s.py:4: subprocess.run(...) without encoding="])
+
+    def test_subprocess_aliases_and_direct_imports(self):
+        self.assertEqual(self.check("import subprocess as sp\nsp.run(c, text=True)\n"), ["s.py:2: subprocess.run(...) without encoding="])
+        self.assertEqual(self.check("from subprocess import check_output as co\nco(c, text=True)\n"), ["s.py:2: subprocess.check_output(...) without encoding="])
+        self.assertEqual(self.check("from subprocess import run\nrun(c, text=True, encoding='utf-8')\n"), [])
+        self.assertEqual(self.check("import sp\nsp.run(c, text=True)\n"), [])  # a module that is not subprocess
+
+    def test_file_that_does_not_parse_is_left_to_the_compile_check(self):
+        self.assertEqual(self.check("open('f'\n"), [])
+
+    def test_problems_are_sorted_by_line(self):
+        problems = self.check("a = open('x')\nb = open('y', 'rb')\nc = open('z')\n")
+        self.assertEqual([p.split(":")[1] for p in problems], ["1", "3"])
+
+    def test_tree_scan_skips_cache_folders_and_reports_relative_posix_paths(self):
+        (self.root / "scripts" / "__pycache__").mkdir(parents=True)
+        (self.root / "scripts" / "__pycache__" / "x.py").write_text("open('f')\n", encoding="utf-8")
+        (self.root / "scripts" / "sub").mkdir()
+        (self.root / "scripts" / "sub" / "y.py").write_text("open('f')\n", encoding="utf-8")
+        self.assertEqual(validate.check_encoding_tree(self.root / "scripts", self.root), ["scripts/sub/y.py:1: open(...) without encoding="])
+        self.assertEqual(validate.check_encoding_tree(self.root / "absent", self.root), [])
+
+
+SKILL_MD = """\
+---
+name: demo
+description: "Does demo things. Use when testing the validator."
+---
+
+# Demo
+
+Principles: [PRINCIPLES](references/PRINCIPLES.md) §1.1.
+
+## Project adapter
+
+Read `.agents/adapters/demo/adapter.md` and every AGENTS.md from the project root down to the folders it will change.
+
+Needs from the adapter: nothing.
+
+Scripts: `scripts/tool.py`.
+"""
+
+
+class ValidateEndToEnd(unittest.TestCase):
+    """Run validate.py on a throw-away repository so the check is wired into the skill and repository scans."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "PRINCIPLES.md").write_text("# P\n\n## 1. One\n\n1. a\n2. b\n", encoding="utf-8")
+        skill = self.root / "cat" / "demo"
+        (skill / "scripts").mkdir(parents=True)
+        (skill / "assets").mkdir()
+        (skill / "SKILL.md").write_text(SKILL_MD, encoding="utf-8")
+        (skill / "assets" / "adapter-template.md").write_text("# Adapter\n", encoding="utf-8")
+        self.skill = skill
+        (self.root / "scripts").mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_validate(self):
+        return subprocess.run(
+            [sys.executable, str(VALIDATE), "--root", str(self.root), "--no-run-scripts", "--denylist", str(self.root / "none.txt"), "--deny", "zzz-nothing"],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+
+    def test_clean_repository_passes(self):
+        (self.skill / "scripts" / "tool.py").write_text('open("f", encoding="utf-8")\nopen("g", "rb")\n', encoding="utf-8")
+        r = self.run_validate()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_skill_script_without_encoding_fails_validation(self):
+        (self.skill / "scripts" / "tool.py").write_text('import pathlib\n\nx = pathlib.Path("f").read_text()\n', encoding="utf-8")
+        r = self.run_validate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("cat/demo/scripts/tool.py:3: read_text() without encoding=", r.stderr)
+
+    def test_skill_test_file_and_asset_are_checked_too(self):
+        (self.skill / "scripts" / "tool.py").write_text("pass\n", encoding="utf-8")
+        (self.skill / "scripts" / "test_tool.py").write_text("import subprocess\nsubprocess.run(['x'], text=True)\n", encoding="utf-8")
+        (self.skill / "assets" / "hook.py").write_text("open('f', 'w')\n", encoding="utf-8")
+        r = self.run_validate()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("cat/demo/scripts/test_tool.py:2: subprocess.run(...) without encoding=", r.stderr)
+        self.assertIn("cat/demo/assets/hook.py:1: open(...) without encoding=", r.stderr)
+
+    def test_repository_script_without_encoding_fails_validation(self):
+        (self.skill / "scripts" / "tool.py").write_text("pass\n", encoding="utf-8")
+        (self.root / "scripts" / "helper.py").write_text("open('f')\n", encoding="utf-8")
+        r = self.run_validate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("scripts/helper.py:1: open(...) without encoding=", r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -48,7 +48,7 @@ class LicensesTest(unittest.TestCase):
         return str(f)
 
     def test_help(self) -> None:
-        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0)
         self.assertIn("--requirements", r.stdout)
 

@@ -34,7 +34,7 @@ class GuardrailsTest(unittest.TestCase):
         self.git("commit", "-q", "-m", "base")
 
     def git(self, *args: str) -> None:
-        subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=str(self.root), env=GIT_ENV, capture_output=True, text=True, check=True)
+        subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=str(self.root), env=GIT_ENV, capture_output=True, text=True, encoding="utf-8", check=True)
 
     def write(self, rel: str, text: str) -> None:
         p = self.root / rel
@@ -53,7 +53,7 @@ class GuardrailsTest(unittest.TestCase):
         self.assertIn(needle, r.stderr)
 
     def test_help(self) -> None:
-        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0)
         self.assertIn("--tests-dir", r.stdout)
 

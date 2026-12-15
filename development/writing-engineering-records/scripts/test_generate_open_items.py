@@ -45,7 +45,7 @@ class OpenItemsTest(unittest.TestCase):
         )
 
     def test_help(self) -> None:
-        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0)
         self.assertIn("--records", r.stdout)
 
@@ -100,7 +100,7 @@ class OpenItemsTest(unittest.TestCase):
         self.assertIn("no record files matched", r.stderr)
 
     def test_missing_required_option_exits_2(self) -> None:
-        r = subprocess.run([sys.executable, str(SCRIPT), "--records", "x"], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--records", "x"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 2)
 
 

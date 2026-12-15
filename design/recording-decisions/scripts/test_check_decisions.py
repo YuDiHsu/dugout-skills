@@ -61,7 +61,7 @@ class DecisionsTest(unittest.TestCase):
         self.put("D002-second.md", record("D002", "Second", status="proposed", decided=""))
 
     def test_help(self) -> None:
-        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0)
         self.assertIn("--dir", r.stdout)
 
@@ -173,14 +173,14 @@ class DecisionsTest(unittest.TestCase):
         self.assertIn("gaps in the id sequence: D002", r.stderr)
 
     def test_missing_dir_exits_2(self) -> None:
-        r = subprocess.run([sys.executable, str(SCRIPT), "--dir", str(self.root / "nope")], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--dir", str(self.root / "nope")], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 2)
         self.assertIn("is not a directory", r.stderr)
 
     # --- immutability (git baseline) ---
     def git(self, *args: str) -> None:
         subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=str(self.root), env=GIT_ENV,
-                       capture_output=True, text=True, check=True)
+                       capture_output=True, text=True, encoding="utf-8", check=True)
 
     def committed_repo(self) -> None:
         if shutil.which("git") is None:

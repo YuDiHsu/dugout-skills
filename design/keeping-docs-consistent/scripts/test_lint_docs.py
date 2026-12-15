@@ -42,7 +42,7 @@ class LintDocsTest(unittest.TestCase):
         p.write_text(text, encoding="utf-8")
 
     def test_help(self) -> None:
-        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0)
         self.assertIn("--rules", r.stdout)
 
@@ -139,7 +139,7 @@ class LintDocsTest(unittest.TestCase):
         r = run(self.root, {"roots": ["docs"], "retired_terms": [{"term": "x"}]})
         self.assertEqual(r.returncode, 2)
         self.assertIn("reason", r.stderr)
-        r = subprocess.run([sys.executable, str(SCRIPT), "--rules", str(self.root / "absent.json")], capture_output=True, text=True)
+        r = subprocess.run([sys.executable, str(SCRIPT), "--rules", str(self.root / "absent.json")], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 2)
 
 
