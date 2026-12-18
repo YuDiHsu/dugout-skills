@@ -31,6 +31,8 @@ git -C <REPO> pull --ff-only                                         # when it a
 ```
 Success: `git -C <REPO> rev-parse HEAD` prints a 40-character hash, and `<REPO>/PRINCIPLES.md` and `<REPO>/INSTALL.md` exist.
 
+To install a released version instead of the newest `main`, check out its tag first: `git -C <REPO> checkout --detach vX.Y.Z` (releases and their notes: https://github.com/YuDiHsu/package-skills/releases; what changed in each: `CHANGELOG.md`). A project pin records the commit either way.
+
 Optional integrity check: `python <REPO>/scripts/validate.py` exits 0 and prints `validation passed: N skill(s)`, N being the number of skills in the repository.
 
 ## 2. Install at the user level
