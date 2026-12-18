@@ -42,7 +42,8 @@ Added: new capability or document. Changed: existing behaviour or rule differs. 
 2. Insert `## [x.y.z] - YYYY-MM-DD` directly under an empty `## [Unreleased]` and move the sections under it.
 3. Update the link references: `[Unreleased]` compares the new tag with the branch head; each release links its compare or tag URL.
 4. Run the lint, tag the commit that holds the cut, commit.
-5. A wrong release is never deleted or rewritten: mark its heading `[YANKED]` and say what to use instead in an entry of the next release.
+5. When the project is hosted on a platform with releases (GitHub, Gitea, GitLab), publish a release for the tag with that version's changelog section as notes; the adapter names the command.
+6. A wrong release is never deleted or rewritten: mark its heading `[YANKED]` and say what to use instead in an entry of the next release.
 
 ## What the version means
 The adapter names the public interface: whatever other code, data or people depend on. Take the highest that applies; examples in [references/versioning.md](references/versioning.md).
