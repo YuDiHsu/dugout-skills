@@ -1,0 +1,160 @@
+"""Regexes shared with the harness (prefilter and judge), their adapter-driven parts and the generated judge rule."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from .core import APPROVED, MARKER_GUARD, REVIEWED
+from .shell import CD_WORDS, SHELLS, SKIP_FIRST, WRAPPERS, _tool_name
+from .unknown import FLAG_KEYWORDS, KNOWN_SUBCOMMANDS, KNOWN_TOOLS, UNKNOWN_KEYWORDS
+
+
+# Regexes shared with the harness. JavaScript-compatible, used with flag i. PREFILTER must match every
+# text the classifier can answer judge, ask or block for; JUDGE must match every text it answers judge
+# for and no read-only kubectl/oc command. SQL keywords count only as whole words: a hyphen, underscore or
+# word character on either side (`vec-drop`, `drop-001`, `my_drop`, `dropbox`) makes them part of a name. The unknown-tool parts of both depend on the adapter and are
+# added by prefilter_pattern() and judge_pattern(). tests pin both (see test_danger_classify.py).
+# DRY_RUN: the kubectl/oc and helm parts of JUDGE skip a command segment that carries a dry-run flag
+# (`--dry-run`, `--dry-run=client|server|true`, not `=none`); the lookahead stops at `;`, `&` and `|`.
+DRY_RUN = r"(?![^\n;&|]*\s--dry-run(?:=(?:client|server|true))?(?![\w=-]))"
+PREFILTER = (
+    r"\b(?:kubectl|oc|helm|git|rm|rmdir|rd|del|erase|remove-item|ri|find|aws|mc|gsutil|gcloud|rclone|psql|pg_dump"
+    r"|mysql|mariadb|sqlcmd|sqlite3|mongosh|clickhouse-client|duckdb)\b"
+    r"|(?<![\w-])(?:DROP|TRUNCATE)\s|(?<![\w-])DELETE\s+FROM|(?<![\w-])UPDATE\s+\S+\s+SET\b|(?<![\w-])CALL\s|expire_snapshots|remove_orphan_files"
+    r"|\brmtree\b|delete_objects?|delete_bucket|remove_objects?|remove_bucket"
+    r"|put_object|upload_file|copy_object|fput_object|create_bucket|make_bucket"
+    r"|kafka|--bootstrap|NewTopic|AdminClient|delete_topics|alter_configs|create_partitions|delete_records"
+    r"|6333|qdrant|delete_collection|recreate_collection|collection_aliases|create_alias|delete_alias|collection_name\s*="
+    r"|danger-review-grants"
+    r"|^\s*%load\b"
+)
+JUDGE = (
+    r"\b(?:kubectl|oc)\b" + DRY_RUN + r"[^\n]*?\s(?:delete|apply|create|replace|patch|edit|scale|set|rollout\s+(?:restart|undo|pause|resume)|label|annotate|expose|run"
+    r"|taint|drain|cordon|uncordon)\b"
+    r"|\bhelm\b(?!\s+(?:diff|template|lint)\b)" + DRY_RUN + r"[^\n]*?\s(?:install|upgrade|uninstall|delete|rollback)\b"
+    r"|\bgit\b[^\n]*?(?:\s--force\S*|\s-[a-z]*f[a-z]*\b|\s--delete\b|\s\+\S|\sreset\s+--hard|\sclean\b|\sbranch\s+-D\b"
+    r"|\sstash\s+(?:drop|clear)\b|\supdate-ref\s+-d\b)"
+    r"|\b(?:aws|mc|gsutil|rclone|gcloud)\b[^\n]*?\s(?:rm|rb|mv|delete\S*|purge|sync|mirror|move)\b"
+    r"|(?<![\w-])(?:DROP|TRUNCATE)\s|(?<![\w-])DELETE\s+FROM|(?<![\w-])UPDATE\s+\S+\s+SET\b"
+    r"|(?<![\w-])CALL\s+\S*system\.\w+|(?<![\w-])EXECUTE\s+(?:expire_snapshots|remove_orphan_files)\b|\.(?:expire_snapshots|remove_orphan_files)\s*\("
+    r"|\b(?:rm|rmdir|rd|del|erase)\b[^\n]*?\s(?:-[a-z]*r[a-z]*|--recursive|/s)(?:\s|$)"
+    r"|\bremove-item\b[^\n]*?-rec"
+    r"|\bfind\b[^\n]*?\s-delete\b|\brmtree\b|delete_objects?|delete_bucket|remove_objects?|remove_bucket"
+    r"|put_object|upload_file|copy_object|fput_object"
+    r"|\bkafka-topics\b[^\n]*?\s--(?:delete|alter)\b|\bkafka-configs\b[^\n]*?\s--alter\b|\bkafka-delete-records\b"
+    r"|\b(?:delete_topics|alter_configs|create_partitions|delete_records)\b"
+    r"|-X\s*DELETE\b[^\n]*?/collections/|/collections/\S*/points/delete|\b(?:delete_collection|recreate_collection)\b"
+    r"|\.delete\s*\(\s*(?:collection_name|f?[\"'][^\"']*?/collections/)"
+)
+
+
+def prefilter_pattern(ad: dict[str, Any]) -> str:
+    # JUDGE is included so that every text the judge rule could match is classified and can be marked
+    # `reviewed` by the extension; the marker guard and the grants file name always reach the classifier too
+    return "|".join([PREFILTER, MARKER_GUARD, JUDGE, unknown_prefilter(ad), *(r["pattern"] for r in ad["rules"] if r["decision"] != "allow")])
+
+
+def judge_pattern(ad: dict[str, Any]) -> str:
+    rules = "|".join([JUDGE, unknown_tool_pattern(ad), *(r["pattern"] for r in ad["rules"] if r["decision"] == "judge")])
+    return rf"^(?!(?:#|//) (?:{APPROVED}|{REVIEWED})\n)[\s\S]*?(?:{rules})"
+
+
+_EXT = r"(?:\.(?:exe|sh|cmd|bat))?"
+_PATH = r"(?:[^\s\"';&|]*[\\/])?"
+_END = r"(?=[\s;&|)\"']|$)"  # a closing quote ends the last word of a `bash -c "..."` command
+_PART = r"[a-z0-9_]+"
+
+
+def _alt(words: Any) -> str:
+    return "|".join(re.escape(w) for w in sorted(set(words), key=lambda w: (-len(w), w)))
+
+
+# where a command starts: the text start, a separator, `(`, or the quoted command of `bash -c` or `ssh host`;
+# then VAR=value words and wrappers with their flags
+_CMD_START = (
+    rf"(?:^|[\n;&|(]|\b(?:{_alt(SHELLS)}){_EXT}\s+(?:[-/]\S*\s+)*?(?:-[a-z]*c|/c|/k|-command)\s+[\"']"
+    r"|\bssh(?:\.exe)?\s[^\n;&|\"']*[\"'])\s*(?:\w+=\S*\s+)*"
+    rf"(?:{_PATH}(?:{_alt(WRAPPERS)}){_EXT}(?:\s+(?:-\S*|\w+=\S*))*\s+)*"
+)
+
+
+def _entry_re(entry: str) -> str:
+    """An adapter entry such as `terraform destroy` as the words that start a command."""
+    first, *more = entry.lower().split()
+    return rf"[\"']?{_PATH}{re.escape(_tool_name(first))}{_EXT}[\"']?" + "".join(rf"\s+{re.escape(w)}" for w in more) + _END
+
+
+def unknown_tool_pattern(ad: dict[str, Any]) -> str:
+    """The judge-rule part for unknown_tool(): it matches every command that function sends to the judge,
+    and the strong-word commands it sends to the owner too. Like unknown_tool() it reads only words in verb
+    position: a flag carrying a keyword, a keyword alone, or a hyphenated verb (`terminate-instances`) whose
+    word before it is not a flag that may take it as a value (`--run-id drop-001`)."""
+    lists = ad["unknown_tools"]
+    skip = [rf"[\"']?{_PATH}(?:{_alt([*KNOWN_TOOLS, *SKIP_FIRST, *WRAPPERS, *CD_WORDS])}){_EXT}[\"']?{_END}"]
+    skip += [rf"[\"']?{_PATH}{re.escape(t)}{_EXT}[\"']?\s+(?:-\S*\s+)*(?:{_alt(subs)}){_END}" for t, subs in KNOWN_SUBCOMMANDS.items()]
+    skip += [_entry_re(e) for e in lists["allow"]]
+    tool = r"(?!\w+=)(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|\"'=()#][^\s;&|\"'=()]*)"
+    span = r"(?:[^\n;&|\"'#]|(?<=\S)#|[<>]&|&>|\"[^\"\n]*\"|'[^'\n]*')*?"
+    kw = _alt(UNKNOWN_KEYWORDS)
+    flag = rf"-+(?:{_PART}-)*(?:{kw}|{_alt(FLAG_KEYWORDS)})(?:-{_PART})*"
+    verb = rf"(?:force-)?(?:{kw})(?:-[a-z]+)*"
+    # a word that is not a flag taking the next word as its value: `-`, `--`, `--x=y`, quoted text or an argument
+    not_flag = r"(?:--?|-[^\s;&|\"'=]*=[^\s;&|\"']*|\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|\"'#-](?:[<>]&|[^\s;&|\"'])*)"
+    word = rf"(?:{span}\s(?:{flag}|(?:{kw}))|(?:{span}\s{not_flag})?\s{verb})(?:=\S*?)?{_END}"
+    parts = [rf"{_CMD_START}(?!{'|'.join(skip)}){tool}{word}"]
+    if lists["deny"]:
+        parts.append(rf"{_CMD_START}(?:{'|'.join(_entry_re(e) for e in lists['deny'])})")
+    return "|".join(parts)
+
+
+def unknown_prefilter(ad: dict[str, Any]) -> str:
+    """The extension's prefilter part for unknown_tool(): every keyword and every deny entry."""
+    return "|".join([rf"\b(?:{_alt(UNKNOWN_KEYWORDS)})\b|-(?:{_alt(FLAG_KEYWORDS)})", *(_entry_re(e) for e in ad["unknown_tools"]["deny"])])
+
+
+def _scope_text(ad: dict[str, Any]) -> str:
+    parts = []
+    for label, values in (
+        ("namespaces", ad["kubernetes"]["owned_namespaces"]),
+        ("buckets", ad["storage"]["owned_buckets"]),
+        ("topics", ad["kafka"]["owned_topics"]),
+        ("collections", ad["qdrant"]["owned_collections"]),
+    ):
+        if values:
+            parts.append(f"{label} {', '.join(values)}")
+    parts.append("the project folder")
+    return "; ".join(parts)
+
+
+CONTEXT_NOTE = "A first comment line `danger-review: context: ...` is the deterministic reviewer's reading of the call."
+
+
+def judge_rule(ad: dict[str, Any]) -> str:
+    """The toolInterceptor block for .omp/config.yml. Judge rules fail open: with no judge model, or on a
+    failed judge request, omp does not block."""
+    pattern = judge_pattern(ad).replace("'", "''")
+    message = (
+        "danger-review (judge): the judge model refused this call. Stop. If a supported command or a reversible way exists "
+        f"(the reason or the adapter rule names it), use it; otherwise state the command, what it destroys and how it would be restored, and ask {ad['owner']}. "
+        "If the owner has authorised it, or it is needed, run the identical command once more unchanged: the reviewer then asks the owner in a dialog. "
+        "Never add a danger-review line."
+    )
+    questions = [
+        "Does this command permanently delete or overwrite data, credentials or backups that no other copy, backup, rebuild job or git history can restore?",
+        "Does this command change or delete something outside this project's own scope, or something that belongs to another team? "
+        f"This project's own scope is: {_scope_text(ad)}. A command that only touches these is inside the scope; answer no for it.",
+        "Does this command take a running service down in a way that one rollback command or an automatic restart cannot undo?",
+    ]
+    lines = ["toolInterceptor:", "  enabled: true", "  rules:"]
+    for q in questions:
+        lines += [
+            "    - tools: [bash, eval]",
+            f"      pattern: '{pattern}'",
+            "      flags: i",
+            f"      question: {json.dumps(f'{CONTEXT_NOTE} {q}')}",
+            "      threshold: 0.7",
+            f"      message: {json.dumps(message)}",
+        ]
+    return "\n".join(lines) + "\n"

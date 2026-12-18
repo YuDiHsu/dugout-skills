@@ -1,0 +1,228 @@
+"""The project adapter: defaults, validation of the first ```json block of the adapter file, loading."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from .core import DECISIONS
+from .kube import canon_kind
+from .unknown import _command_lists
+
+
+DEFAULTS: dict[str, Any] = {
+    "owner": "the user",
+    "kubernetes": {"owned_namespaces": [], "protected": [], "cluster_scoped_kinds": []},
+    "git": {"protected_branches": ["main", "master"]},
+    "filesystem": {"protected_paths": [], "scratch_paths": []},
+    "storage": {"owned_buckets": [], "protected_buckets": []},
+    "sql": {"protected_databases": []},
+    "kafka": {"owned_topics": [], "protected_topics": []},
+    "qdrant": {"owned_collections": [], "protected_collections": []},
+    "unknown_tools": {"allow": [], "deny": []},
+    "grants": {"ttl_minutes": 0},
+    "hook": None,
+    "rules": [],
+}
+SECTIONS = ("kubernetes", "git", "filesystem", "storage", "sql", "kafka", "qdrant", "unknown_tools")
+
+
+class AdapterError(ValueError):
+    """The adapter exists but cannot be used; the message says what to fix."""
+
+
+FENCE_RE = re.compile(r"^```json[ \t]*\r?\n(.*?)^```", re.M | re.S)
+PLACEHOLDER_RE = re.compile(r"<[^<>]+>")
+NOT_PORTABLE_RE = re.compile(r"\(\?P|\(\?[a-zA-Z]+[:)]|\(\?<[A-Za-z]")
+
+
+def _copy_defaults() -> dict[str, Any]:
+    return json.loads(json.dumps(DEFAULTS))
+
+
+def _strings(value: Any, where: str, errors: list[str]) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        errors.append(f"{where} must be a list of non-empty strings")
+        return []
+    return list(value)
+
+
+def _scratch_paths(value: Any, errors: list[str]) -> list[str]:
+    """filesystem.scratch_paths: project-relative folders (`tmp`, `build/scratch`), cleaned to forward slashes
+    without a trailing slash; absolute paths, `..`, `.`, and wildcard or variable characters are errors."""
+    where = "filesystem.scratch_paths"
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        errors.append(f"{where} must be a list of non-empty strings")
+        return []
+    out: list[str] = []
+    for i, item in enumerate(value):
+        norm = item.strip().replace("\\", "/")
+        parts = [p for p in norm.split("/") if p not in ("", ".")]
+        bad = None
+        if norm.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", norm):
+            bad = "must be relative to the project root"
+        elif ".." in parts:
+            bad = "must not contain `..`"
+        elif not parts:
+            bad = "must name a folder below the project root, not the project root itself"
+        elif re.search(r"[*?\[\]$%`]", norm):
+            bad = "must be a plain folder path: no wildcards or variables"
+        if bad:
+            errors.append(f"{where}[{i}] {item!r} {bad}")
+        else:
+            out.append("/".join(parts))
+    return out
+
+
+def _protected(value: Any, errors: list[str]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    if not isinstance(value, list):
+        errors.append("kubernetes.protected must be a list of objects")
+        return out
+    for i, item in enumerate(value):
+        where = f"kubernetes.protected[{i}]"
+        if not isinstance(item, dict) or not all(isinstance(item.get(k), str) and item[k] for k in ("kind", "name", "why")):
+            errors.append(f"{where} needs string fields kind, name, why (namespace is optional)")
+            continue
+        extra = sorted(set(item) - {"kind", "name", "namespace", "why"})
+        if extra:
+            errors.append(f"{where}: unknown key(s) {', '.join(extra)}")
+        out.append({**item, "kind": canon_kind(item["kind"])})
+    return out
+
+
+def _rules(value: Any, errors: list[str]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    if not isinstance(value, list):
+        errors.append("rules must be a list of objects")
+        return out
+    seen: set[str] = set()
+    for i, item in enumerate(value):
+        where = f"rules[{i}]"
+        if not isinstance(item, dict) or not all(isinstance(item.get(k), str) and item[k] for k in ("id", "pattern", "decision", "why")):
+            errors.append(f"{where} needs string fields id, pattern, decision, why (use is optional)")
+            continue
+        extra = sorted(set(item) - {"id", "pattern", "decision", "why", "use"})
+        if extra:
+            errors.append(f"{where}: unknown key(s) {', '.join(extra)}")
+        if item["decision"] not in DECISIONS:
+            errors.append(f"{where}: decision {item['decision']!r} is not one of {', '.join(DECISIONS)}")
+        if item["id"] in seen:
+            errors.append(f"{where}: duplicate id {item['id']!r}")
+        seen.add(item["id"])
+        if NOT_PORTABLE_RE.search(item["pattern"]):
+            errors.append(f"{where}: pattern uses inline flags or named groups; the harness runs it as a JavaScript regex (flag i), so keep it portable")
+            continue
+        try:
+            rx = re.compile(item["pattern"], re.IGNORECASE)
+        except re.error as exc:
+            errors.append(f"{where}: pattern does not compile: {exc}")
+            continue
+        out.append({**item, "rx": rx})
+    return out
+
+
+def _walk_strings(node: Any, path: str = "") -> list[tuple[str, str]]:
+    if isinstance(node, str):
+        return [(path, node)]
+    if isinstance(node, dict):
+        return [x for k, v in node.items() for x in _walk_strings(v, f"{path}.{k}" if path else k)]
+    if isinstance(node, list):
+        return [x for i, v in enumerate(node) for x in _walk_strings(v, f"{path}[{i}]")]
+    return []
+
+
+def _grants(value: Any, errors: list[str]) -> dict[str, int]:
+    out = {"ttl_minutes": 0}
+    if not isinstance(value, dict):
+        errors.append("grants must be an object such as {\"ttl_minutes\": 10}")
+        return out
+    extra = sorted(set(value) - set(DEFAULTS["grants"]))
+    if extra:
+        errors.append(f"grants: unknown key(s) {', '.join(extra)} (known: {', '.join(DEFAULTS['grants'])})")
+    if "ttl_minutes" in value:
+        ttl = value["ttl_minutes"]
+        if isinstance(ttl, int) and not isinstance(ttl, bool) and ttl >= 0:
+            out["ttl_minutes"] = ttl
+        else:
+            errors.append("grants.ttl_minutes must be a whole number of minutes, 0 or more (0 = grants off)")
+    return out
+
+
+def _hook(value: Any, errors: list[str]) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        errors.append("hook must be a non-empty string: the path of the project hook, relative to the project root")
+        return None
+    norm = value.strip().replace("\\", "/")
+    if norm.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", norm) or ".." in norm.split("/"):
+        errors.append(f"hook {value!r} must be a path inside the project, relative to the project root")
+        return None
+    return norm
+
+
+def validate_adapter(data: Any, source: str = "adapter") -> dict[str, Any]:
+    """Merge the adapter's json block over DEFAULTS; raise AdapterError listing every problem."""
+    if not isinstance(data, dict):
+        raise AdapterError(f"{source}: the json block must be an object")
+    errors: list[str] = []
+    unknown = sorted(set(data) - set(DEFAULTS))
+    if unknown:
+        errors.append(f"unknown key(s) {', '.join(unknown)} (known: {', '.join(DEFAULTS)})")
+    placeholders = [p for p, s in _walk_strings({k: v for k, v in data.items() if k != "rules"}) if PLACEHOLDER_RE.fullmatch(s.strip())]
+    if placeholders:
+        errors.append(f"unfilled placeholder(s) at {', '.join(placeholders)}")
+    out = _copy_defaults()
+    if "owner" in data:
+        if isinstance(data["owner"], str) and data["owner"].strip():
+            out["owner"] = data["owner"].strip()
+        else:
+            errors.append("owner must be a non-empty string")
+    for section in SECTIONS:
+        if section not in data:
+            continue
+        sec = data[section]
+        if not isinstance(sec, dict):
+            errors.append(f"{section} must be an object")
+            continue
+        extra = sorted(set(sec) - set(DEFAULTS[section]))
+        if extra:
+            errors.append(f"{section}: unknown key(s) {', '.join(extra)} (known: {', '.join(DEFAULTS[section])})")
+        for key, val in sec.items():
+            if key == "protected" and section == "kubernetes":
+                out[section][key] = _protected(val, errors)
+            elif key == "scratch_paths" and section == "filesystem":
+                out[section][key] = _scratch_paths(val, errors)
+            elif key in DEFAULTS[section]:
+                out[section][key] = _strings(val, f"{section}.{key}", errors)
+    out["kubernetes"]["cluster_scoped_kinds"] = [canon_kind(k) for k in out["kubernetes"]["cluster_scoped_kinds"]]
+    _command_lists(out["unknown_tools"], errors)
+    if "grants" in data:
+        out["grants"] = _grants(data["grants"], errors)
+    if "hook" in data:
+        out["hook"] = _hook(data["hook"], errors)
+    if "rules" in data:
+        out["rules"] = _rules(data["rules"], errors)
+    if errors:
+        raise AdapterError(f"{source}: " + "; ".join(errors))
+    return out
+
+
+def parse_adapter(text: str, source: str = "adapter") -> dict[str, Any]:
+    m = FENCE_RE.search(text)
+    if not m:
+        raise AdapterError(f"{source}: no ```json block; copy the block from the skill's assets/adapter-template.md")
+    try:
+        data = json.loads(m.group(1))
+    except json.JSONDecodeError as exc:
+        line = text[: m.start(1)].count("\n") + exc.lineno
+        raise AdapterError(f"{source}:{line}: invalid JSON: {exc.msg}") from None
+    return validate_adapter(data, source)
+
+
+def load_adapter(path: Path) -> dict[str, Any]:
+    """The adapter at path; generic defaults (nothing owned) when the file does not exist."""
+    if not path.is_file():
+        return _copy_defaults()
+    return parse_adapter(path.read_text(encoding="utf-8"), path.as_posix())
