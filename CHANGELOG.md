@@ -61,6 +61,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - PRINCIPLES.md moved to the repository root and applies to every category; scripts discover any top-level category folder.
 
 ### Fixed
+- CI: the denylist step counted and masked the comment line of the `DENYLIST` secret as a token (`10 token(s)` for 9); `#` lines are now skipped, as `validate.py` does.
 - `scripts/test_check_triggers.py`: the fake model appended every call to one file from parallel processes, and on Windows a line could be lost (`2 != 3` on the Windows CI runner); each call now writes its own file.
 - reviewing-dangerous-commands: after the split into `dc_rules`, a project hook that used the classifier's `_own_cli_text` failed with an AttributeError, and every call the hook saw went to the owner. The helper is public as `own_cli_text`, the names a hook may use are listed in `references/rules.md` ("Project hook") and a test keeps the entry exporting them.
 - `scripts/install.py`, `check_decisions.py` and `generate_open_items.py` failed on Python 3.9 (`Path.write_text(newline=)` exists only from 3.10), although the scripts promise 3.9+; they now write bytes. The same call in six test files is replaced. Found by the new Python 3.9 CI job.
