@@ -42,7 +42,7 @@ Copy the scripts into the project's hook folder (hooks must work on machines wit
 5. Optional, working tree shared by several agents: copy `precommit_snapshot.py` and its tests and run `precommit_snapshot.py install --env <adapter environment>` after `pre-commit install` (re-run it after every `pre-commit install -f`, which overwrites the hook). Test as in the testing reference; success is a concurrent edit to an unstaged file surviving a commit byte for byte while the hooks saw the staged content.
 6. Run `pre-commit run --all-files`; fix real findings in the code, not in the hook.
 7. Optional agent rule: copy `assets/omp-rules/git-safety.md` into the agent's rules folder and test one blocked and one allowed command. For review of every kind of risky command (reads versus writes, owned scope, a judge model), use `reviewing-dangerous-commands` instead of growing this rule.
-8. Record in the adapter what hooks cannot cover (they run locally and can be skipped); server-side protection is the owner's decision.
+8. Record in the adapter what hooks cannot cover (they run locally and can be skipped); server-side protection is the owner's decision. What to propose and how to check it, including CODEOWNERS syntax per platform: [references/server-side.md](references/server-side.md).
 
 ## Rules
 - In a working tree shared by several agents, install `precommit_snapshot.py` so the hooks run on a snapshot of the index; commit through the harness as usual. Why: [references/scripts.md](references/scripts.md), Why the snapshot hook exists.
