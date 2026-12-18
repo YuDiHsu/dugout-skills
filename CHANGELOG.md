@@ -6,6 +6,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 - setting-up-project-env: lint and format tool examples per language (`references/lint-format-tools.md`: Python Ruff for both, JavaScript and TypeScript Biome or ESLint with Prettier, Go, Rust, PowerShell), pointed to from section 3, with sources.
+- guarding-repository: `references/server-side.md`, what server-side protection to propose and how to check it: branch protection, CODEOWNERS only when more than one party approves, the pattern syntax per platform (GitHub gitignore-style, last match wins; Gitea 28.4 anchored regular expressions, every matching line applies, an author-only line is waived), and a test pull request to confirm the requested reviewers, because invalid lines are skipped silently. Pointed to from step 8.
 
 ## [0.1.0] - 2026-12-18
 
