@@ -13,6 +13,7 @@
     "Add a new item to the game data files and regenerate the catalogue.",
     "Draft the quest dialogue for the blacksmith NPC.",
     "Record the decision that the level cap is 60.",
-    "Update the schema validator after I renamed a content field."
+    "Update the schema validator after I renamed a content field.",
+    "Rename the monster id in monsters.json and fix the schema that lists it."
   ]
 }

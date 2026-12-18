@@ -7,12 +7,14 @@
     "Set up my new workstation so the development environment reproduces what runs in the cluster.",
     "Which package manager and lock file should this repository use?",
     "Add .gitignore, .editorconfig and a changelog to a new repository.",
-    "How do I make my laptop match production for this Django app?"
+    "How do I make my laptop match production for this Django app?",
+    "We deploy on Python 3.10 in the container but I develop on 3.12; how do I make my environment match the runtime version?"
   ],
   "should_not_trigger": [
     "Write the pre-commit hook that blocks secrets and checks commit messages.",
     "The Microsoft Store python stub opens when I run python; fix my script.",
     "Update the roadmap for next quarter.",
-    "Write a pull request description."
+    "Write a pull request description.",
+    "Make the pre-push hook run only the tests for the folders that changed."
   ]
 }

@@ -7,12 +7,14 @@
     "Correct the acceptance result in the record for step 2 and log the revision.",
     "List the unverified items with their follow-up actions.",
     "Update the status of the open items after the fix.",
-    "Write up the results of step 5 for the client."
+    "Write up the results of step 5 for the client.",
+    "Step 4 passed all acceptance checks except two; write up what is known and what is still open."
   ],
   "should_not_trigger": [
     "Record the owner's decision on the retention period as an ADR.",
     "Write a handoff for the next session; jobs are still running.",
     "Update the roadmap item to done and add a changelog line.",
-    "Split the docs folder into tutorials and reference."
+    "Split the docs folder into tutorials and reference.",
+    "Write the status update for my manager about what the team did on Tuesday and Wednesday."
   ]
 }

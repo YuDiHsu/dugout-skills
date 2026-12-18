@@ -7,12 +7,14 @@
     "The context has been compacted many times; write a handoff before we switch model.",
     "Hand this work over to another agent and list which files the other agent owns.",
     "新的對話要接手，請寫交接檔，說明哪些沒驗證。",
-    "I am running out of context; summarize what to do next for the new chat."
+    "I am running out of context; summarize what to do next for the new chat.",
+    "I have to leave in ten minutes and the migration is half applied; make sure whoever continues knows where I stopped."
   ],
   "should_not_trigger": [
     "Write the engineering record for the step we just finished.",
     "Record our decision in an ADR.",
     "Add a changelog entry and update the roadmap.",
-    "Write an AGENTS.md for the repository."
+    "Write an AGENTS.md for the repository.",
+    "Write up what we did and decided this week for my manager."
   ]
 }

@@ -7,12 +7,14 @@
     "I am publishing a skill through a pull request; name and label it the way the repository expects.",
     "Run glab mr create for the contract change, then relabel it.",
     "File a bug report on the upstream repository.",
-    "Make a PR for this change."
+    "Make a PR for this change.",
+    "I found a bug in an upstream library while doing this task; file it there with the right labels."
   ],
   "should_not_trigger": [
     "Make a pre-commit hook that rejects commit messages that are not Conventional Commits.",
     "Record the decision to adopt Conventional Commits as an ADR.",
     "Write a handoff file for the next session.",
-    "Add the changelog entry for this change."
+    "Add the changelog entry for this change.",
+    "Review this diff and tell me whether the logic is correct before I merge it."
   ]
 }

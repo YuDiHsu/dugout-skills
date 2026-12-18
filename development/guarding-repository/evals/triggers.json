@@ -7,12 +7,16 @@
     "Add a check that rejects new lint suppressions and deleted tests.",
     "Block agents from using --no-verify and force-push.",
     "I am adding a dependency; check its licence in a hook.",
-    "Stop people from committing API keys."
+    "Stop people from committing API keys.",
+    "A teammate committed a private key last week; make sure that cannot happen again.",
+    "CI passes but my pre-push hook takes twenty minutes; only test what changed."
   ],
   "should_not_trigger": [
     "Set up the Python version, lock file and formatter for a new project.",
     "Review this command before it runs: rm -rf on a cluster namespace.",
     "Open a pull request with the correct title and labels.",
-    "Why does my PowerShell script fail on Windows when I chain commands?"
+    "Why does my PowerShell script fail on Windows when I chain commands?",
+    "My PowerShell hook script fails with a parse error on && ; why?",
+    "The formatter version differs between my laptop and the CI image because the lock file is out of date; fix the environment."
   ]
 }

@@ -13,6 +13,8 @@
     "Write an AGENTS.md for this repository.",
     "Write the pull request title for publishing the skill.",
     "Set up pre-commit hooks that run the validator.",
-    "Reorganise the folders in the docs tree."
+    "Reorganise the folders in the docs tree.",
+    "Write the in-game description for the Fireball skill of the mage class.",
+    "Which hooks should my repository have to block secrets?"
   ]
 }
