@@ -210,6 +210,22 @@ def check_encoding_tree(folder: Path, root: Path) -> list[str]:
     return problems
 
 
+README_SKILL_LINK = re.compile(r"\]\(([^)\s]+)/SKILL\.md\)")
+
+
+def check_readme_guide(root: Path, skills: list[Path]) -> list[str]:
+    """README.md links every skill's SKILL.md exactly once and links no skill that does not exist."""
+    readme = root / "README.md"
+    if not readme.is_file():
+        return []
+    linked = README_SKILL_LINK.findall(readme.read_text(encoding="utf-8"))
+    present = {s.parent.relative_to(root).as_posix() for s in skills}
+    errors = [f"README.md: skill guide lacks {p} (add a row linking {p}/SKILL.md)" for p in sorted(present - set(linked))]
+    errors += [f"README.md: skill guide links {p}/SKILL.md, which does not exist" for p in sorted(set(linked) - present)]
+    errors += [f"README.md: skill guide links {p}/SKILL.md more than once" for p in sorted({p for p in linked if linked.count(p) > 1})]
+    return errors
+
+
 def path_exists(skill_dir: Path, target: Path) -> bool:
     """True when target exists. `references/PRINCIPLES.md` is virtual: the installer copies the root PRINCIPLES.md there."""
     if target.resolve() == (skill_dir / "references" / "PRINCIPLES.md").resolve():
@@ -401,6 +417,9 @@ def main() -> int:
         print(f"{'FAIL' if errors else 'ok  '} {label}")
         all_errors += errors
         all_warns += warns
+    guide = check_readme_guide(root, skills)
+    print(f"{'FAIL' if guide else 'ok  '} README.md (skill guide)")
+    all_errors += guide
     repo_scripts = check_encoding_tree(root / "scripts", root)
     print(f"{'FAIL' if repo_scripts else 'ok  '} scripts (encoding)")
     all_errors += repo_scripts

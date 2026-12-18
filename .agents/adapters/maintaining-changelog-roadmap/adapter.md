@@ -3,6 +3,7 @@
 ## Paths
 - Changelog: `CHANGELOG.md`; roadmap: `ROADMAP.md`.
 - Link-reference base URL: `https://github.com/YuDiHsu/package-skills`; `[Unreleased]` compares the newest tag with `HEAD`, each release links its tag (`releases/tag/vX.Y.Z`).
+- Release on the hosting platform: `gh release create vX.Y.Z --verify-tag --title vX.Y.Z --notes-file <that version's changelog section>`.
 
 ## Language and formats
 - Entry language: English. Group prefixes: none; an entry starts with the skill or script it changes (`install:`, `validate:` or the skill name) when one applies.

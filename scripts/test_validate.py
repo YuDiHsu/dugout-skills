@@ -245,6 +245,23 @@ class ValidateEndToEnd(unittest.TestCase):
         self.assertIn("cat/demo/scripts/test_tool.py:2: subprocess.run(...) without encoding=", r.stderr)
         self.assertIn("cat/demo/assets/hook.py:1: open(...) without encoding=", r.stderr)
 
+    def test_readme_guide_must_link_every_skill_once_and_no_missing_one(self):
+        (self.skill / "scripts" / "tool.py").write_text("pass\n", encoding="utf-8")
+        readme = self.root / "README.md"
+        readme.write_text("| [`demo`](cat/demo/SKILL.md) | x |\n", encoding="utf-8")
+        self.assertEqual(self.run_validate().returncode, 0)
+        readme.write_text("| [`demo`](cat/demo/SKILL.md) | x |\n| [`gone`](cat/gone/SKILL.md) | y |\n", encoding="utf-8")
+        r = self.run_validate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("README.md: skill guide links cat/gone/SKILL.md, which does not exist", r.stderr)
+        readme.write_text("no table\n", encoding="utf-8")
+        r = self.run_validate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("README.md: skill guide lacks cat/demo", r.stderr)
+        readme.write_text("[a](cat/demo/SKILL.md) [b](cat/demo/SKILL.md)\n", encoding="utf-8")
+        r = self.run_validate()
+        self.assertIn("README.md: skill guide links cat/demo/SKILL.md more than once", r.stderr)
+
     def test_repository_script_without_encoding_fails_validation(self):
         (self.skill / "scripts" / "tool.py").write_text("pass\n", encoding="utf-8")
         (self.root / "scripts" / "helper.py").write_text("open('f')\n", encoding="utf-8")

@@ -5,6 +5,7 @@ Copy to `.agents/adapters/maintaining-changelog-roadmap/adapter.md` in the proje
 ## Paths
 - Changelog: `<path>`; roadmap: `<path>`.
 - Link-reference base URL for compare and tag links: `<url>`; until a tag exists, `[Unreleased]` points at `<url>`.
+- Release on the hosting platform: `<command that publishes a release for a tag with the changelog section as notes, or none>`.
 
 ## Language and formats
 - Entry language: `<language>`. Group prefixes (or "none"): `<prefix>:`, `<prefix>:`, ...
