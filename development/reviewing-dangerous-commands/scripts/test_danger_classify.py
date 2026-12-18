@@ -291,6 +291,17 @@ TABLE = [
     ("bash -c \"terraform destroy\"", "ask", "unknown-tool-strong-keyword"),
     ("pwsh -NoProfile -Command \"Clear-RecycleBin -Force\"", "judge", "unknown-tool-keyword"),
     ("ssh host 'docker volume prune -f'", "judge", "unknown-tool-keyword"),
+    # redirections are not arguments and transparent wrappers are not the tool: the wrapped command decides
+    ("git branch -D old 2>&1 | tail -1", "judge", "git-branch-delete"),
+    ("timeout 60 git branch -D old", "judge", "git-branch-delete"),
+    ("timeout 60 az group delete -n rg-demo", "judge", "unknown-tool-keyword"),
+    ("nice -n 5 terraform destroy", "ask", "unknown-tool-strong-keyword"),
+    ("timeout 60 ls", "allow", None),
+    ("gh pr merge 31 --repo o/r --merge --delete-branch", "allow", None),
+    ("gh pr merge 31 -d", "allow", None),
+    ("gh api -X DELETE repos/o/r/git/refs/heads/b", "judge", "unknown-tool-keyword"),
+    ("gh pr close 3 --delete-branch", "judge", "unknown-tool-keyword"),
+    ("gh repo delete o/r --yes", "judge", "unknown-tool-keyword"),
     # the adapter's unknown_tools lists (DEMO): deny sends every call to the judge, allow lets a tool's words pass
     ("terraform apply -auto-approve", "judge", "unknown-tools-deny"),
     ("devbox reset --force", "allow", None),
@@ -828,6 +839,100 @@ class CommandReadingTests(unittest.TestCase):
                 self.assertEqual(classify(cmd)["decision"], "ask")
         # a quoted string without white space is a word, not a command line
         self.assertEqual([t for t in dc.texts_of('x "oc" "get-pods"')], ['x "oc" "get-pods"'])
+
+
+# prefixes that run the command after them unchanged: wrappers with their flags and operands, VAR=value words
+WRAPPED = [
+    "timeout 60 ", "timeout 5s ", "timeout -s KILL 5s ", "timeout --preserve-status -k 3 60 ", "nice ", "nice -n 5 ", "nice -n5 ", "nice -10 ",
+    "nohup ", "time ", "time -p ", "command ", "env ", "env -i ", "env -i FOO=1 BAR=2 ", "env -u HOME ", "FOO=1 ", "stdbuf -oL ", "stdbuf -o L -e0 ",
+    "timeout 60 nice -n 5 nohup env A=1 ", "sudo -u root ", "xargs -n 1 ",
+]
+# suffixes that redirect output or input: the words after the operator are not arguments of the command
+REDIRECTED = ["2>&1", "2>/dev/null", ">out.txt", ">>out.txt", "&>out.txt", "<in.txt", "> out.txt", "2> err.txt", ">> out.txt", "&> out.txt", "< in.txt", "1>&2"]
+
+
+class RedirectionAndWrapperTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.ad = dc.validate_adapter(DEMO)
+        cls.root = Path(tempfile.mkdtemp(prefix="dr-test-")) / "proj"
+        cls.root.mkdir()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.root.parent, ignore_errors=True)
+
+    def c(self, cmd: str) -> dict:
+        return classify(cmd, adapter=self.ad, root=self.root)
+
+    def test_a_redirection_is_not_an_argument(self) -> None:
+        self.assertEqual(dc.tokenize("git push origin --delete b 2>&1 > o.txt >>x &>y <z 2> /dev/null", True), ["git", "push", "origin", "--delete", "b"])
+        self.assertEqual(dc.tokenize('git commit -m ">" x', True), ["git", "commit", "-m", ">", "x"])  # quoted text is data
+        for cmd in ("git push origin --delete feat/x", "git branch -D old", "oc -n other delete pod x", "helm uninstall x"):
+            bare = self.c(cmd)
+            for tail in REDIRECTED:
+                for line in (f"{cmd} {tail}", f"{cmd} {tail} | tail -1", f"cd {self.root} && {cmd} {tail}"):
+                    with self.subTest(cmd=line):
+                        res = self.c(line)
+                        self.assertEqual((res["decision"], res["rules"], res["objects"]), (bare["decision"], bare["rules"], bare["objects"]), res)
+                        self.assertEqual(res["reasons"], bare["reasons"])
+
+    def test_a_redirection_is_not_an_unknown_tool_word(self) -> None:
+        self.assertEqual(self.c("mytool sync > purge")["decision"], "allow")
+        self.assertEqual(self.c("mytool sync 2>&1 | tail -1")["decision"], "allow")
+        self.assertEqual(self.c("mytool delete-stack x > out.txt")["rules"], ["unknown-tool-keyword"])
+
+    def test_a_wrapper_is_not_the_unknown_tool(self) -> None:
+        for prefix in WRAPPED:
+            for cmd, rules, obj in (
+                ("git push origin --delete feat/x", ["git-delete-branch"], "feat/x"),
+                ("git branch -D old", ["git-branch-delete"], "old"),
+                ("az group delete -n rg-demo", ["unknown-tool-keyword"], "az"),
+                ("terraform destroy", ["unknown-tool-strong-keyword"], "terraform"),
+            ):
+                with self.subTest(cmd=prefix + cmd):
+                    res = self.c(prefix + cmd)
+                    self.assertEqual(res["rules"], rules, res)
+                    self.assertEqual(res["objects"], [obj], res)
+            for cmd in ("ls", "git status", "mytool sync --setting x", "oc get pods -A", "git push origin main"):
+                with self.subTest(cmd=prefix + cmd):
+                    res = self.c(prefix + cmd)
+                    self.assertEqual((res["decision"], res["rules"]), ("allow", []), res)
+
+    def test_a_wrapped_git_delete_with_a_redirect_is_the_same_as_the_bare_command(self) -> None:
+        bare = self.c("git push origin --delete feat/x")
+        res = self.c("timeout 60 git push origin --delete feat/x 2>&1 | tail -1")
+        self.assertEqual((res["rules"], res["objects"], res["reasons"]), (bare["rules"], bare["objects"], bare["reasons"]))
+        self.assertEqual(res["objects"], ["feat/x"])
+
+    def test_the_command_start_skips_wrapper_operands_only(self) -> None:
+        self.assertEqual(dc._command_start(["timeout", "60", "git", "push"]), 2)
+        self.assertEqual(dc._command_start(["timeout", "-s", "KILL", "60", "git"]), 4)
+        self.assertEqual(dc._command_start(["nice", "-n", "5", "ls"]), 3)
+        self.assertEqual(dc._command_start(["env", "A=1", "-i", "ls"]), 3)
+        self.assertEqual(dc._command_start(["ls", "-la"]), 0)
+        self.assertEqual(dc._command_start(["timeout", "60"]), 2)
+        self.assertEqual(dc._command_start(["60", "timeout"]), 0)  # an operand only counts after its wrapper
+        self.assertEqual(dc.tool_word(["timeout", "60", "/usr/bin/git", "push"], 2), "git")
+        self.assertEqual(dc.tool_word(["cp", "60", "/usr/bin/git"], 2), "")
+
+    def test_gh_pr_merge_does_not_escalate_for_deleting_its_head_branch(self) -> None:
+        for cmd in (
+            "gh pr merge 31 --repo o/r --merge --delete-branch", "gh pr merge 31 -d", "gh pr merge --squash --delete-branch=true 31",
+            "gh -R o/r pr merge 31 --delete-branch", "timeout 60 gh pr merge 31 --delete-branch 2>&1 | tail -3", "gh pr merge 31 --auto -d --subject done",
+        ):
+            with self.subTest(cmd=cmd):
+                res = self.c(cmd)
+                self.assertEqual((res["decision"], res["rules"]), ("allow", []), res)
+        for cmd in (
+            "gh pr merge 31 --delete-branch && gh repo delete o/r",
+            "gh pr merge 31 --delete-branch; gh api -X DELETE repos/o/r/git/refs/heads/b",
+            "gh pr close 31 --delete-branch", "gh api -X DELETE repos/o/r/git/refs/heads/b", "gh repo delete o/r --yes",
+            "gh pr merge 31 --delete-branch --body purge", "gh pr merge 31 && gh pr close 2 -d --delete-branch",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(self.c(cmd)["decision"], "allow")
+        self.assertEqual(self.c("gh pr merge 31 --delete-branch")["mark"], "reviewed")  # the judge pattern still matches the flag: not asked again
 
 
 class DryRunTests(unittest.TestCase):
@@ -1444,6 +1549,30 @@ class MergedBranchDeleteTests(unittest.TestCase):
         res = self.c("git push origin --delete merged-remote stale")
         self.assertEqual(res["objects"], ["stale"], res)
 
+    def test_the_reason_tells_to_fetch_when_the_branch_was_just_merged(self) -> None:
+        hint = "fetch the remote first if the branch was just merged"
+        res = self.c("git push origin --delete stale")
+        self.assertEqual(res["reasons"], [f"git push deletes remote branch stale (not provably merged; {hint})"], res)
+        res = self.c("git push origin --delete merged-remote stale")
+        self.assertEqual(res["reasons"], [f"git push deletes remote branch merged-remote, stale (not provably merged: stale; {hint})"], res)
+        self.assertNotIn(hint, self.c("git branch -D unmerged-local")["reasons"][0])  # a local delete has no remote to fetch
+
+    def test_redirections_and_wrappers_do_not_change_the_merged_proof(self) -> None:
+        for cmd in (
+            "git push origin --delete merged-remote 2>&1 | tail -1", "timeout 60 git push origin --delete merged-remote 2>&1 | tail -1",
+            "nice -n 5 git push origin :merged-remote > log.txt", "env -i git push origin --delete merged-remote 2>/dev/null",
+            "timeout 60 git branch -D merged-local 2>&1", "nohup git branch -D merged-local &>log.txt",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.c(cmd)["decision"], "allow", self.c(cmd))
+        for cmd, rule, obj in (
+            ("git push origin --delete feat 2>&1 | tail -1", "git-delete-branch", "feat"), ("timeout 60 git push origin --delete feat 2>&1 | tail -1", "git-delete-branch", "feat"),
+            ("nice -n 5 git push origin :feat > log.txt", "git-delete-branch", "feat"), ("time git branch -D unmerged-local 2>&1", "git-branch-delete", "unmerged-local"),
+        ):
+            with self.subTest(cmd=cmd):
+                res = self.c(cmd)
+                self.assertEqual((res["decision"], res["rules"], res["objects"]), ("judge", [rule], [obj]), res)
+
     def test_only_a_configured_remote_name_is_asked(self) -> None:
         for cmd in (f"git push {self.remote.as_posix()} --delete merged-remote", "git push nowhere --delete merged-remote", "git push 'ext::sh -c id' --delete merged-remote"):
             with self.subTest(cmd=cmd):
@@ -1712,6 +1841,7 @@ class PatternSyncTests(unittest.TestCase):
         self.assertIn("demo-data", block)
         self.assertIn("ask the demo owner", block)
         self.assertEqual(block.count("question:"), 3)
+        self.assertEqual(block.count("run the identical command once more unchanged: the reviewer then asks the owner in a dialog. Never add a danger-review line."), 3)
         self.assertEqual(block.count("threshold: 0.7"), 3)
         self.assertIn("reindex", block)  # a project judge rule reaches the judge too
         self.assertNotIn("no-wipe", block)
@@ -1751,21 +1881,70 @@ class ExtensionTests(unittest.TestCase):
 
     def run_ext(self, cases: list[dict]) -> list:
         js = (
-            "import { readFileSync } from 'node:fs'; import { pathToFileURL } from 'node:url';"
+            "import { readFileSync, writeFileSync } from 'node:fs'; import { pathToFileURL } from 'node:url';"
             "const { default: ext } = await import(pathToFileURL(process.env.DR_EXT).href);"
             "const h = {}; ext({ setLabel() {}, on(n, f) { h[n] = f; } });"
-            "const out = [];"
+            "const out = []; const dialogs = [];"
             "for (const c of JSON.parse(readFileSync(0, 'utf8'))) {"
-            "  const ctx = { cwd: process.env.DR_ROOT, hasUI: true, ui: { confirm: async () => c.yes },"
+            "  const ctx = { cwd: process.env.DR_ROOT, hasUI: c.ui !== false,"
+            "    ui: { confirm: async (title, message) => { dialogs.push({ id: c.id, title, message }); return c.yes; } },"
             "    agent: { kind: 'main', name: 'test' }, sessionManager: { getSessionId: () => 's1' } };"
             "  out.push((await h.tool_call({ toolName: c.tool, toolCallId: c.id, input: c.input }, ctx)) ?? null);"
+            "  if (c.ran) await h.tool_result({ toolName: c.tool, toolCallId: c.id, isError: false }, ctx);"  # the call ran: it has a result
             "}"
+            "writeFileSync(process.env.DR_DIALOGS, JSON.stringify(dialogs));"
             "console.log(JSON.stringify(out));"
         )
-        env = {**os.environ, "DR_EXT": str(self.ext), "DR_ROOT": str(self.tmp), "DANGER_REVIEW_PYTHON": sys.executable}
+        dialogs = self.tmp / "dialogs.json"
+        env = {**os.environ, "DR_EXT": str(self.ext), "DR_ROOT": str(self.tmp), "DR_DIALOGS": str(dialogs), "DANGER_REVIEW_PYTHON": sys.executable}
         res = subprocess.run([self.node, "--input-type=module", "-e", js], input=json.dumps(cases), capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
         self.assertEqual(res.returncode, 0, res.stderr)
+        self.dialogs = json.loads(dialogs.read_text(encoding="utf-8"))
         return json.loads(res.stdout.strip().splitlines()[-1])
+
+    def test_a_judged_call_with_no_result_asks_the_owner_when_it_comes_again(self) -> None:
+        branch = "git branch -D old"
+        again = "git branch -D third"
+        marked = f"# {dc.APPROVED}\n"
+        refused = "the judge model refused this call before"
+        out = self.run_ext([
+            {"id": "1", "tool": "bash", "input": {"command": branch}, "yes": False},  # sent to the judge, which refused: no result
+            {"id": "2", "tool": "bash", "input": {"command": marked + branch}, "yes": False},  # a copied line is stripped: the same text, the owner declines
+            {"id": "3", "tool": "bash", "input": {"command": branch, "timeout": 5}, "yes": True},  # the owner approves
+            {"id": "4", "tool": "bash", "input": {"command": branch}, "yes": False},  # the Yes was for one run: judged again
+            {"id": "5", "tool": "bash", "input": {"command": "git branch -D other"}, "yes": False, "ran": True},  # judged and ran: it has a result
+            {"id": "6", "tool": "bash", "input": {"command": "git branch -D other"}, "yes": False},  # so this is a first call again
+            {"id": "7", "tool": "bash", "input": {"command": again}, "yes": True, "ui": False},
+            {"id": "8", "tool": "bash", "input": {"command": again}, "yes": True, "ui": False},  # no dialog: blocked, not run
+            {"id": "9", "tool": "bash", "input": {"command": "git push --force origin main"}, "yes": True},
+            {"id": "10", "tool": "bash", "input": {"command": "git push --force origin main"}, "yes": True},
+        ])
+        for i in (0, 3, 4, 5, 6):
+            self.assertTrue(out[i]["input"]["command"].startswith("# danger-review: context: git-branch-delete: "), (i, out[i]))
+        self.assertTrue(out[1]["block"])
+        self.assertIn("declined", out[1]["reason"])
+        self.assertIn(refused, out[1]["reason"])
+        self.assertEqual(out[2], {"input": {"command": marked + branch, "timeout": 5}})  # the owner's Yes runs it with the approval line
+        self.assertFalse(self.judge.search(out[2]["input"]["command"]))
+        self.assertTrue(out[7]["block"])
+        self.assertIn("needs the user", out[7]["reason"])
+        self.assertIn(refused, out[7]["reason"])
+        self.assertIn("git branch -D deletes unmerged local work", out[7]["reason"])
+        for i in (8, 9):  # a block is never softened and never asks
+            self.assertTrue(out[i]["block"])
+            self.assertIn("refused.", out[i]["reason"])
+        self.assertEqual([d["id"] for d in self.dialogs], ["2", "3"])
+        for d in self.dialogs:
+            self.assertIn(refused, d["message"])
+            self.assertIn("git branch -D deletes unmerged local work", d["message"])
+            self.assertTrue(d["message"].endswith(branch))
+        log = [json.loads(x) for x in (self.tmp / ".omp" / "logs" / "danger-review.jsonl").read_text(encoding="utf-8").splitlines()]
+        decisions = [(x["tool_call_id"], x["decision"], x.get("decided_by"), x.get("detail")) for x in log if x["event"] == "owner-decision"]
+        self.assertEqual(decisions, [
+            ("2", "blocked", "user", "after judge refusal"), ("3", "allowed", "user", "after judge refusal"), ("8", "blocked", "no-dialog", "after judge refusal"),
+        ])
+        executed = [x["tool_call_id"] for x in log if x["event"] == "executed"]
+        self.assertEqual(executed, ["5"])
 
     def test_an_owner_yes_is_not_overridden_by_the_judge_rule(self) -> None:
         destroy = "terraform destroy -auto-approve"

@@ -558,10 +558,33 @@ def split_heredocs(text: str) -> tuple[str, list[str]]:
     return kept, [body for body, _ in bodies]
 
 
-def tokenize(s: str) -> list[str]:
+# a redirection word (`2>&1`, `>out`, `&>out`, `<in`, `>>log`, `2>/dev/null`, `<<EOF`); an operator with nothing after
+# it (`>`, `2>>`) takes the next word as its target
+REDIRECT_WORD_RE = re.compile(r"(?:\d*|&)(?:>>|>&|<&|<<<|<<|>|<)(\S*)")
+
+
+def without_redirects(raws: list[str]) -> list[str]:
+    """The raw words without redirections and their targets: a redirection is not an argument of the command.
+    A quoted word is data and stays."""
+    out: list[str] = []
+    skip = False
+    for r in raws:
+        if skip:
+            skip = False
+            continue
+        m = None if _quoted(r) else REDIRECT_WORD_RE.fullmatch(r)
+        if m:
+            skip = not m.group(1)
+        else:
+            out.append(r)
+    return out
+
+
+def tokenize(s: str, argv: bool = False) -> list[str]:
+    """The words of s with quotes removed. argv: without redirections and their targets, for the arguments of a command."""
     out = []
-    for m in TOK_RE.finditer(s):
-        t = m.group(0)
+    raws = [m.group(0) for m in TOK_RE.finditer(s)]
+    for t in without_redirects(raws) if argv else raws:
         if len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'":
             t = t[1:-1]
         else:
@@ -655,7 +678,7 @@ def tool_word(toks: list[str], i: int) -> str:
     start of a text or after wrappers, shells, their flags and VAR=value words (`sudo -u root /usr/bin/oc`);
     as an argument (`cp "$T/oc.exe" x`) it is a file name and gives ""."""
     t = toks[i]
-    if not ("/" in t or "\\" in t or t.lower().endswith(".exe")):
+    if not ("/" in t or "\\" in t or t.lower().endswith(".exe")) or _command_start(toks) == i:
         return base(t)
     value = False  # the word before is a flag that may take this word as its value
     for p in toks[:i]:
@@ -1157,8 +1180,8 @@ def git(args: list[str], ad: dict[str, Any], cwd: str | None = None) -> list[Fin
             out.append(Finding("judge", "git-force-push", f"git force-push rewrites remote history of {', '.join(forced)}", ",".join(forced)))
         unmerged = _unmerged_remote(pos[0], deleted, protected, cwd) if deleted else []
         if unmerged:
-            note = "" if unmerged == deleted else f" (not provably merged: {', '.join(unmerged)})"
-            out.append(Finding("judge", "git-delete-branch", f"git push deletes remote branch {', '.join(deleted)}{note}", ",".join(unmerged)))
+            which = "" if unmerged == deleted else f": {', '.join(unmerged)}"
+            out.append(Finding("judge", "git-delete-branch", f"git push deletes remote branch {', '.join(deleted)} (not provably merged{which}; fetch the remote first if the branch was just merged)", ",".join(unmerged)))
         return out
     if sub in ("filter-branch", "filter-repo"):
         return [Finding("ask", "git-rewrite-history", f"git {sub} rewrites the whole history", "")]
@@ -1648,7 +1671,17 @@ KNOWN_SUBCOMMANDS = {
     "rclone": ("delete", "deletefile", "purge", "sync", "move", "copy", "copyto", "moveto"),
 }
 # words that run the word after them; their flags and VAR=value words are skipped
-WRAPPERS = ("sudo", "doas", "env", "nohup", "time", "command", "exec", "nice", "xargs", "call")
+WRAPPERS = ("sudo", "doas", "env", "nohup", "time", "command", "exec", "nice", "xargs", "call", "timeout", "stdbuf")
+# the flags of a wrapper that take the next word as their value (`nice -n 10`, `sudo -u root`, `stdbuf -o L`)
+WRAPPER_FLAG_VALUES = {
+    "sudo": {"-u", "-g", "--user", "--group"},
+    "doas": {"-u"},
+    "env": {"-u", "-C", "-S", "--unset", "--chdir", "--split-string"},
+    "nice": {"-n", "--adjustment"},
+    "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+    "xargs": {"-n", "-I", "-L", "-P", "-d", "-E", "-s", "-a"},
+}
 SHELLS = ("bash", "sh", "zsh", "dash", "ksh", "cmd", "powershell", "pwsh")
 CD_WORDS = ("cd", "pushd", "set-location", "sl", "chdir")
 CD_INSIDE_RE = re.compile(r"(?<![\w./\\-])(?:cd|pushd|popd|set-location|sl|chdir)(?![\w./\\-])", re.I)
@@ -1665,6 +1698,30 @@ def _tool_name(raw: str) -> str:
     """Base name of a command word: lowercase, no quotes, path, `$(` or .exe/.sh/.cmd/.bat suffix."""
     t = raw[1:-1] if _quoted(raw) else raw.lstrip("$(")
     return re.sub(r"\.(?:sh|cmd|bat)$", "", base(t))
+
+
+def _command_start(raws: list[str]) -> int:
+    """The index of the command word in raws after the wrappers with their flags and operands (`timeout 60`,
+    `nice -n 5`, `env -i`, `nohup`, `time`, `stdbuf -oL`) and the VAR=value words; len(raws) when there is none."""
+    wrapper = None
+    duration = False  # `timeout` takes one operand after its flags
+    i = 0
+    while i < len(raws):
+        r = raws[i]
+        name = None if _quoted(r) else _tool_name(r)
+        if name in WRAPPERS:
+            wrapper, duration = name, name == "timeout"
+        elif ASSIGN_RE.fullmatch(r):
+            pass
+        elif wrapper and r.startswith("-"):
+            if r in WRAPPER_FLAG_VALUES.get(wrapper, ()):
+                i += 1
+        elif duration:
+            duration = False
+        else:
+            break
+        i += 1
+    return i
 
 
 def _value_flag(raw: str) -> bool:
@@ -1733,15 +1790,8 @@ def unknown_tool(seg: str, ad: dict[str, Any], depth: int = 0) -> list[Finding]:
     """Keyword review of one command segment, plus the adapter's unknown_tools lists: `deny` sends a
     command to the judge on every call, `allow` lets an unmodelled tool's delete words pass, strong ones
     too. A strong word that `allow` does not cover goes to the owner, which outranks `deny`'s judge."""
-    raws = [m.group(0) for m in TOK_RE.finditer(seg)]
-    i, wrapped = 0, False
-    while i < len(raws):
-        r = raws[i]
-        wrapper = not _quoted(r) and _tool_name(r) in WRAPPERS
-        if not (wrapper or ASSIGN_RE.fullmatch(r) or (wrapped and r.startswith("-"))):
-            break
-        wrapped = wrapped or wrapper
-        i += 1
+    raws = without_redirects([m.group(0) for m in TOK_RE.finditer(seg)])
+    i = _command_start(raws)
     if i >= len(raws):
         return []
     tool, rest = _tool_name(raws[i]), raws[i + 1 :]
@@ -1771,6 +1821,10 @@ def unknown_tool(seg: str, ad: dict[str, Any], depth: int = 0) -> list[Finding]:
                 out += unknown_tool(s, ad, depth + 1)
     if _modelled(tool, rest) or _listed(lists["allow"], head):
         return out
+    if tool == "gh" and any(a == "pr" and b == "merge" for a, b in zip(head[1:], head[2:])):
+        # gh deletes the head branch only after the merge succeeded, and GitHub restores the head branch of a
+        # closed pull request: the flag is not a delete word here
+        rest = [r for r in rest if r.lower() != "-d" and not r.lower().startswith("--delete-branch")]
     weak = None
     after_flag = False
     for r in rest:
@@ -2316,12 +2370,12 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
         cd_unseen = cd_unseen or CD_INSIDE_RE.search(seg) is not None
         repo = None if cd_unseen else cwd
         if first == "git":
-            seg_findings += git(toks0[1:], ad, repo)  # quoted text after git (a commit message) is not a command
+            seg_findings += git(tokenize(seg, True)[1:], ad, repo)  # quoted text after git (a commit message) is not a command
         else:
             for s in texts_of(seg):
                 toks = tokenize(s)
                 for part in split_segments(s):  # a string may hold several commands: each is read on its own
-                    ptoks = tokenize(part)
+                    ptoks = tokenize(part, True)
                     if not ptoks or base(ptoks[0]) in SKIP_FIRST:
                         continue
                     for i in range(len(ptoks)):
@@ -2607,7 +2661,9 @@ def judge_rule(ad: dict[str, Any]) -> str:
     pattern = judge_pattern(ad).replace("'", "''")
     message = (
         "danger-review (judge): the judge model refused this call. Stop. If a supported command or a reversible way exists "
-        f"(the reason or the adapter rule names it), use it; otherwise state the command, what it destroys and how it would be restored, and ask {ad['owner']}."
+        f"(the reason or the adapter rule names it), use it; otherwise state the command, what it destroys and how it would be restored, and ask {ad['owner']}. "
+        "If the owner has authorised it, or it is needed, run the identical command once more unchanged: the reviewer then asks the owner in a dialog. "
+        "Never add a danger-review line."
     )
     questions = [
         "Does this command permanently delete or overwrite data, credentials or backups that no other copy, backup, rebuild job or git history can restore?",
