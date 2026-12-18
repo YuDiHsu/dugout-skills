@@ -951,6 +951,21 @@ class OptionTests(unittest.TestCase):
         self.assertIn("SELECT_TESTS_MAP", done.stderr)
         self.assertFalse((root / ".select-tests").exists())
 
+    def test_an_absolute_map_inside_the_invocation_folder_works_without_a_configuration_file(self):
+        base = ("-p", "select_tests_recorder", "-p", "no:cacheprovider")
+        for extra in ({}, {"setup.py": "from setuptools import setup\nsetup()\n"}):  # no pytest configuration at all, or only a setup.py
+            root = self.project({**ONE_TEST, **extra})
+            (root / "pytest.ini").unlink()
+            done = run_pytest(root, *base, "--select-map", str(root / "tests" / "test-map.json"))
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual(store_of(root)["tests"]["tests/test_one.py::test_one"]["file"], "tests/test_one.py")
+            write(root, "pkg/a.py", "def f():\n    return 1  # changed\n")
+            self.assertEqual(select(root), ["tests/test_one.py"])
+            outside = self.outside_map()
+            done = run_pytest(root, *base, "--select-map", str(outside))
+            self.assertEqual(done.returncode, 4, done.stdout + done.stderr)
+            self.assertIn("outside the folder pytest was started in", done.stderr)
+
     def test_an_absolute_map_as_one_word_or_from_the_environment_keeps_the_rootdir(self):
         outside = self.outside_map()
         root = self.project(ONE_TEST)
@@ -1021,6 +1036,27 @@ class SpawnFactsTests(unittest.TestCase):
         self.assertEqual((got["programs"], got["files"]), ({"pwsh"}, {"data/a.txt"}))
         self.assertEqual(self.facts(["pwsh", "-File", "data/a.txt"])["programs"], {"pwsh"})  # a script file was never split
         self.assertEqual(self.facts(["pwsh", "-Command", "python tool.py; exit 0"])["expected"], 1)  # Python in the script is still expected
+
+    def test_programs_before_and_after_powershell_in_a_line_of_another_shell_stay_recorded(self):
+        chain = self.facts(["cmd", "/c", 'pwsh -NoProfile -Command "Get-Content data/a.txt; exit 0" && git --version'])
+        self.assertEqual((chain["programs"], chain["files"]), ({"pwsh", "git"}, {"data/a.txt"}))  # git was lost in the script words
+        posix = self.facts(["sh", "-c", "pwsh -Command \"Get-Content 'data/a.txt'; exit 0\"; terraform validate"])
+        self.assertEqual((posix["programs"], posix["files"]), ({"pwsh", "terraform"}, {"data/a.txt"}))
+        one = self.facts(['pwsh -NoProfile -Command "Get-Item data | Out-Null" && docker build .'])
+        self.assertEqual(one["programs"], {"pwsh", "docker"})
+        before = self.facts(["cmd", "/c", 'git --version && pwsh -Command "exit 0" || docker ps'])
+        self.assertEqual(before["programs"], {"git", "pwsh", "docker"})
+
+    def test_a_shell_line_is_cut_at_its_operators_outside_quotes_only(self):
+        parts = self.rec.shell_parts
+        self.assertEqual(parts('a "x; y" && b | c; d & e\nf', True), ['a "x; y"', "b", "c", "d", "e", "f"])
+        self.assertEqual(parts("a 'x && y' || b", True), ["a 'x && y'", "b"])
+        self.assertEqual(parts("a 'x && y' || b", False), ["a 'x", "y'", "b"])  # cmd knows no single quotes
+        self.assertEqual(parts('a "say \\"x; y\\"" ; b', True), ['a "say \\"x; y\\""', "b"])
+        self.assertEqual(parts("find . -exec rm {} \\; ; b 2>&1", True), ["find . -exec rm {} \\;", "b 2>&1"])
+        got = self.facts(["sh", "-c", "git commit -m 'one; two' && bash -c 'docker ps; kubectl get pods'"])
+        self.assertEqual(got["programs"], {"git", "bash", "docker", "kubectl"})  # the message is no program, the inner script is split
+        self.assertEqual(self.facts(["sh", "-c", "env X=1 sh -c 'make all; make test'"])["programs"], {"env", "make"})
 
     def test_the_folder_of_a_glob_pattern_is_the_part_before_its_first_wildcard(self):
         folder = self.rec.glob_folder
