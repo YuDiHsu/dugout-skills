@@ -19,6 +19,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set
@@ -622,6 +623,100 @@ class GapTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout)
         self.assertIn("tests/test_pair.py::test_two", store_of(root)["tests"])  # --lf collects only the failed test and reports no deselection
         self.assertEqual(self.selected_after(root, "pkg/b.py", "B = 2\n"), ["tests/test_pair.py"])
+
+    def test_a_last_failed_run_writes_no_record_for_the_files_it_skipped(self):
+        root = self.recorded({
+            "pytest.ini": MINI_INI.replace(" -p no:cacheprovider", ""), "pkg/a.py": "A = 1\n",
+            "tests/test_pair.py": "from pkg import a\n\ndef test_one():\n    assert a.A == 1\n",
+        })
+        write(root, "pkg/a.py", "A = 2\n")
+        self.assertEqual(run_pytest(root).returncode, 1)
+        write(root, "pkg/a.py", "A = 1\n")
+        write(root, "tests/test_new.py", "def test_new():\n    assert False\n")  # never run
+        self.assertEqual(run_pytest(root, "--lf", "tests/test_pair.py", "tests/test_new.py").returncode, 0)  # --lf runs only the failed test
+        self.assertNotIn("tests/test_new.py", {r["file"] for r in store_of(root)["tests"].values()})
+        self.assertIn("tests/test_new.py", select(root))
+
+    def test_a_write_never_takes_a_read_away_from_another_test(self):
+        data = '{"limit": 1}\n'
+        same_file = (
+            "def test_roundtrip():\n    text = open('data/cfg.json', encoding='utf-8').read()\n"
+            "    open('data/cfg.json', 'w', encoding='utf-8').write(text)\n\n"
+            "def test_limit():\n    assert open('data/cfg.json', encoding='utf-8').read()\n"
+        )
+        root = self.recorded({"data/cfg.json": data, "tests/test_cfg.py": same_file})
+        self.assertEqual(self.selected_after(root, "data/cfg.json", '{"limit": 2}\n'), ["tests/test_cfg.py"])
+        helpers = "def save(path, text):\n    open(path, 'w', encoding='utf-8').write(text)\n\ndef load(path):\n    return open(path, encoding='utf-8').read()\n"
+        root = self.recorded({
+            "data/cfg.json": data, "pkg/helpers.py": helpers,
+            "tests/test_a_writer.py": "from pkg import helpers\n\ndef test_writer():\n    helpers.save('data/cfg.json', helpers.load('data/cfg.json'))\n",
+            "tests/test_b_reader.py": "from pkg import helpers\n\ndef test_reader():\n    assert helpers.load('data/cfg.json')\n",
+        })
+        got = self.selected_after(root, "data/cfg.json", '{"limit": 2}\n')
+        self.assertIn("tests/test_b_reader.py", got)
+
+    @unittest.skipUnless(HAVE_XDIST, "needs pytest-xdist")
+    def test_the_tests_of_a_file_share_an_incomplete_process_wherever_they_ran(self):
+        body = "".join(f"def test_{i}():\n    pass\n\n" for i in range(7)) + (
+            "import subprocess, sys\n\ndef test_untraced():\n    subprocess.run([sys.executable, '-S', '-I', '-c', 'pass'], check=True)\n"
+        )
+        for args in (("-n", "3"), ()):
+            root = self.recorded({"tests/test_u.py": body}, None, *args)
+            tests = store_of(root)["tests"]
+            self.assertEqual(len(tests), 8)
+            self.assertTrue(all(v["incomplete"] for v in tests.values()), args)  # not only the worker that started the process
+
+    @unittest.skipUnless(HAVE_XDIST, "needs pytest-xdist")
+    def test_a_python_child_of_the_xdist_controller_is_traced(self):
+        root = self.recorded({
+            "gen.py": "print(1)\n", "unrelated.py": "X = 0\n",
+            "tests/conftest.py": "import subprocess, sys\n\ndef pytest_sessionstart(session):\n    subprocess.run([sys.executable, 'gen.py'], check=True)\n",
+            "tests/test_a.py": "def test_a():\n    pass\n", "tests/test_b.py": "def test_b():\n    pass\n",
+        }, None, "-n", "2")
+        self.assertEqual(self.selected_after(root, "unrelated.py", "X = 1\n"), [])
+        self.assertEqual(self.selected_after(root, "gen.py", "print(2)\n"), ["tests/test_a.py", "tests/test_b.py"])
+
+    def test_an_ignored_file_changed_by_another_process_during_the_run_selects_its_readers(self):
+        if not has_git():
+            self.skipTest("needs git")
+        root = self.mini({
+            "local.json": '{"a": 1}\n', ".gitignore": "local.json\n.select-tests/\n__pycache__/\nflags/\n",
+            "tests/test_1_cfg.py": (
+                "import os, time\n\ndef test_cfg():\n    open('local.json', encoding='utf-8').read()\n"
+                "    os.makedirs('flags', exist_ok=True)\n    open('flags/ready', 'w', encoding='utf-8').close()\n"
+                "    for _ in range(300):\n        if os.path.exists('flags/go'):\n            break\n        time.sleep(0.1)\n"
+            ),
+        })
+        git(root, "init", "-q")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "base")
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(root), str(root / "tools")]), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
+        for name in ("SELECT_TESTS_RECORD", "PYTHONWARNDEFAULTENCODING", "PYTHONWARNINGS"):
+            env.pop(name, None)
+        proc = subprocess.Popen([sys.executable, "-m", "pytest", "-q"], cwd=str(root), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            for _ in range(300):
+                if (root / "flags" / "ready").exists():
+                    break
+                time.sleep(0.1)
+            write(root, "local.json", '{"a": 2}\n')  # an editor, a sync client: not a test of the run
+            (root / "flags" / "go").write_text("", encoding="utf-8")
+            out = proc.communicate(timeout=120)[0]
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+        self.assertEqual(proc.returncode, 0, out)
+        self.assertEqual(select(root), ["tests/test_1_cfg.py"])
+
+    def test_a_module_that_is_no_test_file_gets_no_module_record(self):
+        ini = MINI_INI.replace("testpaths = tests", "testpaths = tests\npython_files = *.py")
+        root = self.recorded({"pytest.ini": ini, "tests/util.py": "X = 1\n", "tests/test_real.py": "def test_real():\n    pass\n"})
+        self.assertEqual({r["file"] for r in store_of(root)["tests"].values()}, {"tests/test_real.py"})
+        out = subprocess.run(
+            [sys.executable, str(HERE / "check_test_map.py"), "--root", str(root), "--map", "tests/test-map.json"], capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(out.returncode, 0, out.stdout)
 
     def test_a_test_that_is_gone_from_a_file_collected_whole_leaves_the_store(self):
         pair = "def test_one():\n    pass\n\ndef test_two():\n    pass\n"
