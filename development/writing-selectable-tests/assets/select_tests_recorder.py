@@ -531,6 +531,12 @@ def _on_exec(a: tuple) -> None:
     _spawn(_strs(a[1]) or [os.fsdecode(a[0])], None)
 
 
+def _on_posix_spawn(a: tuple) -> None:
+    # where the C library allows it (Linux, glibc 2.34+, Python 3.13+; always with close_fds=False), Popen starts its child with
+    # os.posix_spawn: the same process raises two events, and the Popen one carries the id the child is attributed to
+    _spawn(_strs(a[1]) or [os.fsdecode(a[0])], None, internal=bool(getattr(_in_popen, "depth", 0)))
+
+
 def _on_spawn(a: tuple) -> None:
     _spawn(_strs(a[2]) or [os.fsdecode(a[1])], None)
 
@@ -567,7 +573,7 @@ def _on_sqlite(a: tuple) -> None:
 HANDLERS = {
     "open": _on_open, "os.listdir": _on_list, "os.scandir": _on_list, "os.walk": _on_list, "os.fwalk": _on_list,
     "glob.glob": _on_glob, "glob.glob/2": _on_glob, "pathlib.Path.glob": _on_path_glob, "pathlib.Path.rglob": _on_path_glob,
-    "subprocess.Popen": _on_popen, "os.system": _on_system, "os.exec": _on_exec, "os.posix_spawn": _on_exec,
+    "subprocess.Popen": _on_popen, "os.system": _on_system, "os.exec": _on_exec, "os.posix_spawn": _on_posix_spawn,
     "os.spawn": _on_spawn, "os.startfile": _on_startfile, "os.startfile/2": _on_startfile, "pty.spawn": _on_pty,
     "_winapi.CreateProcess": _on_winproc, "os.fork": _on_fork, "os.forkpty": _on_fork,
     "sqlite3.connect": _on_sqlite, "cpython.run_file": _on_sqlite,
@@ -708,6 +714,7 @@ def _copy2(src, dst, *, follow_symlinks=True):  # type: ignore[no-untyped-def]
 
 
 _orig_popen_init = subprocess.Popen.__init__
+_in_popen = threading.local()  # how many Popen constructors run in this thread
 
 
 def _popen_init(self, args, *a, **kw):  # type: ignore[no-untyped-def]
@@ -734,7 +741,11 @@ def _popen_init(self, args, *a, **kw):  # type: ignore[no-untyped-def]
             a = a[:9] + (merged,) + a[10:]
         else:
             kw["env"] = merged
-    return _orig_popen_init(self, args, *a, **kw)
+    _in_popen.depth = getattr(_in_popen, "depth", 0) + 1
+    try:
+        return _orig_popen_init(self, args, *a, **kw)
+    finally:
+        _in_popen.depth -= 1
 
 
 def install(root: str) -> None:
@@ -976,6 +987,8 @@ def split_commands(argv: List[str]) -> List[List[str]]:
         except ValueError:
             words = part.split()
         if words:
+            if base in WINDOWS_SHELLS:
+                words = [w.replace("\\", "/") for w in words]  # a Windows path names the same file wherever the check runs
             out.append(words)
     if extra:
         out.append([argv[0]] + extra)

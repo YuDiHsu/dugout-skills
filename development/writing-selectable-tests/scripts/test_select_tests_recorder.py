@@ -655,6 +655,18 @@ class GapTests(unittest.TestCase):
         got = self.selected_after(root, "data/cfg.json", '{"limit": 2}\n')
         self.assertIn("tests/test_b_reader.py", got)
 
+    def test_a_child_started_by_popen_counts_once_however_popen_starts_it(self):
+        # Popen starts its child with os.posix_spawn where the C library allows it (always with close_fds=False): two audit events
+        body = (
+            "import subprocess, sys\n\ndef test_default():\n    subprocess.run([sys.executable, '-c', 'pass'], check=True)\n\n"
+            "def test_without_closing_descriptors():\n    subprocess.run([sys.executable, '-c', 'pass'], close_fds=False, check=True)\n\n"
+            "def test_with_a_shell_string():\n    subprocess.run(f'\"{sys.executable}\" -c pass', shell=True, check=True)\n"
+        )
+        root = self.recorded({"tests/test_p.py": body})
+        tests = store_of(root)["tests"]
+        self.assertEqual(len(tests), 3)
+        self.assertEqual({k: v["incomplete"] for k, v in tests.items() if v["incomplete"]}, {})
+
     def test_a_write_by_a_child_never_takes_a_read_away_from_other_tests_that_reach_its_starter(self):
         tool = (
             "import json\nd = json.load(open('data/cfg.json', encoding='utf-8'))\n"
