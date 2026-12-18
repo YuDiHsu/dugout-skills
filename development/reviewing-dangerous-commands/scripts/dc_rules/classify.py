@@ -1,0 +1,370 @@
+"""Orchestration: the project hook, the scan of one text with every rule, and the decision (`classify`)."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import re
+import sys
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+from .adapter import AdapterError, DEFAULTS
+from .core import CONTEXT, DECISIONS, Finding, MARKER_GUARD_RE, RANK, base
+from .data import INLINE_CODE_RE, kafka, qdrant, sql, storage
+from .fs import code_rmtree, fs
+from .git import GIT_VALUE_FLAGS, git
+from .grants import GRANTS_NAME, grantable, live_grants
+from .judge import judge_pattern
+from .kube import helm, kube
+from .pyview import python_view
+from .shell import CD_INSIDE_RE, CD_WORDS, SKIP_FIRST, _cd_folder, _cd_target, _heredocs, _own_cli_text, split_segments, texts_of, tokenize, tool_word, until_operator
+from .unknown import unknown_tool
+
+
+_HOOKS: dict[str, tuple[int, ModuleType]] = {}
+
+
+def load_hook(path: Path) -> ModuleType:
+    """Import the project hook at path, cached by its resolved path (a changed file is read again). The module
+    answers `review(tool, text, **context)` with findings, see classify()."""
+    resolved = path.resolve()
+    key = resolved.as_posix()
+    stamp = resolved.stat().st_mtime_ns
+    cached = _HOOKS.get(key)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    name = "danger_review_hook_" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+    spec = importlib.util.spec_from_file_location(name, resolved)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load the project hook {resolved}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # dataclasses and pickle look a module up by name
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    _HOOKS[key] = (stamp, module)
+    return module
+
+
+def hook_findings(ad: dict[str, Any], root: Path, tool: str, text: str, context: dict[str, Any] | None) -> list[Finding]:
+    """The project hook's findings: dicts {"decision", "rule", "why", "obj"}; `allow` entries are dropped. A hook
+    that fails, or answers in another shape, gives one `ask` finding: the owner decides."""
+    try:
+        items = list(load_hook(root / ad["hook"]).review(tool, text, **(context or {})))
+        out: list[Finding] = []
+        for item in items:
+            if not isinstance(item, dict):
+                raise TypeError(f"review() must return dicts, got {type(item).__name__}")
+            decision, rule, why, obj = item.get("decision"), item.get("rule"), item.get("why"), item.get("obj", "")
+            if decision not in DECISIONS:
+                raise ValueError(f"decision {decision!r} is not one of {', '.join(DECISIONS)}")
+            if decision == "allow":
+                continue
+            if not (isinstance(rule, str) and rule and isinstance(why, str) and isinstance(obj, str)):
+                raise TypeError("a finding needs a rule and a why (strings) and, optionally, an obj string")
+            out.append(Finding(decision, rule, why, obj))
+        return out
+    except (Exception, SystemExit) as exc:
+        return [Finding("ask", "project-hook-error", f"the project hook failed, the owner decides: {type(exc).__name__}: {exc}", "")]
+
+
+LOAD_RE = re.compile(r"\s*%load\s+(.+?)\s*")
+
+
+def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = True) -> list[Finding]:
+    """The generic findings of one text: `bash` is read as commands, `eval` as a code cell. With split=False
+    the whole text is one segment (a call's source from python_view, which may span lines)."""
+    findings: list[Finding] = []
+    allow_rules = [r for r in ad["rules"] if r["decision"] == "allow"]
+    cwd: str | None = str(root)  # the folder relative paths mean now; None once a cd leads somewhere unknown
+    pushed: list[str | None] = []
+    cd_unseen = False  # a cd the tracking missed (`{ cd x; ...}`, `bash -c "cd x && ..."`): git then runs in an unknown folder
+    for seg in split_segments(text) if split else ([text.strip()] if text.strip() else []):
+        toks0 = tokenize(seg)
+        if not toks0:
+            continue
+        first = base(toks0[0])
+        if first == "popd":
+            cwd = pushed.pop() if pushed else None
+            continue
+        if first in CD_WORDS:
+            if first == "pushd":
+                pushed.append(cwd)
+            target = _cd_target(toks0[1:])
+            # tokenize drops backticks, so a command substitution is looked for in the segment itself
+            cwd = None if "`" in seg or (first == "pushd" and target is None) else _cd_folder(target, cwd)
+            continue
+        if first in SKIP_FIRST or first.startswith(("print(", "#", "//")) or _own_cli_text(toks0):
+            continue
+        seg_findings: list[Finding] = []
+        code = tool == "eval" or INLINE_CODE_RE.search(seg) is not None
+        cd_unseen = cd_unseen or CD_INSIDE_RE.search(seg) is not None
+        repo = None if cd_unseen else cwd
+        if first == "git":
+            seg_findings += git(tokenize(seg, True)[1:], ad, repo)  # quoted text after git (a commit message) is not a command
+        else:
+            for s in texts_of(seg):
+                toks = tokenize(s)
+                for part in split_segments(s):  # a string may hold several commands: each is read on its own
+                    ptoks = tokenize(part, True)
+                    if not ptoks or base(ptoks[0]) in SKIP_FIRST:
+                        continue
+                    for i in range(len(ptoks)):
+                        b = tool_word(ptoks, i)
+                        if b in ("kubectl", "oc"):
+                            seg_findings += kube(b, until_operator(ptoks[i + 1 :]), ad, cwd)
+                        elif b == "helm":
+                            seg_findings += helm(until_operator(ptoks[i + 1 :]), ad)
+                        elif b == "git":
+                            seg_findings += git(until_operator(ptoks[i + 1 :]), ad, repo)
+                seg_findings += fs(toks, ad, root, cwd)
+                seg_findings += sql(s, code, ad)
+                seg_findings += storage(s, toks, ad)
+                seg_findings += kafka(s, ad)
+                seg_findings += qdrant(s, ad)
+                if code:
+                    seg_findings += code_rmtree(s, ad, root)
+        if tool == "bash":
+            seg_findings += unknown_tool(seg, ad)
+        if allow_rules and any(r["rx"].search(seg) for r in allow_rules):
+            seg_findings = [f for f in seg_findings if f.decision == "block"]  # an allow rule never lifts a block
+        findings += seg_findings
+    return findings
+
+
+def _scan_view(view: tuple[list[str], list[str]], ad: dict[str, Any], root: Path) -> list[Finding]:
+    """Review a python_view: its commands like bash text, its code calls like a code cell."""
+    commands, code = view
+    findings = _scan("bash", "\n".join(commands), ad, root) if commands else []
+    for c in code:
+        findings += _scan("eval", c, ad, root, split=False)
+    return findings
+
+
+def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None) -> tuple[list[Finding], str]:
+    """(findings, reviewed): the generic findings of text, and the text the adapter's ask and judge rules run
+    over: for bash the text without data heredoc bodies and without parsed Python bodies, plus each parsed
+    body's view; for an eval cell with a view, the view."""
+    if tool == "eval":
+        view = None if language == "js" else python_view(text)
+        if view is None:
+            return _scan("eval", text, ad, root), text
+        return _scan_view(view, ad, root), "\n".join([*view[0], *view[1]])
+    kept, bodies = _heredocs(text)
+    findings = _scan("bash", kept, ad, root)
+    reviewed = [kept]
+    for body, view in bodies:  # `python - <<EOF`, `psql <<EOF`: the body is code
+        if view is None:
+            findings += _scan("eval", body, ad, root)
+        else:
+            findings += _scan_view(view, ad, root)
+            reviewed += [*view[0], *view[1]]
+    return findings, "\n".join(reviewed)
+
+
+MESSAGE_SUBCOMMANDS = ("commit", "tag", "notes", "merge", "revert")
+GIT_MESSAGE_ALONE_RE = re.compile(r"-[A-Za-z]*m|--message")
+GIT_MESSAGE_ATTACHED_RE = re.compile(r"(?:-[A-Za-z]*m|--message=)([\"'].*)", re.S)
+GH_MESSAGE_ALONE_RE = re.compile(r"--(?:title|body)")
+GH_MESSAGE_ATTACHED_RE = re.compile(r"--(?:title|body)=([\"'].*)", re.S)
+
+
+def _shell_words(text: str) -> list[tuple[int, int, bool]]:
+    """(start, end, is_operator) of the top-level shell words of text: quotes and backslashes keep a word
+    whole; `;`, a line end, `&`, `|`, `(` and `)` outside quotes are one-character operators."""
+    out: list[tuple[int, int, bool]] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in " \t\r":
+            i += 1
+        elif c == "\\" and text[i + 1 : i + 2] == "\n":
+            i += 2
+        elif c in ";\n&|()":
+            out.append((i, i + 1, True))
+            i += 1
+        else:
+            start = i
+            while i < n and text[i] not in " \t\r;\n&|()":
+                if text[i] == "\\":
+                    i += 2
+                elif text[i] in "'\"":
+                    q = text[i]
+                    i += 1
+                    while i < n and text[i] != q:
+                        i += 2 if q == '"' and text[i] == "\\" else 1
+                    i += 1
+                else:
+                    i += 1
+            out.append((start, min(i, n), False))
+    return out
+
+
+def _plain_quoted(word: str) -> bool:
+    """True for a word that is exactly one quoted string whose content shell does not expand: single-quoted, or
+    double-quoted with no `$` and no backtick (so also no `\\$`). `"x"$(cat .env)` and `'a'b` are not."""
+    if len(word) < 2 or word[-1] != word[0] or word[0] not in "'\"":
+        return False
+    inner = word[1:-1]
+    if word[0] == "'":
+        return "'" not in inner
+    if "$" in inner or "`" in inner:
+        return False
+    i = 0
+    while i < len(inner):
+        if inner[i] == "\\":
+            i += 2
+            if i > len(inner):  # the backslash escapes the closing quote
+                return False
+        elif inner[i] == '"':
+            return False
+        else:
+            i += 1
+    return True
+
+
+def strip_message_values(text: str) -> str:
+    """text with the message values of commands that only record a message emptied (`''`), so a block rule does
+    not read a commit message as if it were a command. Covers `git commit|tag|notes|merge|revert` with
+    `-m VALUE`, `-mVALUE`, `-am VALUE`, `--message VALUE`, `--message=VALUE` and `gh pr|issue create|edit` with
+    `--title`/`--body` (VALUE or `=VALUE`), up to the next `;`, `&&`, `||`, `|` or line end. A value is removed
+    only when it is one quoted string the shell does not expand (see `_plain_quoted`): `"$(cat .env)"` runs, so
+    it stays; `-F file` reads a file and stays; a heredoc body is not touched."""
+    words = _shell_words(text)
+    spans: list[tuple[int, int]] = []
+
+    def raw(k: int) -> str:
+        return text[words[k][0] : words[k][1]]
+
+    def is_word(k: int) -> bool:
+        return k < len(words) and not words[k][2]
+
+    i = 0
+    while i < len(words):
+        if words[i][2] or base(raw(i)) not in ("git", "gh"):
+            i += 1
+            continue
+        is_git = base(raw(i)) == "git"
+        k = i + 1
+        if is_git:
+            while is_word(k) and raw(k).startswith("-"):
+                k += 2 if raw(k) in GIT_VALUE_FLAGS else 1
+            hit = is_word(k) and raw(k) in MESSAGE_SUBCOMMANDS
+            k += 1
+        else:
+            hit = is_word(k) and is_word(k + 1) and raw(k) in ("pr", "issue") and raw(k + 1) in ("create", "edit")
+            k += 2
+        if not hit:
+            i += 1
+            continue
+        alone, attached = (GIT_MESSAGE_ALONE_RE, GIT_MESSAGE_ATTACHED_RE) if is_git else (GH_MESSAGE_ALONE_RE, GH_MESSAGE_ATTACHED_RE)
+        while is_word(k):
+            w = raw(k)
+            if alone.fullmatch(w) and is_word(k + 1):
+                if _plain_quoted(raw(k + 1)):
+                    spans.append((words[k + 1][0], words[k + 1][1]))
+                k += 2
+                continue
+            m = attached.fullmatch(w)
+            if m and _plain_quoted(m.group(1)):
+                spans.append((words[k][0] + m.start(1), words[k][1]))
+            k += 1
+        i = max(k, i + 1)
+    if not spans:
+        return text
+    out: list[str] = []
+    pos = 0
+    for s, e in spans:
+        out += [text[pos:s], "''"]
+        pos = e
+    return "".join(out) + text[pos:]
+
+
+def analyse(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None) -> list[Finding]:
+    if MARKER_GUARD_RE.match(text):
+        return [Finding("block", "approval-marker", "a first line that starts with `danger-review:` (owner-approved, reviewed, context) is added by the danger-review extension; a call may not carry it. Remove that line and run the command again", "")]
+    names_grants = GRANTS_NAME in text.lower()
+    if tool == "eval":
+        m = LOAD_RE.fullmatch(text)
+        if m:  # `%load file` runs the file: review its code
+            p = Path(m.group(1).strip("\"'"))
+            full = p if p.is_absolute() else root / p
+            try:
+                if full.stat().st_size > 1_000_000:
+                    raise OSError("larger than 1 MB")
+                text = full.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                return [Finding("ask", "eval-load-unreadable", f"%load of {p.as_posix()}, which the reviewer cannot read ({type(exc).__name__})", p.as_posix())]
+    if names_grants or GRANTS_NAME in text.lower():
+        return [Finding("block", "grants-file", "the owner's grants file is written by the danger-review extension only; a command or code may not name, read or change it. Remove it from the call", "")]
+    findings, reviewed = _review(tool, text, ad, root, language)
+    blocked = strip_message_values(text) if any(r["decision"] == "block" for r in ad["rules"]) else text
+    for r in ad["rules"]:
+        if r["decision"] == "allow":
+            continue
+        m = r["rx"].search(blocked if r["decision"] == "block" else reviewed)  # a block rule reads everything, data included, except the message of a commit
+        if m:
+            findings.append(Finding(r["decision"], r["id"], r["why"] + (f". Use: {r['use']}" if r.get("use") else ""), m.group(0).strip()[:200]))
+    return findings
+
+
+def _result(findings: list[Finding], owner: str, decision: str | None = None, mark: str | None = None, context: str | None = None, granted: list[str] | None = None) -> dict[str, Any]:
+    shown = sorted(findings, key=lambda f: -RANK[f.decision])
+    return {
+        "decision": decision or max((f.decision for f in findings), key=RANK.__getitem__, default="allow"),
+        "reasons": list(dict.fromkeys(f.why for f in shown)),
+        "rules": list(dict.fromkeys(f.rule for f in shown)),
+        "objects": list(dict.fromkeys(f.obj for f in shown if f.obj)),
+        "owner": owner,
+        "findings": list({(f.decision, f.rule, f.why, f.obj): {"decision": f.decision, "rule": f.rule, "why": f.why, "obj": f.obj} for f in shown}.values()),
+        "mark": mark,
+        "context": context,
+        "granted": granted or [],
+    }
+
+
+def _context_line(result: dict[str, Any]) -> str:
+    """The one-line reading of a judge decision that the extension puts before the call for the judge model."""
+    line = f"{CONTEXT}{', '.join(result['rules'])}: {'; '.join(result['reasons'])}"
+    line = re.sub(r"\s*[\r\n]+\s*", " ", line)
+    return line if len(line) <= 400 else line[:397] + "..."
+
+
+def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, hook_context: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Classify one bash command or code cell. language is the code cell's language (`js` is not read as Python).
+    The result holds decision, reasons, rules, objects, owner and
+      findings  every finding as {decision, rule, why, obj}
+      mark      "reviewed" (allowed, but the judge rule would still match: the extension marks the call so the
+                judge is not asked) or "owner-approved" (an unexpired grant covers every ask), else null
+      context   for a judge decision, the line that tells the judge model how the classifier read the call
+      granted   the "rule obj" grants that applied
+    A project hook (adapter key `hook`) adds findings; it can raise a decision, never lower it."""
+    owner = ad.get("owner", DEFAULTS["owner"]) if isinstance(ad, dict) else DEFAULTS["owner"]
+    try:
+        findings = analyse(tool, text, ad, root, language)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, re.error) as exc:
+        # fail closed: a text the reviewer cannot read goes to the owner
+        return _result([Finding("ask", "classifier-error", f"classifier error, the owner decides: {type(exc).__name__}: {exc}")], owner)
+    if ad.get("hook") and not any(f.decision == "block" for f in findings):
+        findings += hook_findings(ad, root, tool, text, hook_context)
+    result = _result(findings, owner)
+    decision = result["decision"]
+    ttl = ad.get("grants", {}).get("ttl_minutes", 0)
+    if decision == "ask" and ttl > 0:
+        asks = [f for f in findings if f.decision == "ask"]
+        live = live_grants(root)
+        if all(grantable(f.rule, f.obj) and (f.rule, f.obj) in live for f in asks):
+            return _result(findings, owner, "allow", "owner-approved", None, [f"{f.rule} {f.obj}" for f in asks])
+    if decision == "judge":
+        result["context"] = _context_line(result)
+    elif decision == "allow" and re.search(judge_pattern(ad), text, re.I):
+        result["mark"] = "reviewed"
+    return result
+
+
+def adapter_failure(exc: AdapterError) -> dict[str, Any]:
+    return _result([Finding("ask", "adapter-error", f"adapter invalid, every reviewed call goes to the owner: {exc}")], DEFAULTS["owner"])
