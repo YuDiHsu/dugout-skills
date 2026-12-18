@@ -1,7 +1,7 @@
 # Running the selected set with pytest, and the same idea elsewhere
 
 ## pytest
-- Put the recorder in the pytest options so every run records: `addopts = -p select_tests_recorder --select-map tests/test-map.json` and `pythonpath = tools` in the pytest config (a `pytest.ini` or `pyproject.toml` change then runs everything: list it in `always_all`). `pythonpath` needs pytest 8.4 or later: earlier versions load `-p` plugins before it applies, so put the folder on `PYTHONPATH` instead.
+- Put the recorder in the pytest options so every run records: `addopts = -p select_tests_recorder --select-map tests/test-map.json` and `pythonpath = tools` in the pytest config (a `pytest.ini` or `pyproject.toml` change then runs everything: list it in `always_all`). `pythonpath` needs pytest 8.4 or later: earlier versions load `-p` plugins before it applies, so put the folder on `PYTHONPATH` instead. Keep the map path relative to the root; an absolute one is written as one word (`--select-map=PATH`) or set in `SELECT_TESTS_MAP`, because a separate existing path moves pytest's rootdir ([map-and-selector.md](map-and-selector.md), The recorder).
 - Pass the printed paths as arguments, after testing for nothing and for `ALL` (one path per line, so a path with a space survives):
   ```sh
   out=$(python tools/select_tests.py --map tests/test-map.json --staged)

@@ -80,6 +80,16 @@ PRODUCT = {
         ENABLED = True
         REGISTRY = {}
         PLUGINS = ["a"]
+        ACTIONS = ["a", "b"]
+        HANDLERS = {"core": 1}
+        PASSED_ON = ["a"]
+
+        def register(name):
+            HANDLERS[name] = len(HANDLERS)
+            ACTIONS.append(name)
+
+        register("plugin_a")
+        fill(PASSED_ON)
         TWICE = 1
         TWICE = 2
         try:
@@ -116,6 +126,10 @@ class ConstantAssert(Case):
                 product.run()
                 assert "reached"
 
+            def test_number_with_a_note_is_all_the_test_has():
+                product.run()
+                assert 1, "reached the end"
+
             def test_tuple_is_always_true(x):
                 assert (x == 1, "x must be one")
 
@@ -132,7 +146,8 @@ class ConstantAssert(Case):
             """
         )
         self.assertEqual(got, {n + ":constant-assert" for n in (
-            "test_placeholder", "test_only_runs_code", "test_tuple_is_always_true", "test_comparison_was_meant",
+            "test_placeholder", "test_only_runs_code", "test_number_with_a_note_is_all_the_test_has", "test_tuple_is_always_true",
+            "test_comparison_was_meant",
             "test_mistake_in_a_nested_handler",
         )})
 
@@ -159,6 +174,20 @@ class ConstantAssert(Case):
                     assert True
                 wrapped = product.wrap(subject)
                 assert wrapped.__name__ == "subject"
+
+            def test_number_with_a_note_in_a_subject_function():
+                def subject():
+                    assert 1, "kept for the rewriter"
+                assert product.rewrite(subject).__name__ == "subject"
+
+            def test_the_assert_statement_itself():
+                assert 1
+                assert 1, 1
+                assert lambda x: x
+                try:
+                    assert 0, "msg"
+                except AssertionError as e:
+                    assert e.args[0] == "msg"
 
             def test_marker_in_except_with_a_fail():
                 try:
@@ -272,6 +301,20 @@ class Echo(Case):
             def test_registry_stays_empty():
                 assert product.REGISTRY == {}
 
+            def test_import_does_not_register_the_debug_plugin():
+                assert "debug" not in product.HANDLERS
+                assert "debug" not in product.ACTIONS
+
+            def test_list_the_module_appends_to():
+                assert set(product.ACTIONS) >= {"a", "b"}
+
+            def test_list_the_module_hands_to_a_function():
+                assert "a" in product.PASSED_ON
+
+            def test_name_shadowed_by_a_local():
+                product = load_consts()
+                assert product.LIMIT == 5
+
             def test_assigned_twice():
                 assert product.TWICE == 2
 
@@ -348,9 +391,20 @@ class SourceText(Case):
             def _read(rel):
                 return (ROOT / rel).read_text(encoding="utf-8")
 
-            def test_open_read_relative_to_the_working_folder():
-                text = open("db/schema.sql", encoding="utf-8").read()
+            def test_open_read():
+                text = open(ROOT / "db" / "schema.sql", encoding="utf-8").read()
                 assert "CREATE TABLE t" in text
+
+            def test_os_path_and_a_slice():
+                import os
+                src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dags", "dag.py")).read()
+                body = src[src.index("X"):]
+                assert "= 1" in body.split(";")[0]
+
+            def test_import_inside_and_an_attribute_of_the_code():
+                import product as ctl
+                assert f'OBJ = "{ctl.OBJ}"' not in SCHEMA
+                assert "CREATE" in SCHEMA
 
             def test_with_open():
                 with open(ROOT / "dags" / "dag.py", encoding="utf-8") as fh:
@@ -419,7 +473,7 @@ class SourceText(Case):
             REPO,
         )
         names = {
-            "test_open_read_relative_to_the_working_folder", "test_with_open", "test_module_constant", "test_not_in",
+            "test_open_read", "test_os_path_and_a_slice", "test_import_inside_and_an_attribute_of_the_code", "test_with_open", "test_module_constant", "test_not_in",
             "test_order_of_two_offsets", "test_count_and_find", "test_regex_module", "test_regex_compared_with_none",
             "test_regex_compiled", "test_number_of_matches", "test_helper_with_a_literal", "test_loop_over_literal_names",
             "test_loop_over_literal_needles", "test_glob_loop", "test_any_line", "test_lower_and_strip", "test_f_string_path",
@@ -662,34 +716,135 @@ class SourceText(Case):
         support = "import os\nfrom pathlib import Path\n\nROOT = Path(__file__).resolve().parent.parent\nGENERATED = Path(os.environ['GEN'])\n"
         self.assertEqual(self.found(test, {**REPO, "tests/support.py": support}), {"test_root:source-text"})
 
-    def test_a_working_folder_path_counts_only_when_nothing_in_sight_moves(self):
-        test = """
+    def test_a_path_relative_to_the_working_folder_is_never_repository_source(self):
+        got = self.found(
+            """
+            import unittest
             from pathlib import Path
 
-            def test_reads():
+            import pytest
+            import product
+            from helpers import cwd
+            from test.support import os_helper
+
+            def test_plain_read():
                 assert "version" in Path("pyproject.toml").read_text()
 
-            def test_with_a_plain_fixture(capsys, tmp_path):
+            def test_open():
+                assert "version" in open("pyproject.toml").read()
+
+            @pytest.mark.usefixtures("in_scratch_project")
+            def test_usefixtures_moves():
                 assert "version" in Path("pyproject.toml").read_text()
 
-            def test_with_a_local_fixture(workdir):
+            class TestClassMark:
+                pytestmark = pytest.mark.usefixtures("in_scratch_project")
+
+                def test_reads(self):
+                    assert "version" in open("pyproject.toml").read()
+
+            def test_autouse_fixture_of_a_conftest_moves():
+                product.init()
                 assert "version" in Path("pyproject.toml").read_text()
 
-            class TestBase(SomeBase):
-                def test_method(self):
+            def test_temp_cwd_helper():
+                with os_helper.temp_cwd():
+                    product.init()
                     assert "version" in Path("pyproject.toml").read_text()
-        """
-        quiet = "import pytest\n\n@pytest.fixture\ndef workdir(tmp_path):\n    return tmp_path / 'w'\n"
-        moving = "import pytest\n\n@pytest.fixture\ndef workdir(tmp_path, monkeypatch):\n    monkeypatch.chdir(tmp_path)\n"
-        autouse = "import os, pytest\n\n@pytest.fixture(autouse=True)\ndef _cwd(tmp_path):\n    os.chdir(tmp_path)\n\n@pytest.fixture\ndef workdir():\n    return 1\n"
-        self.assertEqual(
-            self.found(test, {**REPO, "tests/conftest.py": quiet}),
-            {"test_reads:source-text", "test_with_a_plain_fixture:source-text", "test_with_a_local_fixture:source-text"},
+
+            def test_cwd_context(tmp_path):
+                with cwd(tmp_path):
+                    product.init()
+                    assert "version" in open("pyproject.toml").read()
+
+            class TestEnterContext(unittest.TestCase):
+                def setUp(self):
+                    self.enterContext(product.scratch_dir())
+
+                def test_reads(self):
+                    assert "version" in Path("pyproject.toml").read_text()
+            """,
+            {**REPO, "tests/conftest.py": "import pytest\nfrom support import tmp_cwd\n\n@pytest.fixture(autouse=True)\ndef _isolated(tmp_path):\n    with tmp_cwd(tmp_path):\n        yield\n"},
         )
-        self.assertEqual(self.found(test, {**REPO, "conftest.py": moving}), set())
-        self.assertEqual(self.found(test, {**REPO, "conftest.py": autouse}), set())
-        setup = "\n            def setup_function(fn):\n                import os\n                os.chdir('/')\n"
-        self.assertEqual(self.found(test + setup, REPO), set())
+        self.assertEqual(got, set())
+
+    def test_a_test_that_runs_anything_but_reads_is_not_flagged(self):
+        got = self.found(
+            """
+            import subprocess
+            import sys
+            from pathlib import Path
+
+            import pytest
+            import product
+
+            ROOT = Path(__file__).resolve().parent.parent
+
+            def _generate():
+                product.build()
+                return (ROOT / "manifests" / "job.yaml").read_text()
+
+            def test_guard_on_the_input_the_code_then_runs():
+                src = (ROOT / "dags" / "dag.py").read_text()
+                assert "X" in src  # the example still defines X
+                assert product.run(src) == "1"
+
+            def test_generator_rewrites_a_tracked_file_at_its_default_path():
+                product.build()
+                text = (ROOT / "manifests" / "job.yaml").read_text()
+                assert "kind: Job" in text
+
+            def test_subprocess_generator_then_read():
+                subprocess.run([sys.executable, "-m", "product", "--write"], check=True, cwd=ROOT)
+                assert "kind: Job" in (ROOT / "manifests/job.yaml").read_text()
+
+            def test_path_handed_as_str():
+                target = ROOT / "pyproject.toml"
+                product.migrate(str(target))
+                assert 'version = "2"' in target.read_text()
+
+            def test_path_in_an_argument_list():
+                target = ROOT / "pyproject.toml"
+                subprocess.run(["tool", "--in-place", str(target)], check=True)
+                assert 'version = "2"' in target.read_text()
+
+            def test_text_partly_made_by_the_code():
+                template = (ROOT / "db" / "schema.sql").read_text()
+                stmt = template.replace("t", product.table_name())
+                assert "CREATE TABLE" in stmt
+
+            def test_helper_that_runs_the_code():
+                assert "kind: Job" in _generate()
+
+            def test_fixture_did_the_work(generated):
+                assert "kind: Job" in (ROOT / "manifests" / "job.yaml").read_text()
+
+            @pytest.mark.usefixtures("generated")
+            def test_fixture_named_in_a_mark():
+                assert "kind: Job" in (ROOT / "manifests" / "job.yaml").read_text()
+
+            def test_function_of_the_code_handed_to_a_builtin():
+                lines = sorted((ROOT / "db" / "schema.sql").read_text().splitlines(), key=product.rank)
+                assert "CREATE" in lines[0]
+
+            def test_entering_an_object_of_the_code():
+                with product.session:
+                    assert "CREATE" in (ROOT / "db" / "schema.sql").read_text()
+
+            class TestWithSetup:
+                def setup_method(self):
+                    product.build()
+
+                def test_reads(self):
+                    assert "kind: Job" in (ROOT / "manifests" / "job.yaml").read_text()
+
+            class TestWithABase(product.GeneratedCase):
+                def test_reads(self):
+                    assert "kind: Job" in (ROOT / "manifests" / "job.yaml").read_text()
+            """,
+            REPO,
+        )
+        self.assertEqual(got, set())
 
     def test_untracked_files_are_not_repository_source(self):
         if shutil.which("git") is None:
@@ -1259,6 +1414,20 @@ class Robustness(Case):
         self.assertEqual((code, err), (1, ""), out)
         self.assertEqual(kinds(out), {"test_marker:constant-assert"})
         self.assertIn("2 new finding(s)", out)
+
+    def test_a_file_too_deep_for_the_parser_is_a_warning(self):
+        root = self.project({
+            "tests/test_deep2.py": "def test_deep_marker():\n    s = " + " + ".join(["'a'"] * 3000) + "\n    assert True\n",
+            "tests/test_deep3.py": "X = " + "[" * 150 + "]" * 150 + "\n\ndef test_nested_lists():\n    assert True\n",
+            "tests/test_ok.py": "def test_marker():\n    assert True\n",
+        })
+        code, out, err = run(root)
+        self.assertEqual(code, 1)
+        got = kinds(out)
+        self.assertIn("test_marker:constant-assert", got)
+        for name, file in (("test_deep_marker", "test_deep2.py"), ("test_nested_lists", "test_deep3.py")):
+            self.assertTrue(name + ":constant-assert" in got or file + " not scanned" in err, (name, out, err))
+        self.assertNotIn("Traceback", err)
 
     def test_a_test_the_scan_gives_up_on_is_a_warning_and_keeps_its_baseline_entry(self):
         root = self.project({"tests/test_a.py": "def test_one():\n    assert True\n\ndef test_two():\n    assert True\n"})

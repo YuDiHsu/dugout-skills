@@ -46,7 +46,7 @@ Python 3.9+, standard library only except the recorder (`coverage`, `pytest`); t
 - `scripts/select_tests.py`: the selector, the stamp gate and `--full-run`; exit 0 for every answer, 2 for a usage error.
 - `assets/select_tests_recorder.py`: the pytest plugin (`-p select_tests_recorder --select-map <map>`), also under pytest-xdist.
 - `scripts/check_test_map.py`: validates the map and ratchets what makes selection wide (`--opaque-baseline FILE`, `--update-baseline`).
-- `scripts/check_test_value.py`: finds tests that cannot fail. Blocking rules (an assert on a constant, a module constant echoed, a literal searched in source text inside an assert) with `--baseline FILE` as a ratchet; `--audit` adds the heuristic ones (no assert, only `is not None`), which never fail the check. Wire the blocking run in pre-commit on test files (a hook entry is in [references/test-value.md](references/test-value.md)).
+- `scripts/check_test_value.py`: finds tests that cannot fail. Blocking rules (an assert on a constant, a module constant echoed, a literal searched in source text by a test that only reads) with `--baseline FILE` as a ratchet; `--audit` adds the heuristic ones (no assert, only `is not None`), which never fail the check. Wire the blocking run in pre-commit on test files (a hook entry is in [references/test-value.md](references/test-value.md)).
 - Tests, copied with their scripts: `scripts/test_select_tests.py`, `scripts/test_select_tests_recorder.py` (needs pytest and coverage), `scripts/test_check_test_map.py`, `scripts/test_check_test_value.py`.
 
 ## Steps

@@ -908,6 +908,69 @@ class GapTests(unittest.TestCase):
         self.assertEqual(self.selected_after(root, "data/a.txt", "changed\n"), ["tests/test_shell.py"])
 
 
+ONE_TEST = {"pkg/a.py": "def f():\n    return 1\n", "tests/test_one.py": "from pkg import a\n\ndef test_one():\n    assert a.f() == 1\n"}
+
+
+@unittest.skipUnless(HAVE, "needs pytest and coverage: pip install pytest coverage")
+class OptionTests(unittest.TestCase):
+    """Where the map comes from, and what an absolute glob records (one small project each)."""
+
+    def project(self, files: Dict[str, str], ini: str = MINI_INI) -> Path:
+        root = mini({**files, "pytest.ini": ini})
+        self.addCleanup(rmtree, root)
+        return root
+
+    def outside_map(self) -> Path:
+        folder = new_temp("select-tests-map-")
+        self.addCleanup(rmtree, folder)
+        write(folder, "shared-map.json", json.dumps({**MINI_MAP, "store": ".select-tests/shared-store.json"}))
+        return folder / "shared-map.json"
+
+    def test_an_absolute_glob_records_the_folder_it_lists_and_nothing_else(self):
+        root = self.project({
+            "data/one.txt": "1\n",
+            "tests/test_glob.py": (
+                "import glob, os\n\nROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))\n\n"
+                "def test_lists():\n    assert len(glob.glob(os.path.join(ROOT, 'data', '*.txt'))) == 1\n"
+            ),
+        })
+        done = run_pytest(root)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        listed = {d[0] if isinstance(d, list) else d for d in store_of(root)["tests"]["tests/test_glob.py::test_lists"]["dirs"]}
+        self.assertEqual(listed, {"data"})  # the absolute pattern used to add a folder made by joining it to the working folder
+        write(root, "data/two.txt", "2\n")
+        self.assertEqual(select(root), ["tests/test_glob.py"])
+
+    def test_an_absolute_map_as_a_separate_argument_fails_with_the_way_out(self):
+        root = self.project(ONE_TEST)
+        outside = self.outside_map()
+        done = run_pytest(root, "-p", "select_tests_recorder", "--select-map", str(outside))
+        self.assertEqual(done.returncode, 4, done.stdout + done.stderr)
+        self.assertIn("as a separate argument", done.stderr)
+        self.assertIn(f"--select-map={outside}", done.stderr)
+        self.assertIn("SELECT_TESTS_MAP", done.stderr)
+        self.assertFalse((root / ".select-tests").exists())
+
+    def test_an_absolute_map_as_one_word_or_from_the_environment_keeps_the_rootdir(self):
+        outside = self.outside_map()
+        root = self.project(ONE_TEST)
+        done = run_pytest(root, f"--select-map={outside}")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("tests/test_one.py::test_one", json.loads((root / ".select-tests" / "shared-store.json").read_text(encoding="utf-8"))["tests"])
+        root = self.project(ONE_TEST, ini=MINI_INI.replace(" --select-map tests/test-map.json", ""))
+        self.assertNotIn("--select-map", (root / "pytest.ini").read_text(encoding="utf-8"))
+        os.environ["SELECT_TESTS_MAP"] = str(outside)
+        self.addCleanup(os.environ.pop, "SELECT_TESTS_MAP", None)
+        done = run_pytest(root)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        record = json.loads((root / ".select-tests" / "shared-store.json").read_text(encoding="utf-8"))["tests"]["tests/test_one.py::test_one"]
+        self.assertEqual(record["file"], "tests/test_one.py")  # paths start at the project, not at the folder of the map
+        os.environ.pop("SELECT_TESTS_MAP")
+        done = run_pytest(root)
+        self.assertEqual(done.returncode, 4)
+        self.assertIn("needs --select-map=FILE or SELECT_TESTS_MAP", done.stderr)
+
+
 class SpawnFactsTests(unittest.TestCase):
     """What a spawned command line names, without running a project (the recorder is loaded as a module)."""
 
@@ -932,6 +995,46 @@ class SpawnFactsTests(unittest.TestCase):
         got = self.facts(["cmd", "/c", "type", "data\\a.txt"])
         self.assertEqual(got["programs"], {"type"})
         self.assertEqual(got["files"], {"data/a.txt"})
+
+    def test_a_powershell_command_script_is_one_program_and_its_words_are_scanned_for_paths(self):
+        script = "$ErrorActionPreference = 'Stop'; Get-ChildItem data | ForEach-Object { $_.Name }; if ($LASTEXITCODE) { exit 1 }; Get-Content data\\a.txt"
+        for argv in (
+            ["pwsh", "-NoProfile", "-Command", script],
+            ["powershell.exe", "-NoLogo", "-Command", script],
+            ["pwsh", "-c", script],
+            ["C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-Command", "Get-Content", "data\\a.txt;", "exit", "0"],
+        ):
+            got = self.facts(argv)
+            self.assertEqual(len(got["programs"]), 1, argv)
+            self.assertIn(next(iter(got["programs"])), ("pwsh", "powershell"))  # not $erroractionpreference, foreach-object, if, exit
+            self.assertEqual(got["files"], {"data/a.txt"}, argv)
+        self.assertEqual(self.facts(["pwsh", "-Command", script])["folders"], {"data"})
+        quoted = self.facts(["pwsh", "-Command", "& \"Get-Content 'data/a.txt'\"; exit 0"])
+        self.assertEqual((quoted["programs"], quoted["files"]), ({"pwsh"}, {"data/a.txt"}))
+
+    def test_powershell_started_through_another_shell_or_as_one_command_line_is_still_one_program(self):
+        inner = "pwsh -NoProfile -Command \"Get-Content 'data/a.txt'; exit 0\""
+        self.assertEqual(self.facts(["cmd", "/c", inner])["programs"], {"pwsh"})
+        self.assertEqual(self.facts(["cmd", "/c", inner])["files"], {"data/a.txt"})
+        self.assertEqual(self.facts([inner])["programs"], {"pwsh"})  # shell=True hands over one string
+        got = self.facts(["sh", "-c", inner])
+        self.assertEqual((got["programs"], got["files"]), ({"pwsh"}, {"data/a.txt"}))
+        self.assertEqual(self.facts(["pwsh", "-File", "data/a.txt"])["programs"], {"pwsh"})  # a script file was never split
+        self.assertEqual(self.facts(["pwsh", "-Command", "python tool.py; exit 0"])["expected"], 1)  # Python in the script is still expected
+
+    def test_the_folder_of_a_glob_pattern_is_the_part_before_its_first_wildcard(self):
+        folder = self.rec.glob_folder
+        data = str(self.root / "data")
+        for pattern in (os.path.join(data, "*.txt"), data.replace("\\", "/") + "/**/*.txt", os.path.join(data, "a?.txt")):
+            got = folder(pattern, ".")
+            self.assertTrue(os.path.isabs(got), got)  # an absolute pattern was joined to the base and named a folder that does not exist
+            self.assertEqual(self.rec.rel_of(got), "data", pattern)
+        self.assertEqual(self.rec.rel_of(folder(os.path.join(str(self.root), "*.txt"), "elsewhere")), "")
+        self.assertEqual(folder("/repo/tests/*.py"), "/repo/tests")
+        self.assertEqual(folder("C:\\repo\\tests\\**\\*.py"), "C:/repo/tests")
+        self.assertEqual((folder("/*.py"), folder("C:/*.py")), ("/", "C:/"))
+        self.assertEqual(folder("data/*.txt", str(self.root)), os.path.join(str(self.root), "data"))
+        self.assertEqual((folder("*.txt", "sub"), folder("*.txt")), ("sub", "."))
 
     def test_the_arguments_after_a_posix_shell_script_string_are_scanned_too(self):
         got = self.facts(["sh", "-c", 'cat "$1"', "sh", "data/a.txt"])

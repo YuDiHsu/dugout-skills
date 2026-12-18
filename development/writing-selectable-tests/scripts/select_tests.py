@@ -64,7 +64,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-RECORDER_VERSION = 2
+RECORDER_VERSION = 3
 STORE_VERSION = 1
 MAP_KEYS = {
     "version", "test_roots", "test_globs", "test_exclude", "exclude", "always_all", "docs_only", "store", "external_reads",
