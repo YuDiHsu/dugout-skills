@@ -32,8 +32,8 @@ class SkillsLockTest(unittest.TestCase):
     def skill(self, name: str, text: str = "# skill\n") -> Path:
         folder = self.skills / name
         (folder / "scripts").mkdir(parents=True, exist_ok=True)
-        (folder / "SKILL.md").write_text(text, encoding="utf-8", newline="\n")
-        (folder / "scripts" / "tool.py").write_text("print(1)\n", encoding="utf-8", newline="\n")
+        (folder / "SKILL.md").write_bytes(text.encode("utf-8"))
+        (folder / "scripts" / "tool.py").write_bytes("print(1)\n".encode("utf-8"))
         return folder
 
     def write_lock(self, **hashes) -> None:

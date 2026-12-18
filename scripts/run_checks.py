@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Run every check this repository's CI runs, in one command (Python 3.9+, standard library only).
+
+Stages, in order (`--only` picks some):
+  compile   byte-compile every *.py under the root in memory, so syntax newer than the running Python fails
+  checks    scripts/validate.py, scripts/check_triggers.py, scripts/check_sources.py (structure only),
+            the changelog/roadmap lint and the docs lint of this repository's own documents
+  installs  scripts/install.py dry runs into temporary folders (user level and project level)
+  tests     every `**/scripts/test_*.py` found under the root, one interpreter per file; a failing file
+            fails the run and is named in the summary
+
+On Python 3.10+ every test file runs as AGENTS.md requires: `-X warn_default_encoding -W error::EncodingWarning`
+plus PYTHONWARNDEFAULTENCODING=1 and PYTHONWARNINGS=error::EncodingWarning in the environment, so interpreters the
+tests start are held to the same rule. Older interpreters have no EncodingWarning and run without them.
+
+Every step runs even after a failure (use --fail-fast to stop at the first). Output of a passing step is hidden
+(-v shows it); a failing step prints its full output. Under GitHub Actions each step is a log group and a failure
+becomes an error annotation.
+
+Examples:
+  python scripts/run_checks.py                  # everything CI does
+  python scripts/run_checks.py --only tests     # just the test files
+  python scripts/run_checks.py --list           # show the steps without running them
+
+Exit status: 0 all steps passed, 1 at least one step failed, 2 usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Callable, List, Optional, Tuple
+
+STAGES = ("compile", "checks", "installs", "tests")
+SKIP_DIRS = {"__pycache__", "node_modules"}
+OWNER_SECTION = "Owner decisions"
+LINT_RULES = ".agents/adapters/keeping-docs-consistent/lint-rules.json"
+
+# A step is (stage, label, action); the action returns (ok, output).
+Result = Tuple[bool, str]
+Step = Tuple[str, str, Callable[[], Result]]
+
+
+def find_files(root: Path, suffix_ok: Callable[[Path], bool]) -> List[Path]:
+    """Files under root accepted by suffix_ok, skipping hidden folders and caches, in a stable order."""
+    found: List[Path] = []
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in SKIP_DIRS)
+        for name in sorted(names):
+            path = Path(folder) / name
+            if suffix_ok(path):
+                found.append(path)
+    return found
+
+
+def python_files(root: Path) -> List[Path]:
+    return find_files(root, lambda p: p.suffix == ".py")
+
+
+def discover_tests(root: Path) -> List[Path]:
+    return find_files(root, lambda p: p.parent.name == "scripts" and p.name.startswith("test_") and p.suffix == ".py")
+
+
+def rel(root: Path, path: Path) -> str:
+    return path.relative_to(root).as_posix()
+
+
+def run_process(argv: List[str], cwd: Path, env: Optional[dict] = None) -> Result:
+    env = dict(os.environ if env is None else env)
+    env["PYTHONIOENCODING"] = "utf-8"  # stdio only; open() defaults stay untouched so EncodingWarning still fires
+    proc = subprocess.run(
+        argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        encoding="utf-8", errors="replace",
+    )
+    return proc.returncode == 0, proc.stdout
+
+
+def compile_step(paths: List[Path]) -> Result:
+    problems = []
+    for path in paths:
+        try:
+            compile(path.read_bytes(), str(path), "exec", dont_inherit=True)
+        except (SyntaxError, ValueError) as exc:
+            problems.append(f"{path}: {exc}")
+    return not problems, "\n".join(problems)
+
+
+def installs_step(root: Path, kind: str) -> Result:
+    script = str(root / "scripts" / "install.py")
+    with tempfile.TemporaryDirectory() as tmp:
+        if kind == "user":
+            argv = [sys.executable, script, "user", "--dry-run", "--target", str(Path(tmp) / "skills")]
+        else:
+            project = Path(tmp) / "project"
+            project.mkdir()
+            argv = [sys.executable, script, "project", str(project), "--dry-run", "--allow-uncommitted"]
+        return run_process(argv, root)
+
+
+def child_env(strict_encoding: bool) -> dict:
+    env = dict(os.environ)
+    if strict_encoding:
+        env["PYTHONWARNDEFAULTENCODING"] = "1"
+        env["PYTHONWARNINGS"] = "error::EncodingWarning"
+    else:
+        env.pop("PYTHONWARNDEFAULTENCODING", None)
+        env.pop("PYTHONWARNINGS", None)
+    return env
+
+
+def build_steps(root: Path, stages: List[str]) -> List[Step]:
+    steps: List[Step] = []
+    py = sys.executable
+    strict = sys.version_info >= (3, 10)
+    if "compile" in stages:
+        sources = python_files(root)
+        steps.append(("compile", f"compile {len(sources)} python file(s)", lambda: compile_step(sources)))
+    if "checks" in stages:
+        checks = [
+            ("validate", ["scripts/validate.py"]),
+            ("check_triggers", ["scripts/check_triggers.py"]),
+            ("check_sources", ["scripts/check_sources.py"]),
+            ("check_changelog", ["design/maintaining-changelog-roadmap/scripts/check_changelog.py", "--owner-section", OWNER_SECTION]),
+            ("lint_docs", ["design/keeping-docs-consistent/scripts/lint_docs.py", "--rules", LINT_RULES]),
+        ]
+        for label, args in checks:
+            steps.append(("checks", label, lambda a=args: run_process([py, str(root / a[0])] + a[1:], root)))
+    if "installs" in stages:
+        for kind in ("user", "project"):
+            steps.append(("installs", f"install.py {kind} --dry-run", lambda k=kind: installs_step(root, k)))
+    if "tests" in stages:
+        flags = ["-X", "warn_default_encoding", "-W", "error::EncodingWarning"] if strict else []
+        for path in discover_tests(root):
+            argv = [py] + flags + [str(path)]
+            steps.append(("tests", f"test {rel(root, path)}", lambda a=argv: run_process(a, root, child_env(strict))))
+    return steps
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--root", default=None, help="repository root (default: the folder above this script)")
+    p.add_argument("--only", nargs="+", choices=STAGES, metavar="STAGE", help="run only these stages: " + ", ".join(STAGES))
+    p.add_argument("--list", action="store_true", help="print the steps and exit without running them")
+    p.add_argument("--fail-fast", action="store_true", help="stop at the first failing step (sequential runs only)")
+    p.add_argument("--jobs", type=int, default=1, metavar="N", help="run N steps at once (default 1); output stays in step order")
+    p.add_argument("-v", "--verbose", action="store_true", help="print the output of passing steps too")
+    args = p.parse_args()
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parent.parent
+    if not root.is_dir():
+        print(f"run_checks: root {root} is not a folder", file=sys.stderr)
+        return 2
+    if args.jobs < 1 or (args.jobs > 1 and args.fail_fast):
+        p.error("--jobs must be at least 1 and cannot be combined with --fail-fast")
+    steps = build_steps(root, list(args.only or STAGES))
+    if args.list:
+        for stage, label, _ in steps:
+            print(f"{stage:9} {label}")
+        return 0
+    if not steps:
+        print("run_checks: nothing to run (no matching files under the root)", file=sys.stderr)
+        return 2
+    in_ci = os.environ.get("GITHUB_ACTIONS") == "true"
+    failed: List[str] = []
+    started = time.monotonic()
+    print(f"run_checks: Python {sys.version.split()[0]}, {len(steps)} step(s), root {root}", flush=True)
+
+    def timed(step: Step) -> Tuple[bool, str, float]:
+        t0 = time.monotonic()
+        ok, output = step[2]()
+        return ok, output, time.monotonic() - t0
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        futures = [pool.submit(timed, step) for step in steps] if args.jobs > 1 else []
+        for index, step in enumerate(steps):
+            label = step[1]
+            ok, output, took = futures[index].result() if futures else timed(step)
+            if in_ci:
+                print(f"::group::{'ok' if ok else 'FAIL'} {label}")
+            print(f"{'ok  ' if ok else 'FAIL'} {label} ({took:.1f}s)", flush=True)
+            if output.strip() and (not ok or args.verbose):
+                print(output.rstrip(), flush=True)
+            if in_ci:
+                print("::endgroup::")
+                if not ok:
+                    print(f"::error title=run_checks failed::{label}", flush=True)
+            if not ok:
+                failed.append(label)
+                if args.fail_fast:
+                    break
+    total = time.monotonic() - started
+    if failed:
+        print(f"\nrun_checks: {len(failed)} of {len(steps)} step(s) FAILED in {total:.0f}s:", file=sys.stderr)
+        for label in failed:
+            print(f"  FAIL {label}", file=sys.stderr)
+        return 1
+    print(f"\nrun_checks: all {len(steps)} step(s) passed in {total:.0f}s")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

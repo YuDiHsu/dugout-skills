@@ -41,7 +41,7 @@ class DecisionsTest(unittest.TestCase):
         self.dir.mkdir()
 
     def put(self, name: str, text: str) -> None:
-        (self.dir / name).write_text(text, encoding="utf-8", newline="\n")
+        (self.dir / name).write_bytes(text.encode("utf-8"))
 
     def check(self, *extra: str, write: bool = True):
         args = [sys.executable, str(SCRIPT), "--dir", str(self.dir), "--prefix", "D", "--root", str(self.root), *extra]

@@ -1,0 +1,5 @@
+{
+  "roots": ["README.md", "INSTALL.md", "AGENTS.md", "PRINCIPLES.md", "ROADMAP.md"],
+  "extensions": [".md"],
+  "check_links": true
+}

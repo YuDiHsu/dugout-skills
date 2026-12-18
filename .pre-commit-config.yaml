@@ -1,0 +1,72 @@
+# Local hooks only: they run this repository's own scripts, so nothing is fetched from another repository.
+# `language: python` gives each hook a virtualenv whose `python` is first on PATH; it works on Windows without a
+# shell (`language: unsupported` needs pre-commit 4.4.0+ and a `python` on PATH, which on Windows may be the Store stub).
+# Install: pre-commit install   (default_install_hook_types sets all three stages)
+# Run:     pre-commit run --all-files          fast checks, the pre-commit stage
+#          python scripts/run_checks.py        everything CI runs, including every test file
+default_install_hook_types: [pre-commit, commit-msg, pre-push]
+repos:
+  - repo: local
+    hooks:
+      - id: validate
+        name: validate skills (layout, front matter, sources, encoding, denylist)
+        entry: python scripts/validate.py
+        language: python
+        pass_filenames: false
+        always_run: true
+      - id: check-triggers
+        name: trigger evals rank every skill
+        entry: python scripts/check_triggers.py
+        language: python
+        pass_filenames: false
+        always_run: true
+      - id: check-sources
+        name: sources tables are well formed
+        entry: python scripts/check_sources.py
+        language: python
+        pass_filenames: false
+        always_run: true
+      - id: changelog
+        name: changelog and roadmap lint
+        entry: python design/maintaining-changelog-roadmap/scripts/check_changelog.py --owner-section "Owner decisions"
+        language: python
+        pass_filenames: false
+        files: ^(CHANGELOG|ROADMAP)\.md$
+      - id: docs-lint
+        name: root documents link and term lint
+        entry: python design/keeping-docs-consistent/scripts/lint_docs.py --rules .agents/adapters/keeping-docs-consistent/lint-rules.json
+        language: python
+        pass_filenames: false
+        files: ^(README|INSTALL|AGENTS|PRINCIPLES|ROADMAP)\.md$|^\.agents/adapters/keeping-docs-consistent/
+      # The two scanners read the staged diff. Skill scripts, tests and references carry the very patterns the
+      # scanners look for (fixtures), so those folders are excluded; root files, workflows and docs are scanned.
+      - id: secrets
+        name: block environment files and secrets
+        entry: python development/guarding-repository/scripts/check_secrets.py --exclude "*/scripts/*" --exclude "*/assets/*" --exclude "*/references/*" --exclude "scripts/*"
+        language: python
+        pass_filenames: false
+        always_run: true
+      - id: guardrails
+        name: block new suppressions, deleted tests, workstation paths
+        entry: python development/guarding-repository/scripts/check_guardrails.py --tests-dir scripts/ --skip design/ --skip development/
+        language: python
+        pass_filenames: false
+        always_run: true
+      - id: commit-msg
+        name: Conventional Commits message
+        entry: python development/guarding-repository/scripts/check_commit_msg.py
+        language: python
+        stages: [commit-msg]
+      - id: docs-impact
+        name: documents a change must update
+        entry: python design/keeping-docs-consistent/scripts/docs_impact.py --map .agents/docs-impact.json commit-msg
+        language: python
+        stages: [commit-msg]
+      - id: ci-mirror
+        name: every CI check and test
+        entry: python scripts/run_checks.py --jobs 4
+        language: python
+        pass_filenames: false
+        always_run: true
+        verbose: true
+        stages: [pre-push]

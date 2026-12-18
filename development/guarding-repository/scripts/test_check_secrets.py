@@ -39,7 +39,7 @@ class SecretsTest(unittest.TestCase):
     def write(self, rel: str, text: str) -> None:
         p = self.root / rel
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text, encoding="utf-8", newline="\n")
+        p.write_bytes(text.encode("utf-8"))
 
     def stage_hook(self, rel: str, text: str, *extra: str):
         self.write(rel, text)
