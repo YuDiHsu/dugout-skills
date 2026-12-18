@@ -8,7 +8,7 @@ What gets installed: the skills in the category folders (today `design/` for gen
 | :--- | :--- | :--- |
 | `design` | `design/<skill>/` | `maintaining-changelog-roadmap`, `recording-decisions`, `keeping-docs-consistent`, `structuring-docs` |
 | `design/game` | `design/game/<skill>/` | `tuning-balance-with-simulation`, `designing-data-driven-content`, `writing-game-copy` |
-| `development` | `development/<skill>/` | `guarding-repository`, `writing-engineering-records`, `working-on-windows`, `writing-agents-md`, `writing-skills`, `setting-up-project-env`, `posting-issues-and-prs`, `reviewing-dangerous-commands`, `writing-session-handoffs`, `starting-agent-ready-project` |
+| `development` | `development/<skill>/` | `guarding-repository`, `writing-engineering-records`, `working-on-windows`, `writing-agents-md`, `writing-skills`, `setting-up-project-env`, `posting-issues-and-prs`, `reviewing-dangerous-commands`, `writing-session-handoffs`, `starting-agent-ready-project`, `writing-weekly-reports` |
 
 Choices to make before you start (ask the user only if the task does not say):
 - Which skills: all (default), one group, or named skills.

@@ -1,0 +1,17 @@
+{
+  "should_trigger": [
+    "今天星期五，幫我寫週報，列出本周執行項目。",
+    "Write my weekly report of what was done this week.",
+    "幫我整理本週做了什麼，給主管看的工作報告。",
+    "List the work done between Monday and today for a status update to the client.",
+    "週報格式改了，照新的格式依日期重新列一次。",
+    "Summarize this week's work for my colleagues without code names.",
+    "幫我寫周報，不要有只有程式碼才知道的名詞。"
+  ],
+  "should_not_trigger": [
+    "Add a changelog entry for this change.",
+    "Write a handoff so the next session can continue.",
+    "Write the engineering record for the step we just finished.",
+    "Update the roadmap with what is left to do."
+  ]
+}
