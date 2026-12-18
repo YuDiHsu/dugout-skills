@@ -96,6 +96,12 @@ def row_problems(row: dict, today: datetime.date) -> list[str]:
     return out
 
 
+def latest_today() -> datetime.date:
+    """The latest calendar date anywhere on Earth now (UTC+14), so a row dated in the author's
+    time zone is never "in the future" on a machine or CI runner west of it."""
+    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=14)).date()
+
+
 def load_skill(skill_dir: Path, today: datetime.date) -> tuple[list[dict], list[str]]:
     """Rows and errors (without the skill prefix) for one skill folder."""
     errors: list[str] = []
@@ -187,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
     if opts.stale_days < 0:
         p.error("--stale-days must not be negative")
     try:
-        today = datetime.date.fromisoformat(opts.today) if opts.today else datetime.date.today()
+        today = datetime.date.fromisoformat(opts.today) if opts.today else latest_today()
     except ValueError:
         p.error(f"--today {opts.today!r} is not a YYYY-MM-DD date")
     root = opts.root.resolve()
