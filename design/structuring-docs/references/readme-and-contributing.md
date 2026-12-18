@@ -14,7 +14,7 @@ Short. It answers: what is this, what state is it in, who do I ask, how do I try
 ## CONTRIBUTING.md: a developer or agent changing the code
 GitHub recognises it in the root, `docs/` or `.github/`; use the root unless the project has a reason.
 - Setup: runtime versions, install, one block.
-- The one check command that must pass before a commit or push, and what it runs.
+- The one check command, with what runs before a commit (the fast checks only), before a push (the tests the change needs) and where the whole suite runs (the layers are defined once, in `writing-selectable-tests`).
 - Hooks: what they enforce, how they are installed, that they are never bypassed.
 - Commit and branch rules, in one list.
 - How to add the usual things (a module, a skill, a record, a migration): one short section each, linking the detail.

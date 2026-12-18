@@ -24,6 +24,15 @@ Hooks run only where they are installed and can be skipped by the person committ
 | code, and the tree of the pushed commit is in the passed-trees file | `passed` |
 | code outside the slow paths, quick arguments given | `fast`, the quick arguments are passed to the command |
 | code in a slow path, or no quick arguments | `full` |
+| a `--select-command` that prints test paths | `selected`, the paths are appended to the test command |
+| a `--select-command` that prints `ALL`, exits non-zero, times out or cannot start | `full` |
+| a `--select-command` that prints nothing and exits 0 | `selected` with no test, nothing runs |
+| a `--select-command` and a passed tree, or a slow-path change | `passed`, `full`; the command is not asked |
+| a `--select-command` and only documentation changed | the command decides: `selected` with its paths, or with none when the map says nothing reads the document |
+| a `--select-command` that prints a warning line, an unknown path, a line starting with `-`, bytes that are not UTF-8, or `ALL` followed by lines | `full` |
+| a `--select-command` that hangs with a child holding the pipes | `full` after `--select-timeout`, the child killed |
+| a `--after-full-pass` command | runs only after a `full` path whose test command exited 0; a failing or missing command is reported and does not block the push |
+| a push to a ref listed in `--full-refs` (`refs/heads/main`; the ref comes from `$PRE_COMMIT_REMOTE_BRANCH` or `--remote-ref`) | `full`, whatever changed, with or without a selector; `passed` when the tree already passed |
 | a zero or missing ref, an unknown commit, a folder that is not a repository, git not found | `full` |
 
 Also prove the recorder: a whole-suite run that passes with nothing skipped records the start tree and a later push of the same content is `passed`; a file edited or added while the run is in progress is not recorded (`record_if_unchanged` returns false); a run with `-m`, `-k`, `--deselect`, `--lf`, a skip, an xfail or an error records nothing; the passed-trees file stays in the git directory and the working tree stays clean.

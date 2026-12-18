@@ -46,6 +46,8 @@ jobs:
               print("denylist written: %d token(s)" % len(tokens))
           else:
               print("no DENYLIST secret (a fork?); validate.py runs without the project-name check")
+      - name: Install pytest and coverage (the recorder tests of writing-selectable-tests run only with them)
+        run: python -m pip install pytest coverage pytest-xdist
       - name: Run every check and every test
         run: python scripts/run_checks.py --jobs 4
 
@@ -75,5 +77,7 @@ jobs:
               print("denylist written: %d token(s)" % len(tokens))
           else:
               print("no DENYLIST secret (a fork?); validate.py runs without the project-name check")
+      - name: Install pytest and coverage (the recorder tests of writing-selectable-tests run only with them)
+        run: python -m pip install pytest coverage pytest-xdist
       - name: Run every check and every test (no EncodingWarning flags before 3.10)
         run: python scripts/run_checks.py --jobs 4

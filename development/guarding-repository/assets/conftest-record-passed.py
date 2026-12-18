@@ -12,6 +12,8 @@ What they do:
 - Every failure here is silent: the only effect is that the next push runs the tests.
 - Files a run creates (`__pycache__`, `.pytest_cache`, reports) must be git-ignored; otherwise the tree changes
   during every run and nothing is ever recorded.
+- This recorder (trees that passed the whole suite) and the recorder of the writing-selectable-tests skill (what each
+  test depended on) are separate pytest plugins and can run together.
 """
 
 import importlib.util

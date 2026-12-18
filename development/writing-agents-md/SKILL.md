@@ -30,7 +30,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 - Size: aim well under 200 lines; tens of lines is typical. When the project grows, add nested files per subproject instead of growing the root. A check holds the cap (Growing the file).
 
 ## Shape
-1. Environment traps and the one entry command that runs the mandatory checks (the task file defines their order; the file does not list them again).
+1. Environment traps and the one entry command that runs the mandatory checks (the task file defines their order; the file does not list them again) and when each layer runs: the fast checks before a commit, the tests the change needs before a push, the whole suite where CI or the stamp gate runs it; never the whole suite before every commit (`writing-selectable-tests`, The layers).
 2. Red lines: hard boundaries, an "ask before" list and an explicit "without asking" list.
 3. High-risk blind spots: one line per decision record an agent must read before touching an area.
 4. Definition of done: evidence (commands, exit status, key lines, diff stat, what was not verified and why), changelog and decision-record duties. Template: `assets/completion-evidence.md`.

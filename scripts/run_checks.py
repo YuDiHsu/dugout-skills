@@ -17,9 +17,16 @@ Every step runs even after a failure (use --fail-fast to stop at the first). Out
 (-v shows it); a failing step prints its full output. Under GitHub Actions each step is a log group and a failure
 becomes an error annotation.
 
+`--selected` replaces the per-file test steps by one recorded pytest run of the test files a change can affect, chosen by
+the writing-selectable-tests selector from what the tests did when they last ran (needs pytest and coverage; without them
+every test file runs as above). The first run, a run after a change to a file the map lists in `always_all`, and a run
+with a stale stamp and a change that is not documents only (limits: `select_tests.py --help`) run every test file and
+record the stamp. CI never uses it.
+
 Examples:
   python scripts/run_checks.py                  # everything CI does
   python scripts/run_checks.py --only tests     # just the test files
+  python scripts/run_checks.py --selected       # the test files this change can affect
   python scripts/run_checks.py --list           # show the steps without running them
 
 Exit status: 0 all steps passed, 1 at least one step failed, 2 usage error.
@@ -29,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import importlib.util
 import io
 import os
 import subprocess
@@ -42,6 +50,9 @@ STAGES = ("compile", "checks", "installs", "tests")
 SKIP_DIRS = {"__pycache__", "node_modules"}
 OWNER_SECTION = "Owner decisions"
 LINT_RULES = ".agents/adapters/keeping-docs-consistent/lint-rules.json"
+TEST_MAP = ".agents/adapters/writing-selectable-tests/test-map.json"
+SELECT_DIR = "development/writing-selectable-tests"
+STAMP = ".select-tests/full-run.json"  # per worktree (git-ignored); `git:full-run.json` would share one across the worktrees of a clone
 
 # A step is (stage, label, action); the action returns (ok, output).
 Result = Tuple[bool, str]
@@ -66,6 +77,14 @@ def python_files(root: Path) -> List[Path]:
 
 def discover_tests(root: Path) -> List[Path]:
     return find_files(root, lambda p: p.parent.name == "scripts" and p.name.startswith("test_") and p.suffix == ".py")
+
+
+def discover_recorded_tests(root: Path) -> List[Path]:
+    """The files the recorded run collects: the test files above, with a runner that only starts `scripts/tests/test_*.py`
+    replaced by those files."""
+    plain = [p for p in discover_tests(root) if not (p.parent / "tests").is_dir()]
+    nested = find_files(root, lambda p: p.parent.name == "tests" and p.parent.parent.name == "scripts" and p.name.startswith("test_") and p.suffix == ".py")
+    return sorted(plain + nested)
 
 
 def rel(root: Path, path: Path) -> str:
@@ -115,7 +134,33 @@ def child_env(strict_encoding: bool) -> dict:
     return env
 
 
-def build_steps(root: Path, stages: List[str]) -> List[Step]:
+def selected_tests_step(root: Path, tests: List[Path], jobs: int, strict: bool) -> Result:
+    """One recorded pytest run of the test files the selector picks (all of them, and a stamp, when it answers ALL)."""
+    py = sys.executable
+    env = child_env(strict)
+    tools = [str(root / SELECT_DIR / "assets"), str(root / SELECT_DIR / "scripts")]
+    env["PYTHONPATH"] = os.pathsep.join(tools + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+    selector = [py, str(root / SELECT_DIR / "scripts" / "select_tests.py"), "--root", str(root), "--map", TEST_MAP, "--stamp", STAMP]
+    ok, out = run_process(selector, root, env)
+    if not ok:
+        return False, out
+    answer = out.split()
+    if not answer:
+        return True, "no recorded dependency of any test changed: no test file runs"
+    everything = answer == ["ALL"]
+    targets = [rel(root, t) for t in tests] if everything else answer
+    flags = ["-X", "warn_default_encoding", "-W", "error::EncodingWarning"] if strict else []
+    pytest_cmd = [py] + flags + ["-m", "pytest", "-p", "select_tests_recorder", "--select-map", TEST_MAP, "-p", "no:cacheprovider", "-q"]
+    if jobs > 1 and importlib.util.find_spec("xdist") is not None:
+        pytest_cmd += ["-n", str(jobs)]
+    pytest_cmd += targets
+    if everything:  # a whole-suite run: record the stamp when it passes on an unchanged commit
+        pytest_cmd = selector + ["--full-run", "--"] + pytest_cmd
+    ok, out = run_process(pytest_cmd, root, env)
+    return ok, f"{'ALL' if everything else len(targets)} test file(s) selected\n{out}"
+
+
+def build_steps(root: Path, stages: List[str], selected: bool = False, jobs: int = 1) -> List[Step]:
     steps: List[Step] = []
     py = sys.executable
     strict = sys.version_info >= (3, 10)
@@ -135,7 +180,12 @@ def build_steps(root: Path, stages: List[str]) -> List[Step]:
     if "installs" in stages:
         for kind in ("user", "project"):
             steps.append(("installs", f"install.py {kind} --dry-run", lambda k=kind: installs_step(root, k)))
-    if "tests" in stages:
+    if "tests" in stages and selected and all(importlib.util.find_spec(m) is not None for m in ("pytest", "coverage")):
+        tests = discover_recorded_tests(root)
+        steps.append(("tests", "selected tests (recorded)", lambda: selected_tests_step(root, tests, jobs, strict)))
+    elif "tests" in stages:
+        if selected:
+            print("run_checks: --selected needs pytest and coverage (pip install pytest coverage); running every test file", file=sys.stderr)
         flags = ["-X", "warn_default_encoding", "-W", "error::EncodingWarning"] if strict else []
         for path in discover_tests(root):
             argv = [py] + flags + [str(path)]
@@ -150,6 +200,7 @@ def main() -> int:
     p.add_argument("--list", action="store_true", help="print the steps and exit without running them")
     p.add_argument("--fail-fast", action="store_true", help="stop at the first failing step (sequential runs only)")
     p.add_argument("--jobs", type=int, default=1, metavar="N", help="run N steps at once (default 1); output stays in step order")
+    p.add_argument("--selected", action="store_true", help="run only the test files a change can affect (writing-selectable-tests; needs pytest and coverage)")
     p.add_argument("-v", "--verbose", action="store_true", help="print the output of passing steps too")
     args = p.parse_args()
     for stream in (sys.stdout, sys.stderr):
@@ -161,7 +212,7 @@ def main() -> int:
         return 2
     if args.jobs < 1 or (args.jobs > 1 and args.fail_fast):
         p.error("--jobs must be at least 1 and cannot be combined with --fail-fast")
-    steps = build_steps(root, list(args.only or STAGES))
+    steps = build_steps(root, list(args.only or STAGES), args.selected, args.jobs)
     if args.list:
         for stage, label, _ in steps:
             print(f"{stage:9} {label}")

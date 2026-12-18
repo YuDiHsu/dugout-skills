@@ -10,6 +10,7 @@ For each row, the expectation comes from the owning skill and the project's own 
 | Entry command | none exists, several compete, AGENTS.md names a command the task file lacks, or CI runs different checks | `setting-up-project-env` |
 | Runtime | local version differs from the deployment target; two package managers; no lock file | `setting-up-project-env` |
 | Hooks | hook config not installed, a hook never tested, a rule written in prose that a hook could enforce, no protection against a shared tree | `guarding-repository` |
+| Tests | the whole suite runs before every commit or every push, or a test selection with no recorded store, no map or no `check_test_map`, or no full run anywhere (see the options in `writing-selectable-tests`); tests that start undescribed programs growing unchecked | `writing-selectable-tests` |
 | Instruction files | over the size cap, restates code or docs, contradicts another file, commands that no longer exist, hard rules not marked or generated file stale, harness files that are copies instead of imports | `writing-agents-md` |
 | Rule placement | a rule in AGENTS.md that belongs to a tool, skill or path rule; a hard boundary in no always-loaded file | `writing-agents-md` (where-a-rule-goes) |
 | Command review | external systems owned by others with no protected list | `reviewing-dangerous-commands` |
@@ -17,6 +18,10 @@ For each row, the expectation comes from the owning skill and the project's own 
 | Records | no changelog or roadmap; open owner questions kept in chat or comments; decisions with no record | `maintaining-changelog-roadmap`, `recording-decisions` |
 | Structure | README, CONTRIBUTING and docs mixed in one file; folder names that break the project's convention | `structuring-docs` |
 | Skills | not pinned, pinned copy edited in place, lock file out of date, adapter missing | `writing-skills`, the skills repository INSTALL.md |
+
+## Adopting skills mid-project
+- Existing violations. A check that is new to the project often finds many violations that were already there (lint rules, tests that make selection wide in the test map, docs lint, instruction size). Do not fix them all in the adoption change, and do not switch the check off. Record a baseline the check reads, so it fails only on a new violation, and shrink the baseline as separate work. `check_test_map.py --opaque-baseline` already does this for tests (`--update-baseline` writes it; shrinking is always allowed, growing needs the flag and shows in review). For another check, follow the owning skill; where it has no baseline, use the tool's own (a linter's per-file ignore list or baseline file) and list the count as an open item in the roadmap, with the owner decision on when to shrink it.
+- Existing conventions win. The project's own tool choices, folder names and commit style win over the skills' defaults: the adapter records what the project already does, and nothing is renamed or switched to match a skill.
 
 ## Output
 One table, ordered by risk (a missing guard for something irreversible first):

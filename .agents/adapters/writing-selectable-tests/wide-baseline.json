@@ -1,0 +1,71 @@
+{
+  "version": 3,
+  "wide": [
+    {
+      "test": "development/guarding-repository/scripts/test_prepush_tests.py",
+      "cause": "untraced process",
+      "count": 45
+    },
+    {
+      "test": "development/reviewing-dangerous-commands/scripts/tests/test_dc_cli.py",
+      "cause": "untraced process",
+      "count": 12
+    },
+    {
+      "test": "development/writing-selectable-tests/scripts/test_select_tests_recorder.py",
+      "cause": "untraced process",
+      "count": 67
+    },
+    {
+      "test": "scripts/test_check_triggers.py",
+      "cause": "untraced process",
+      "count": 23
+    }
+  ],
+  "untraced_rules": [
+    {
+      "tests": [
+        "development/reviewing-dangerous-commands/scripts/tests/test_dc_cli.py"
+      ],
+      "sources": [
+        "development/reviewing-dangerous-commands/**"
+      ]
+    },
+    {
+      "tests": [
+        "development/writing-selectable-tests/scripts/test_select_tests_recorder.py"
+      ],
+      "sources": [
+        "development/writing-selectable-tests/**"
+      ]
+    },
+    {
+      "tests": [
+        "scripts/test_check_triggers.py"
+      ],
+      "sources": [
+        "scripts/check_triggers.py"
+      ]
+    },
+    {
+      "tests": [
+        "development/guarding-repository/scripts/test_prepush_tests.py"
+      ],
+      "sources": [
+        "development/guarding-repository/**"
+      ]
+    }
+  ],
+  "empty_reads": [
+    "cat",
+    "docker",
+    "git",
+    "no-such-program-xyz",
+    "no-such-recorder-xyz",
+    "no-such-selector-xyz",
+    "no-such-test-runner-xyz",
+    "pre-commit",
+    "sh",
+    "taskkill"
+  ]
+}

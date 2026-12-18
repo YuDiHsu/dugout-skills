@@ -35,6 +35,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 
 ## 4. Commit checks
 - Manage hooks with the `pre-commit` framework; write custom hooks as scripts in the project language run through the package manager (shell hooks fail on some systems). The guarding-repository skill has portable scripts.
+- Commit hooks run only fast checks (lint, format, types, secrets, syntax: seconds); a test suite is not a commit hook. Tests run before a push (the ones the change needs) and the whole suite where `writing-selectable-tests` (The layers) says.
 - Install hooks only inside an existing repository and only when the user asks.
 - Test every hook in both directions before relying on it (one passing and one failing case each); report the cases.
 

@@ -8,8 +8,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent / "run_checks.py"
+sys.path.insert(0, str(SCRIPT.parent))
+import run_checks as rc  # noqa: E402
 PASS = "import sys\nsys.exit(0)\n"
 FAIL = "import sys\nprint('boom detail')\nsys.exit(1)\n"
 # open() without encoding: fails only when the runner turns EncodingWarning into an error (Python 3.10+).
@@ -34,6 +37,25 @@ class RunChecks(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
+
+    def test_a_runner_of_nested_tests_is_replaced_by_the_files_it_starts_in_the_recorded_run(self) -> None:
+        write(self.root, "cat/skill/scripts/test_runner.py", PASS)  # a runner: it only starts scripts/tests/test_*.py
+        write(self.root, "cat/skill/scripts/tests/test_x.py", PASS)
+        write(self.root, "cat/skill/scripts/tests/helper.py", PASS)
+        write(self.root, "cat/other/scripts/test_plain.py", PASS)
+        found = [rc.rel(self.root, p) for p in rc.discover_recorded_tests(self.root)]
+        self.assertEqual(found, ["cat/other/scripts/test_plain.py", "cat/skill/scripts/tests/test_x.py"])
+
+    def test_selected_is_one_recorded_step_with_pytest_and_coverage_and_every_file_without_them(self) -> None:
+        write(self.root, "scripts/test_a.py", PASS)
+        write(self.root, "scripts/test_b.py", PASS)
+        with mock.patch.object(rc.importlib.util, "find_spec", return_value=object()):
+            steps = rc.build_steps(self.root, ["tests"], selected=True, jobs=2)
+        self.assertEqual([s[1] for s in steps], ["selected tests (recorded)"])
+        with mock.patch.object(rc.importlib.util, "find_spec", return_value=None):
+            steps = rc.build_steps(self.root, ["tests"], selected=True)
+        self.assertEqual([s[1] for s in steps], ["test scripts/test_a.py", "test scripts/test_b.py"])
+        self.assertEqual([s[1] for s in rc.build_steps(self.root, ["tests"])], ["test scripts/test_a.py", "test scripts/test_b.py"])
 
     def test_help_exits_zero(self) -> None:
         proc = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, encoding="utf-8")

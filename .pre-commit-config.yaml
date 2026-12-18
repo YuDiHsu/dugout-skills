@@ -3,7 +3,7 @@
 # shell (`language: unsupported` needs pre-commit 4.4.0+ and a `python` on PATH, which on Windows may be the Store stub).
 # Install: pre-commit install   (default_install_hook_types sets all three stages)
 # Run:     pre-commit run --all-files          fast checks, the pre-commit stage
-#          python scripts/run_checks.py        everything CI runs, including every test file
+#          python scripts/run_checks.py        everything CI runs, including every test file (pre-push: --selected, the tests a change can affect)
 default_install_hook_types: [pre-commit, commit-msg, pre-push]
 repos:
   - repo: local
@@ -62,10 +62,17 @@ repos:
         entry: python design/keeping-docs-consistent/scripts/docs_impact.py --map .agents/docs-impact.json commit-msg
         language: python
         stages: [commit-msg]
-      - id: ci-mirror
-        name: every CI check and test
-        entry: python scripts/run_checks.py --jobs 4
+      - id: test-map
+        name: test map of writing-selectable-tests
+        entry: python development/writing-selectable-tests/scripts/check_test_map.py --map .agents/adapters/writing-selectable-tests/test-map.json --opaque-baseline .agents/adapters/writing-selectable-tests/wide-baseline.json
         language: python
+        files: ^(scripts/test_|.*/scripts/(tests/)?test_|\.agents/adapters/writing-selectable-tests/)
+        pass_filenames: false
+      - id: ci-mirror
+        name: every CI check, and the tests a change can affect
+        entry: python scripts/run_checks.py --jobs 4 --selected
+        language: python
+        additional_dependencies: [pytest, coverage, pytest-xdist]
         pass_filenames: false
         always_run: true
         verbose: true

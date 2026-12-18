@@ -9,7 +9,8 @@
     "I am adding a dependency; check its licence in a hook.",
     "Stop people from committing API keys.",
     "A teammate committed a private key last week; make sure that cannot happen again.",
-    "CI passes but my pre-push hook takes twenty minutes; only test what changed."
+    "CI passes but my pre-push hook takes twenty minutes; only test what changed.",
+    "We have no CI: where should the full test suite run so test selection is never the only gate?"
   ],
   "should_not_trigger": [
     "Set up the Python version, lock file and formatter for a new project.",

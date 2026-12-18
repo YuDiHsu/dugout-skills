@@ -6,8 +6,8 @@
 <setup command>
 ```
 
-## Check before you commit
-<One line: what the check runs.>
+## Checks
+<One line: the fast checks before a commit, the tests before a push, where the whole suite runs.>
 ```
 <the one check command>
 ```

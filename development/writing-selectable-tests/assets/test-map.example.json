@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "test_roots": ["tests"],
+  "test_globs": ["test_*.py", "*_test.py"],
+  "exclude": ["vendor/**"],
+  "always_all": [
+    "pyproject.toml",
+    "uv.lock",
+    "requirements*.txt",
+    "pytest.ini",
+    "tox.ini",
+    "**/conftest.py",
+    "tools/select_tests.py",
+    "tools/select_tests_recorder.py",
+    ".github/**",
+    ".pre-commit-config.yaml"
+  ],
+  "docs_only": ["**/*.md", "LICENSE"],
+  "store": ".select-tests/store.json",
+  "external_reads": {
+    "docker": ["Dockerfile", "docker/**"],
+    "bash": ["scripts/**"]
+  },
+  "untraced": [],
+  "groups": {
+    "slow": ["tests/integration/**"]
+  },
+  "all_args": ["tests"]
+}

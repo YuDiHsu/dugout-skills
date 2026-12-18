@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "test_roots": [
+    "design",
+    "development",
+    "scripts"
+  ],
+  "test_globs": [
+    "scripts/test_*.py",
+    "**/scripts/test_*.py",
+    "**/scripts/tests/test_*.py"
+  ],
+  "exclude": [
+    ".agents/skills/**"
+  ],
+  "always_all": [
+    "scripts/run_checks.py",
+    "scripts/validate.py",
+    "**/conftest.py",
+    ".agents/adapters/writing-selectable-tests/test-map.json",
+    "development/writing-selectable-tests/assets/select_tests_recorder.py",
+    "development/writing-selectable-tests/scripts/select_tests.py"
+  ],
+  "docs_only": [
+    "**/*.md"
+  ],
+  "store": ".select-tests/store.json",
+  "external_reads": {
+    "git": [],
+    "pre-commit": [],
+    "sh": [],
+    "cat": [],
+    "docker": [],
+    "node": [
+      "development/reviewing-dangerous-commands/**"
+    ],
+    "taskkill": [],
+    "no-such-recorder-xyz": [],
+    "no-such-selector-xyz": [],
+    "no-such-test-runner-xyz": [],
+    "no-such-program-xyz": []
+  },
+  "test_exclude": [
+    "development/reviewing-dangerous-commands/scripts/test_danger_classify.py"
+  ],
+  "untraced": [
+    {
+      "tests": [
+        "development/reviewing-dangerous-commands/scripts/tests/test_dc_cli.py"
+      ],
+      "sources": [
+        "development/reviewing-dangerous-commands/**"
+      ],
+      "note": "starts Python with -I, which ignores the recorder's environment"
+    },
+    {
+      "tests": [
+        "development/writing-selectable-tests/scripts/test_select_tests_recorder.py"
+      ],
+      "sources": [
+        "development/writing-selectable-tests/**"
+      ],
+      "note": "its synthetic projects start Python with -S -I, with a fork or a child that is killed"
+    },
+    {
+      "tests": [
+        "scripts/test_check_triggers.py"
+      ],
+      "sources": [
+        "scripts/check_triggers.py"
+      ],
+      "note": "a fake model command is killed after its timeout"
+    },
+    {
+      "tests": [
+        "development/guarding-repository/scripts/test_prepush_tests.py"
+      ],
+      "sources": [
+        "development/guarding-repository/**"
+      ],
+      "note": "two tests kill a process tree after a timeout"
+    }
+  ]
+}
