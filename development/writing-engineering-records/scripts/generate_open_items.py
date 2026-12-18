@@ -96,7 +96,7 @@ def main() -> int:
         print(f"OPEN_ITEMS {'current' if current == text else 'stale'} rows={count}")
         return 0 if current == text else 1
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(text, encoding="utf-8", newline="\n")
+    out.write_bytes(text.encode("utf-8"))
     print(f"OPEN_ITEMS written rows={count} path={out.as_posix()}")
     return 0
 

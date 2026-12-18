@@ -2195,7 +2195,7 @@ class CliTests(unittest.TestCase):
     def test_judge_rule_check_detects_a_stale_config(self) -> None:
         block = self.run_cli("judge-rule").stdout
         cfg = self.tmp / "config.yml"
-        cfg.write_text("# project settings\n" + block.replace("\n", "\r\n"), encoding="utf-8", newline="")
+        cfg.write_bytes(("# project settings\n" + block.replace("\n", "\r\n")).encode("utf-8"))
         self.assertEqual(self.run_cli("--check", str(cfg), "judge-rule").returncode, 0)
         cfg.write_text(block.replace("threshold: 0.7", "threshold: 0.5"), encoding="utf-8")
         stale = self.run_cli("--check", str(cfg), "judge-rule")

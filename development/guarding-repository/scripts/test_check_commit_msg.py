@@ -23,7 +23,7 @@ class CommitMsgTest(unittest.TestCase):
         self.file = Path(self._tmp.name) / "COMMIT_EDITMSG"
 
     def run_msg(self, message: str, *extra: str):
-        self.file.write_text(message, encoding="utf-8", newline="")
+        self.file.write_bytes(message.encode("utf-8"))
         return subprocess.run([sys.executable, str(SCRIPT), *extra, str(self.file)], capture_output=True, text=True, encoding="utf-8")
 
     def assertAccepted(self, message: str, *extra: str) -> None:

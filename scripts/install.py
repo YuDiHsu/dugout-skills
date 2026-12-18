@@ -193,7 +193,7 @@ def load_lock(path: Path) -> dict:
 
 def write_lock(path: Path, lock: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(lock, indent=2, ensure_ascii=False, sort_keys=False) + "\n", encoding="utf-8", newline="\n")
+    path.write_bytes((json.dumps(lock, indent=2, ensure_ascii=False, sort_keys=False) + "\n").encode("utf-8"))
 
 
 def say(tag: str, message: str) -> None:

@@ -1,0 +1,77 @@
+name: CI
+
+# One command runs every check here and locally: python scripts/run_checks.py (see AGENTS.md).
+# The workflow only prepares the interpreter and the private denylist; the steps live in the script,
+# so a test file added under any skill's scripts/ folder is picked up without editing this file.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: checks (${{ matrix.os }}, Python 3.13)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Write the private denylist (when the DENYLIST secret is set)
+        shell: python
+        env:
+          DENYLIST: ${{ secrets.DENYLIST }}
+        run: |
+          import os
+          tokens = [t.strip() for t in os.environ.get("DENYLIST", "").splitlines() if t.strip()]
+          if tokens:
+              for token in tokens:
+                  print("::add-mask::" + token)
+              with open("scripts/denylist.txt", "w", encoding="utf-8", newline="\n") as out:
+                  out.write("\n".join(tokens) + "\n")
+              print("denylist written: %d token(s)" % len(tokens))
+          else:
+              print("no DENYLIST secret (a fork?); validate.py runs without the project-name check")
+      - name: Run every check and every test
+        run: python scripts/run_checks.py --jobs 4
+
+  min-python:
+    name: checks (ubuntu-latest, Python 3.9)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.9"
+      - name: Write the private denylist (when the DENYLIST secret is set)
+        shell: python
+        env:
+          DENYLIST: ${{ secrets.DENYLIST }}
+        run: |
+          import os
+          tokens = [t.strip() for t in os.environ.get("DENYLIST", "").splitlines() if t.strip()]
+          if tokens:
+              for token in tokens:
+                  print("::add-mask::" + token)
+              with open("scripts/denylist.txt", "w", encoding="utf-8", newline="\n") as out:
+                  out.write("\n".join(tokens) + "\n")
+              print("denylist written: %d token(s)" % len(tokens))
+          else:
+              print("no DENYLIST secret (a fork?); validate.py runs without the project-name check")
+      - name: Run every check and every test (no EncodingWarning flags before 3.10)
+        run: python scripts/run_checks.py --jobs 4

@@ -272,7 +272,7 @@ class Checker:
         if have == want:
             return
         if o.write:
-            path.write_text(want, encoding="utf-8", newline="\n")
+            path.write_bytes(want.encode("utf-8"))
             print(f"index: wrote {path}")
         else:
             self.err(o.index_file, "index is missing or out of date; run again with --write")

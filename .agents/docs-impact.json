@@ -1,0 +1,24 @@
+{
+  "base_branch": "main",
+  "trailer": "Docs-impact",
+  "rules": [
+    {
+      "id": "changelog",
+      "when": {
+        "paths": ["design/**", "development/**", "scripts/**", "INSTALL.md", "PRINCIPLES.md"],
+        "exclude": ["**/test_*.py", "**/references/sources.md"],
+        "types": ["feat", "fix", "perf"]
+      },
+      "require": ["/CHANGELOG.md"],
+      "why": "users of the skills read the changelog to learn what changed in a skill, a script or the installer",
+      "skill": "maintaining-changelog-roadmap"
+    },
+    {
+      "id": "agents-checks",
+      "when": { "paths": ["/scripts/run_checks.py", "/.github/workflows/**", "/.pre-commit-config.yaml"] },
+      "require": ["/AGENTS.md"],
+      "why": "AGENTS.md names the one command that mirrors CI and the checks it runs; changing the runner, the workflow or the hooks must update that text",
+      "skill": "writing-agents-md"
+    }
+  ]
+}
