@@ -4,6 +4,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- setting-up-project-env: lint and format tool examples per language (`references/lint-format-tools.md`: Python Ruff for both, JavaScript and TypeScript Biome or ESLint with Prettier, Go, Rust, PowerShell), pointed to from section 3, with sources.
+
 ## [0.1.0] - 2026-12-18
 
 ### Added
