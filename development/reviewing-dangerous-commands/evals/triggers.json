@@ -7,12 +7,14 @@
     "Configure the adapter that lists owned namespaces and protected buckets for command review.",
     "Generate the judge rule and check the omp extension is current.",
     "An agent wants to read a Secret in a namespace the project does not own; should that go to the owner?",
-    "Is it safe to let the agent run commands that change the cluster without asking me?"
+    "Is it safe to let the agent run commands that change the cluster without asking me?",
+    "Before the agent runs kubectl delete namespace, who decides whether it may run?"
   ],
   "should_not_trigger": [
     "Install pre-commit hooks that stop force-push.",
     "Write a PowerShell script that deletes old logs on Windows.",
     "Set up the runtime version and linting for a new project.",
-    "Write an AGENTS.md rule telling agents not to touch production."
+    "Write an AGENTS.md rule telling agents not to touch production.",
+    "The agent keeps committing with --no-verify; add a rule that forbids it."
   ]
 }

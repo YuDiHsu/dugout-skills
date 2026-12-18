@@ -6,12 +6,14 @@
     "List the work done between Monday and today for a status update to the client.",
     "週報格式改了，照新的格式依日期重新列一次。",
     "Summarize this week's work for my colleagues without code names.",
-    "幫我寫周報，不要有只有程式碼才知道的名詞。"
+    "幫我寫周報，不要有只有程式碼才知道的名詞。",
+    "My manager asks every Friday what I got done; list it by day without technical names."
   ],
   "should_not_trigger": [
     "Add a changelog entry for this change.",
     "Write a handoff so the next session can continue.",
     "Write the engineering record for the step we just finished.",
-    "Update the roadmap with what is left to do."
+    "Update the roadmap with what is left to do.",
+    "I am leaving for the day with a rollout still running; leave notes for the next agent."
   ]
 }

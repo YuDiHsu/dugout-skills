@@ -7,12 +7,15 @@
     "The team reversed the earlier rule about weekend deployments; supersede the old record.",
     "Re-index the decision records folder and check it.",
     "Write an ADR for moving the service to a monorepo.",
-    "The boss says we go with option B. Please write that down."
+    "The boss says we go with option B. Please write that down.",
+    "The boss just said we go with no Friday releases; write that decision down."
   ],
   "should_not_trigger": [
     "Write an engineering record with acceptance results for milestone step 2.",
     "Add a changelog line for the new retention period.",
     "Hand my in-flight work over to the next agent session.",
-    "Draft an AGENTS.md rule saying never to push on Fridays."
+    "Draft an AGENTS.md rule saying never to push on Fridays.",
+    "Summarize in the CHANGELOG that the retention period is now 90 days.",
+    "Write up the acceptance results for step 4, including what was not verified."
   ]
 }

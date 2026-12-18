@@ -9,12 +9,14 @@
     "Is this page a how-to or an explanation? It mixes readers.",
     "Our docs folder is a mess; help me organise it.",
     "Our README is a wall of text, how should it be organised?",
-    "Where do developer setup steps go, README or CONTRIBUTING?"
+    "Where do developer setup steps go, README or CONTRIBUTING?",
+    "Where should the runbooks live: next to the code or in a central folder?"
   ],
   "should_not_trigger": [
     "Rewrite our AGENTS.md so it is shorter and stops contradicting itself.",
     "Change the term tenant to account everywhere in the documents.",
     "Add an item to the roadmap for the migration.",
-    "Write a decision record for the folder naming rule."
+    "Write a decision record for the folder naming rule.",
+    "Update the roadmap so the documentation restructuring item is marked done."
   ]
 }

@@ -7,12 +7,14 @@
     "Path too long error when cloning on Windows.",
     "Line endings keep flipping between CRLF and LF in my repository on Windows.",
     "Write a PowerShell hook script that works on a Windows workstation.",
-    "My script prints question marks instead of the non-ASCII characters in the console."
+    "My script prints question marks instead of the non-ASCII characters in the console.",
+    "My hook script works on Linux but the Windows runner says bash is not recognised."
   ],
   "should_not_trigger": [
     "Set up a Python project with a lock file and a runtime version that matches production.",
     "Review this command before running it: rm -rf on a namespace.",
     "Set up pre-commit hooks that block secrets.",
-    "Where should the docs live in the repository?"
+    "Where should the docs live in the repository?",
+    "Is it safe to let the agent run Remove-Item -Recurse on the data folder, or should it ask me first?"
   ]
 }

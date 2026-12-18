@@ -6,13 +6,15 @@
     "Audit my existing project: what is missing from its agent setup?",
     "Run init for this project and set up the instruction file, hooks and skills in the right order.",
     "Onboard coding agents to this codebase and ask me the questions once, with defaults.",
-    "What should I set up first in a brand new project so agents don't break shared resources?"
+    "What should I set up first in a brand new project so agents don't break shared resources?",
+    "Set up this existing repository so several coding agents can work in it without breaking shared resources; what is the first step?"
   ],
   "should_not_trigger": [
     "Rewrite my AGENTS.md; it has grown to 600 lines.",
     "Pin the Python version and add ruff and pre-commit to this project.",
     "Install a hook that rejects bad commit messages.",
     "Write the CHANGELOG entry for this release.",
-    "Create a new skill for our release procedure."
+    "Create a new skill for our release procedure.",
+    "Add a nested AGENTS.md for the payments folder with its own rules."
   ]
 }

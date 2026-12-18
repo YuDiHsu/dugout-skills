@@ -13,6 +13,7 @@
     "Is the new class too strong? Run the balance simulation and tell me which number to lower.",
     "Write the flavour text for the new quest NPC.",
     "Add a line to the CHANGELOG for the new content release.",
-    "Where should the design documents for the crafting system live in the docs tree?"
+    "Where should the design documents for the crafting system live in the docs tree?",
+    "The mage deals 20% more damage than the target allows; lower it with the simulator, one lever at a time."
   ]
 }

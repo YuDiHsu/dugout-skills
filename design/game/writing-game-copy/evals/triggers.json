@@ -6,13 +6,15 @@
     "The text lint failed on the item descriptions in the copy folder; fix the wording.",
     "Is it okay to use a real-world folk deity in this item description? Check it culturally.",
     "Write UI strings for the settings screen of the game, gender-neutral toward the player.",
-    "Rewrite this skill description so it has no numbers in it.",
-    "Make the shopkeeper's greeting sound less like a chatbot."
+    "Rewrite this game skill description so it has no numbers in it.",
+    "Make the shopkeeper's greeting sound less like a chatbot.",
+    "The quest giver's dialogue reads like a template; give it a voice that fits the world."
   ],
   "should_not_trigger": [
     "Change the damage numbers on the skill so it is weaker.",
     "Add the new title to the data files and the schema.",
     "Add the new quest chapter to the roadmap as an item with a done-when.",
-    "Rename the quest id everywhere in the rules documents."
+    "Rename the quest id everywhere in the rules documents.",
+    "The tooltip says the sword deals 15 damage; change the number to 12 and rerun the balance check."
   ]
 }

@@ -7,12 +7,17 @@
     "Add a new row to the registry table and update every place that quotes its count.",
     "Set up a docs-impact check so the agent updates the affected documents when code paths change.",
     "Which documents must follow when I change the API port number?",
-    "I bumped the version in package.json; where else is it written down?"
+    "I bumped the version in package.json; where else is it written down?",
+    "The port number is 8443 in three documents and 9443 in the compose file; make the documents agree.",
+    "Rename the item iron_sword across the data files and the rule documents without leaving stale references.",
+    "Retire the old design notes folder and move what is still useful.",
+    "I edited the crafting rules document; make sure the data files and the simulator output still match what it says."
   ],
   "should_not_trigger": [
     "Add an entry to the CHANGELOG and move the item on the ROADMAP to done.",
     "Should the architecture documents be split into tutorials and reference pages?",
     "Write a decision record for choosing PostgreSQL.",
-    "Write a handoff for the next session about the documentation migration."
+    "Write a handoff for the next session about the documentation migration.",
+    "Open a pull request for this change and label it."
   ]
 }

@@ -7,12 +7,14 @@
     "Add a completion-evidence section to AGENTS.md.",
     "Should this go in AGENTS.md or a rule file?",
     "Which of my instruction-file rules should be hard rules that subagents must follow?",
-    "Our agent keeps ignoring the instructions file; how should I write it?"
+    "Our agent keeps ignoring the instructions file; how should I write it?",
+    "Should the rule never delete migrations be in the instruction file or enforced by a hook?"
   ],
   "should_not_trigger": [
     "Create a new skill for our release procedure.",
     "Install pre-commit hooks that block force-push.",
     "Write the CHANGELOG entry for this release.",
-    "Write a handoff for the next session."
+    "Write a handoff for the next session.",
+    "Where should the folder-structure explanation for contributors live: README or docs?"
   ]
 }
