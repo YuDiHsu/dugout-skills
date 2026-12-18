@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
 ### Added
 - writing-selectable-tests: `references/test-value.md`, how to judge whether a test is worth keeping (would a consumer-visible break make it fail?), with a bad and good pair for each weak form (source text of the repository, a constant compared with itself, a name that promises behaviour over a constant check, duplicates, pinned prose, weak asserts) and how to keep a change detector knowingly; and `scripts/check_test_value.py` with its tests, an AST scan in two groups. Blocking rules, decided from the files alone: `constant-assert` (an always-true tuple or `assert "text", detail`, or a marker such as `assert True` that is all the test has), `echo` (`MODULE.CONSTANT` compared with the literal the module assigns it, in a test that runs no code) and `source-text` (a literal searched with `in`, `.index`, `.find`, `.count` or `re` in the text of a tracked code or config file reached from `__file__`, inside an `assert` of a test that calls nothing but reads). Audit rules, printed with `--audit` and never failing the check, because they guess: `no-assert` and `weak-assert` (only `is not None`). It prints `path::function: kind: fix hint` and takes a baseline of `{test, reason}` entries that gates the blocking rules and only shrinks (a finding outside it, an entry without a reason and a stale entry each fail; `kind: manual` records a test judged by hand; `--list` prints everything; `--exclude` leaves files out). The adapter template names the baseline, SKILL.md points to both, and the trigger evals gain two positives and a near-miss.
 
@@ -108,6 +110,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.3.0
 [0.2.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.2.0
 [0.1.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.1.0
