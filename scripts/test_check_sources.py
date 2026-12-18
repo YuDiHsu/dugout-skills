@@ -78,6 +78,14 @@ class ParseSources(unittest.TestCase):
         self.assertEqual(problems, ["line 5: expected 3 cells (Claim | Source | Checked), found 2"])
 
 
+class LatestToday(unittest.TestCase):
+    def test_a_row_dated_today_east_of_utc_is_not_in_the_future(self):
+        # A row checked today at UTC+14 (the latest calendar date on Earth) must pass anywhere.
+        east = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=14)).date()
+        self.assertGreaterEqual(cs.latest_today(), east)
+        self.assertLessEqual(cs.latest_today() - datetime.date.today(), datetime.timedelta(days=2))
+
+
 class RowProblems(unittest.TestCase):
     def check(self, source: str, checked: str, claim: str = "a claim"):
         return cs.row_problems({"line": 9, "claim": claim, "source": source, "checked": checked}, TODAY)

@@ -1,6 +1,6 @@
 ---
 name: writing-selectable-tests
-description: "Runs only the tests a change can affect, found by recording what each test actually did (files executed, imported, opened or listed, programs started, in the test and in Python subprocesses) and selecting from that record, with a full run as the safety net. Ships a pytest recorder (coverage.py), a stdlib selector that returns test files for the current files, the index or a commit, and a map check. Use when test runs are too slow, when setting up test selection, when selection missed a test or ran needlessly, when writing tests that start programs or read files, or when the full suite has no CI to run it. Not for installing git hooks, or for a hook that only skips tests for documentation-only pushes."
+description: "Runs only the tests a change can affect, found by recording what each test actually did (files executed, imported, opened or listed, programs started, in the test and in Python subprocesses) and selecting from that record, with a full run as the safety net. Ships a pytest recorder (coverage.py), a stdlib selector that returns test files for the current files, the index or a commit, a map check, and a scan for tests that cannot fail (an assert on a constant, no assert, a grep of source code, a constant compared with itself). Use when test runs are too slow, when setting up test selection, when selection missed a test or ran needlessly, when writing tests that start programs or read files, when a test only checks a constant or searches source text, or when the full suite has no CI to run it. Not for installing git hooks, or for a hook that only skips tests for documentation-only pushes."
 ---
 
 # Writing selectable tests
@@ -12,7 +12,7 @@ Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §2.7, §3.2, §3.5
 ## Project adapter
 First read the adapter (default `.agents/adapters/writing-selectable-tests/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change. If an item is missing, discover it from the repository (pytest config, CI files, an existing map); if it is still unknown, ask the user once and offer to record the answer. Never invent a path or a command.
 
-Needs from the adapter (template: `assets/adapter-template.md`): the map and store paths and the pytest command that loads the recorder; which set runs at commit, at push and merge; where the full run happens (the table below); the `external_reads` and `untraced` declarations and why; where the scripts live and how hooks call them.
+Needs from the adapter (template: `assets/adapter-template.md`): the map and store paths and the pytest command that loads the recorder; which set runs at commit, at push and merge; where the full run happens (the table below); the `external_reads` and `untraced` declarations and why; where the scripts live and how hooks call them; the test-value baseline path and globs.
 
 ## How it works
 1. The recorder (`assets/select_tests_recorder.py`, a pytest plugin that needs `coverage`) records for every test, in the test process and in each Python process the test starts, the repository files that ran, were imported, opened for reading or listed, and every program started with its arguments. Run it on every test run; a full run rewrites the store, a selected run updates the tests it ran.
@@ -46,20 +46,21 @@ Python 3.9+, standard library only except the recorder (`coverage`, `pytest`); t
 - `scripts/select_tests.py`: the selector, the stamp gate and `--full-run`; exit 0 for every answer, 2 for a usage error.
 - `assets/select_tests_recorder.py`: the pytest plugin (`-p select_tests_recorder --select-map <map>`), also under pytest-xdist.
 - `scripts/check_test_map.py`: validates the map and ratchets what makes selection wide (`--opaque-baseline FILE`, `--update-baseline`).
-- Tests, copied with their scripts: `scripts/test_select_tests.py`, `scripts/test_select_tests_recorder.py` (needs pytest and coverage), `scripts/test_check_test_map.py`.
+- `scripts/check_test_value.py`: finds tests that cannot fail. Blocking rules (an assert on a constant, a module constant echoed, a literal searched in source text by a test that only reads) with `--baseline FILE` as a ratchet; `--audit` adds the heuristic ones (no assert, only `is not None`), which never fail the check. Wire the blocking run in pre-commit on test files (a hook entry is in [references/test-value.md](references/test-value.md)).
+- Tests, copied with their scripts: `scripts/test_select_tests.py`, `scripts/test_select_tests_recorder.py` (needs pytest and coverage), `scripts/test_check_test_map.py`, `scripts/test_check_test_value.py`.
 
 ## Steps
 1. Read the adapter. Copy the three scripts and the recorder into the project's tools folder, add the folder to pytest's `pythonpath` (pytest 8.4 or later; earlier versions need the folder on `PYTHONPATH`, because `-p` loads the plugin before `pythonpath` applies), write the map from `assets/test-map.example.json`, git-ignore the store folder, and put `-p select_tests_recorder --select-map <map>` in the pytest options.
 2. Run the whole suite once (`select_tests.py --stamp git:full-run.json --full-run -- <pytest command>`). Success: the store exists and `select_tests.py --map <map>` prints nothing.
 3. Select: `select_tests.py --map <map> --pytest-args` (the working tree, while developing), `--staged` (what a commit would affect), `--rev <pushed commit>` (the push hook); `ALL` means run everything, nothing means no test needs to run. Run the printed files with the recorder still on. Feeding other runners: [references/pytest-and-other-tools.md](references/pytest-and-other-tools.md).
-4. Wire it: the selection command in the pre-push hook (`guarding-repository`'s `--select-command`), `check_test_map.py --opaque-baseline <file>` in pre-commit on test files and the map (fast: it reads the store), and the full run chosen in the layers table. Show once that it fires: a stale stamp with a code change gives `ALL`, a failed full run leaves the stamp alone.
+4. Wire it: the selection command in the pre-push hook (`guarding-repository`'s `--select-command`), `check_test_map.py --opaque-baseline <file>` in pre-commit on test files and the map (fast: it reads the store) and `check_test_value.py --baseline <file>` on test files (fast: it parses them), and the full run chosen in the layers table. Show once that it fires: a stale stamp with a code change gives `ALL`, a failed full run leaves the stamp alone.
 5. A test was missed or run needlessly: `select_tests.py --explain`, then `check_test_map.py`; describe the program, declare the untraced code, or thin the helper. Do not add to the baseline to silence a new wide test; apply the printed fix.
 6. Success: three real changes (code, data, docs only) select the expected files, `ALL` for the always-all files, and the map check exits 0.
 
 ## Rules
 - Do not edit the map to make a failing selection pass; fix the declaration that was wrong.
 - Only the whole-suite command records a stamp (`--full-run`, or `--record-full-run` with its exit status); a partial or failed run never does. The selector cannot check that the command after `--full-run` runs the whole suite: it trusts it, so keep that command the same one CI runs.
-- Never remove a test to shorten a run; split by marker or group.
+- Never remove a test to shorten a run; split by marker or group. Remove one for being worthless only by the test in [references/test-value.md](references/test-value.md): a consumer-visible break would make it fail, otherwise fix, delete or baseline it with a reason.
 
 ## Report back
 The map and store paths, selection results for the sample changes, the map check exit status, where the full run happens, the measured cost of recording, and what the recorder cannot see in this project.

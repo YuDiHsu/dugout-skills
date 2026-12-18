@@ -113,12 +113,70 @@ class RatchetTests(CheckCase):
     def stored(self, root: Path) -> dict:
         return json.loads((root / self.BASELINE).read_text(encoding="utf-8"))
 
-    def test_without_a_store_there_is_nothing_to_measure(self):
-        root = self.project()
+    def no_store(self, **kw) -> Path:
+        root = self.project(**kw)
         (root / ".select-tests" / "store.json").unlink()
+        return root
+
+    def test_without_a_store_the_map_is_still_checked_and_the_note_says_what_was_skipped(self):
+        root = self.no_store()
+        code, out, err = run(root)
+        self.assertEqual(code, 0, out)
+        self.assertIn("no store at .select-tests/store.json: checked the map; skipped which tests make selection wide and which test files have no record", out)
+        self.assertIs(json.loads(run(root, "--json")[1])["store"], False)
+        bad = self.no_store(cfg={**CFG, "always_all": ["uv.lock", "nothing.lock", "**/conftest.py"]})
+        code, out, err = run(bad)
+        self.assertEqual(code, 1)
+        self.assertIn("always_all: 'nothing.lock' matches no file", out)
+
+    def test_without_a_store_the_baseline_is_loaded_and_what_needs_no_store_is_compared(self):
+        recorded = self.project(tests=WIDE)
+        self.assertEqual(self.baseline(recorded, "--update-baseline")[0], 0)
+        kept = json.dumps(self.stored(recorded))
+        root = self.no_store(tests=WIDE)
+        write(root, self.BASELINE, kept)
         code, out, err = self.baseline(root)
         self.assertEqual(code, 0, out)
-        self.assertIn("no store", out)
+        self.assertIn("checked the map, and the baseline's untraced rules and empty-reads claims against it", out)
+        self.assertIn("(the 1 wide pair(s) of the baseline were not compared)", out)
+        claim = self.no_store(cfg={**CFG, "external_reads": {"git": [], "docker": []}})
+        write(claim, self.BASELINE, kept)
+        code, out, err = self.baseline(claim)
+        self.assertEqual(code, 1, out)
+        self.assertIn("external_reads says docker reads nothing in the repository", out)
+        rule = self.no_store(cfg={**CFG, "untraced": [{"tests": ["tests/test_a.py"], "sources": ["lib/**"]}]})
+        write(rule, self.BASELINE, kept)
+        code, out, err = self.baseline(rule)
+        self.assertEqual(code, 1, out)
+        self.assertIn("untraced rule ['tests/test_a.py'] -> ['lib/**'] is not in the baseline", out)
+
+    def test_without_a_store_a_missing_or_malformed_baseline_is_still_a_usage_error(self):
+        root = self.no_store()
+        code, out, err = self.baseline(root)
+        self.assertEqual(code, 2)
+        self.assertIn("cannot read the baseline", err)
+        write(root, self.BASELINE, "[]")
+        code, out, err = self.baseline(root)
+        self.assertEqual(code, 2)
+        self.assertIn("is not a version 3 baseline", err)
+
+    def test_without_a_store_the_baseline_is_not_rewritten(self):
+        recorded = self.project(tests=WIDE)
+        self.assertEqual(self.baseline(recorded, "--update-baseline")[0], 0)
+        kept = (recorded / self.BASELINE).read_bytes()
+        (recorded / ".select-tests" / "store.json").unlink()
+        code, out, err = self.baseline(recorded, "--update-baseline")
+        self.assertEqual(code, 2)
+        self.assertIn("--update-baseline needs the store", err)
+        self.assertEqual((recorded / self.BASELINE).read_bytes(), kept)  # it would have lost its wide pair
+
+    def test_a_baseline_pair_whose_test_file_is_gone_is_a_note(self):
+        entry = {"version": 3, "wide": [{"test": "tests/test_gone.py", "cause": "docker", "count": 1}], "untraced_rules": [], "empty_reads": ["git"]}
+        for root in (self.project(), self.no_store()):
+            write(root, self.BASELINE, json.dumps(entry))
+            code, out, err = self.baseline(root)
+            self.assertEqual(code, 0, out)
+            self.assertIn("note: the baseline lists 1 test file(s) that no longer exist (tests/test_gone.py)", out)
 
     def test_programs_the_map_does_not_describe_are_listed(self):
         root = self.project(tests=WIDE)

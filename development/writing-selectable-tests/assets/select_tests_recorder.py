@@ -61,11 +61,12 @@ import threading
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set
 
-RECORDER_VERSION = 2
+RECORDER_VERSION = 3
 ENV_DIR = "SELECT_TESTS_REC_DIR"
 ENV_KEY = "SELECT_TESTS_REC_KEY"
 ENV_ROOT = "SELECT_TESTS_REC_ROOT"
 ENV_RESULTS = "SELECT_TESTS_REC_RESULTS"
+ENV_MAP = "SELECT_TESTS_MAP"  # the map file, for a caller that cannot write --select-map=PATH as one word
 ENV_SPAWN = "SELECT_TESTS_REC_SPAWN"  # the id of the spawn that started a child: it tells which code the child's work belongs to
 IGNORED = {
     ".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__", "site-packages", ".tox", ".nox",
@@ -381,15 +382,24 @@ def _on_glob(a: tuple) -> None:
     base = a[2] if len(a) > 2 and a[2] else "."
     if not MAGIC.search(pattern):
         return
+    rel = rel_of(glob_folder(pattern, os.fsdecode(base)))
+    if rel is not None:
+        _record(lambda ev: ev.dirs.add(rel))
+
+
+def glob_folder(pattern: str, base: str = ".") -> str:
+    """The folder a glob pattern lists first: the part before its first wildcard. An absolute pattern names that folder
+    itself (joining it to the base made `./repo/tests` of `/repo/tests/*.py`, and `C:repo` of `C:/repo/*.py`)."""
+    norm = pattern.replace("\\", "/")
     keep = []
-    for part in pattern.replace("\\", "/").split("/"):
+    for part in norm.split("/"):
         if MAGIC.search(part):
             break
         keep.append(part)
-    folder = os.path.join(os.fsdecode(base), *keep) if keep else os.fsdecode(base)
-    rel = rel_of(folder if folder else ".")
-    if rel is not None:
-        _record(lambda ev: ev.dirs.add(rel))
+    prefix = "/".join(keep)
+    if norm.startswith("/") or re.match(r"^[A-Za-z]:/", norm):
+        return prefix if prefix and not prefix.endswith(":") else prefix + "/"  # the root or the drive itself
+    return os.path.join(base, prefix) if prefix else (base or ".")
 
 
 def _on_path_glob(a: tuple) -> None:
@@ -945,27 +955,100 @@ def expects_python(argv: List[str]) -> int:
 
 
 WINDOWS_SHELLS = {"cmd", "powershell", "pwsh"}
+POWERSHELLS = {"powershell", "pwsh"}
+PS_WORD = re.compile(r'"([^"]*)"|\'([^\']*)\'|([^\s;|&(){},=`<>]+)')  # a quoted string or a bare word of a PowerShell script
+
+
+def ps_words(script: str, nested: bool = True) -> List[str]:
+    """The words of a PowerShell script that may name a file: bare words and quoted strings (and the words inside a
+    quoted string that holds several, as in "& './build.ps1' -Out dist")."""
+    out: List[str] = []
+    for m in PS_WORD.finditer(script):
+        word = next(g for g in m.groups() if g is not None)
+        if word:
+            out.append(word)
+            if nested and m.group(3) is None and re.search(r"\s", word):
+                out.extend(ps_words(word, nested=False))
+    return out
+
+
+def shell_parts(text: str, posix: bool) -> List[str]:
+    """The commands of a shell line: it is cut at && || ; | & and newlines that stand outside quotes. Single quotes are
+    quotes for a POSIX shell only; `\\"` inside double quotes, and for a POSIX shell a backslash outside quotes, hide the
+    next character; the `&` of a redirection (`2>&1`, `&>`) cuts nothing."""
+    parts: List[str] = []
+    cur: List[str] = []
+    quote = ""
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"' and text[i + 1:i + 2] == '"':
+                cur.append(text[i:i + 2])
+                i += 2
+                continue
+            if c == quote:
+                quote = ""
+            cur.append(c)
+        elif c == '"' or (c == "'" and posix):
+            quote = c
+            cur.append(c)
+        elif c == "\\" and posix and i + 1 < n:
+            cur.append(text[i:i + 2])
+            i += 2
+            continue
+        elif text.startswith(("&&", "||"), i):
+            parts.append("".join(cur))
+            cur = []
+            i += 2
+            continue
+        elif c == "&" and (text[i - 1:i] == ">" or text[i + 1:i + 2] == ">"):
+            cur.append(c)
+        elif c in ";|&\n":
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    parts.append("".join(cur))
+    return [x.strip() for x in parts if x.strip()]
+
+
+def _is_command_switch(word: str) -> bool:
+    return word.lower() in ("-c", "/c", "/k", "-command") or bool(re.match(r"^-[a-z]*c$", word))
 
 
 def split_commands(argv: List[str]) -> List[List[str]]:
-    """The commands a spawn runs: a shell `-c` string is split on && || ; | and newlines, anything else is one command.
+    """The commands a spawn runs: a shell `-c` string is split on && || ; | & and newlines outside quotes, anything else
+    is one command. A command of that line that is itself a shell with a script (`bash -c '...'`, `env X=1 sh -c '...'`)
+    is split in turn.
 
     The arguments that follow a POSIX shell's `-c` string are the script's own arguments: they come back as one more
-    command that starts with the shell, so the files they name count. For `cmd /c` and PowerShell everything after the
-    switch is the command line.
+    command that starts with the shell, so the files they name count. For `cmd /c` everything after the switch is the
+    command line.
+
+    A PowerShell `-Command` script is one command, the program `pwsh` (or `powershell`), followed by the words of the
+    script so that the files it names count. In a line of another shell only the command that starts PowerShell is
+    taken that way: what stands before and after it (`pwsh -Command "..." && git --version`) are commands of their own. Its statements are not commands: `$ErrorActionPreference = 'Stop'`,
+    `ForEach-Object`, `if` and `exit` are the language, and what the script may read is declared for `pwsh` in the map.
     """
     import shlex  # noqa: PLC0415
 
     if not argv:
         return []
-    base = _program(argv[0].split()[0].strip("\"'")) if argv[0].split() else ""
+    if len(argv) > 1:
+        base = _program(argv[0])  # the program as given: its path may hold a space (C:/Program Files/PowerShell/7/pwsh.exe)
+    else:
+        base = _program(argv[0].split()[0].strip("\"'")) if argv[0].split() else ""
     text: Optional[str] = None
     extra: List[str] = []
     if len(argv) == 1 and " " in argv[0].strip():
         text = argv[0]
     elif base in SHELLS:
         for i, a in enumerate(argv[1:], start=1):
-            if a.lower() in ("-c", "/c", "/k", "-command") or re.match(r"^-[a-z]*c$", a):
+            if _is_command_switch(a):
+                if base in POWERSHELLS:
+                    return [[argv[0]] + [w.replace("\\", "/") for w in ps_words(" ".join(argv[i + 1:]))]]
                 if base in WINDOWS_SHELLS:
                     text = " ".join(argv[i + 1:])
                 else:
@@ -978,9 +1061,19 @@ def split_commands(argv: List[str]) -> List[List[str]]:
         return [argv]
     out: List[List[str]] = []
     windows = os.name == "nt" or base in WINDOWS_SHELLS
-    for part in re.split(r"&&|\|\||;|\||\n|&", text):
-        part = part.strip()
-        if not part:
+    posix_line = base not in WINDOWS_SHELLS if len(argv) > 1 else os.name != "nt"  # one string goes to the default shell
+    for part in shell_parts(text, posix_line):
+        try:
+            toks = shlex.split(part) if posix_line else win_split(part)  # by the rules of the shell that reads the line
+        except ValueError:
+            toks = part.split()
+        nested = next((k for k, t in enumerate(toks) if _program(t) in SHELLS and any(_is_command_switch(x) for x in toks[k + 1:])), None)
+        if nested is not None:  # a shell with a script of its own: `pwsh -Command "..."`, `bash -c '...'`, `env X=1 sh -c '...'`
+            if nested > 0:
+                out.append(toks[:nested])
+            elif _program(toks[0]) not in POWERSHELLS:
+                out.append([toks[0]])
+            out.extend(split_commands(toks[nested:]))
             continue
         try:
             words = shlex.split(part, posix=not windows)
@@ -1052,7 +1145,11 @@ except ImportError:  # the child bootstrap imports this file without pytest
 
 def pytest_addoption(parser):  # type: ignore[no-untyped-def]
     group = parser.getgroup("select-tests")
-    group.addoption("--select-map", default=None, help="the map file of select_tests.py (relative to the root)")
+    group.addoption(
+        "--select-map", default=None,
+        help="the map file of select_tests.py, relative to the root. Write an absolute path as one word (--select-map=PATH) or "
+        "set SELECT_TESTS_MAP: pytest takes a separate existing path for a test path when it chooses its rootdir",
+    )
     group.addoption("--select-root", default=None, help="repository root the map's paths start at (default: the pytest rootdir)")
     group.addoption("--select-record", default=None, choices=("on", "off"), help="record dependencies (default on)")
 
@@ -1069,7 +1166,35 @@ if _hookimpl is not None:
 
         if (opt("select_record") or os.environ.get("SELECT_TESTS_RECORD", "on")) == "off":
             return
-        early_config.pluginmanager.register(_make_plugin(early_config, opt("select_map"), opt("select_root")), "select_tests_recorder_state")
+        map_option = opt("select_map") or os.environ.get(ENV_MAP)
+        early_config.pluginmanager.register(_make_plugin(early_config, map_option, opt("select_root")), "select_tests_recorder_state")
+
+
+def moved_rootdir(config, root_option) -> Optional[str]:  # type: ignore[no-untyped-def]
+    """The absolute map path that was given as its own argument (`--select-map PATH`), lies outside the folder pytest was
+    started in, and left pytest without a configuration file: pytest counted the path among the test paths when it
+    chose the rootdir, so the rootdir is not the project's and its configuration (pythonpath, addopts) was not read.
+    None when nothing of the kind happened: a map inside the invocation folder leaves the rootdir where it was, also in
+    a project with no configuration file or only a setup.py."""
+    ns = getattr(config, "known_args_namespace", None)
+    if root_option or getattr(ns, "rootdir", None) or getattr(config, "inipath", None) is not None:
+        return None
+    try:
+        import shlex  # noqa: PLC0415
+
+        words = list(config.invocation_params.args) + shlex.split(os.environ.get("PYTEST_ADDOPTS", ""), posix=os.name != "nt")
+    except Exception:
+        return None
+    for i, word in enumerate(words[:-1]):
+        value = str(words[i + 1]).strip("\"'")
+        if word == "--select-map" and os.path.isabs(value) and os.path.exists(value):
+            try:
+                here = os.path.normcase(os.path.abspath(str(config.invocation_params.dir)))
+                inside = os.path.commonpath([here, os.path.normcase(os.path.abspath(value))]) == here
+            except ValueError:  # another drive
+                inside = False
+            return None if inside else value
+    return None
 
 
 def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-def]
@@ -1085,7 +1210,15 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
             install(self.root)
             self.map_path = map_option
             if not self.map_path:
-                raise pytest.UsageError("select_tests_recorder needs --select-map FILE (the map of select_tests.py)")
+                raise pytest.UsageError(f"select_tests_recorder needs --select-map=FILE or {ENV_MAP} (the map of select_tests.py)")
+            moved = moved_rootdir(config, root_option)
+            if moved:
+                raise pytest.UsageError(
+                    f"select_tests_recorder: --select-map was given the absolute path {moved}, outside the folder pytest was started in, "
+                    f"as a separate argument and pytest found no configuration file. pytest takes an existing path for a test path when it chooses its rootdir, so the rootdir is now "
+                    f"{config.rootpath} and the project's pytest configuration was not read. Write it as one word (--select-map={moved}), "
+                    f"set {ENV_MAP}, or pass --rootdir."
+                )
             self.map_path = self.map_path if os.path.isabs(self.map_path) else os.path.join(self.root, self.map_path)
             self.work = tempfile.mkdtemp(prefix="st-rec-")
             self.boot = os.path.join(self.work, "boot")

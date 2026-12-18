@@ -22,7 +22,12 @@ keeps new tests from silently selecting more than they need:
      rule or an empty-reads claim is not in the baseline, prints the fix, and passes when entries disappear (a partial
      run records fewer tests, so it says nothing about shrinking). The count of tests per entry is compared too: a further test that starts an untraced process, or one more test
      in a file that already has one, needs the flag. `--update-baseline` rewrites the file: shrinking is always allowed, growing needs the flag, so the growth shows
-     in review. Without a store (a fresh clone, CI) there is nothing to measure: the check says so and passes.
+     in review.
+  4. Without a store (a fresh clone, CI) the part that needs no recorded run is still checked: (1), that the baseline
+     loads (a missing or malformed one is exit 2), and the baseline's `untraced` rules and empty-reads claims against the
+     map (a new one fails as above). What is skipped is said in a note: the wide-test pairs of the ratchet and the
+     unrecorded-test finding, which only a store can show. `--update-baseline` without a store is refused (exit 2):
+     it would write a baseline with no wide pairs. A baseline pair whose test file is gone is a note in both cases.
 
 Exit status: 0 nothing to fix, 1 findings or a ratchet violation, 2 usage error or bad map.
 Usage: python check_test_map.py --map tests/test-map.json [--root DIR] [--json] [--opaque-baseline FILE [--update-baseline]]
@@ -176,8 +181,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     store = st.load_store(root / cfg["store"])
     pairs: Dict[Tuple[str, str], int] = {}
     violations: List[Finding] = []
+    baseline_path = None
+    if args.opaque_baseline is not None:
+        baseline_path = args.opaque_baseline if args.opaque_baseline.is_absolute() else root / args.opaque_baseline
+    if store is None and args.update_baseline:
+        print(
+            f"check_test_map: --update-baseline needs the store ({cfg['store']} is missing): without a recorded run the baseline would "
+            "lose its wide pairs; record a full run with the recorder first", file=sys.stderr,
+        )
+        return 2
+    baseline: Optional[Tuple[Dict[Tuple[str, str], int], List[dict], Set[str]]] = None
+    if baseline_path is not None and not args.update_baseline:
+        try:
+            baseline = load_baseline(baseline_path)
+        except st.MapError as e:
+            print(f"check_test_map: {e}", file=sys.stderr)
+            return 2
     if store is None:
-        notes.append(f"no store at {cfg['store']}: record a full run with the recorder to see which tests make selection wide")
+        skipped = "which tests make selection wide" + (
+            f" (the {len(baseline[0])} wide pair(s) of the baseline were not compared)" if baseline is not None else ""
+        ) + " and which test files have no record"
+        checked = "the map" + (", and the baseline's untraced rules and empty-reads claims against it" if baseline is not None else "")
+        notes.append(f"no store at {cfg['store']}: checked {checked}; skipped {skipped}. Record a full run with the recorder to check those")
     else:
         pairs = wide_pairs(cfg, store)
         for f in unrecorded_tests(cfg, store, root):
@@ -185,57 +210,57 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "unrecorded-test", f"{f} has no record in the store",
                 "run it once with the recorder (it is selected as unrecorded: `select_tests.py --map <map> --pytest-args`), then commit",
             ))
-        if args.opaque_baseline is not None:
-            baseline_path = args.opaque_baseline if args.opaque_baseline.is_absolute() else root / args.opaque_baseline
-            if args.update_baseline:
-                old_wide: Dict[Tuple[str, str], int] = {}
-                try:
-                    old_wide, _, _ = load_baseline(baseline_path)
-                except st.MapError:
-                    pass
-                baseline_path.parent.mkdir(parents=True, exist_ok=True)
-                baseline_path.write_bytes((json.dumps(baseline_state(pairs, cfg), indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
-                grew = sum(1 for k, n in pairs.items() if n > old_wide.get(k, 0))
-                notes.append(
-                    f"baseline {args.opaque_baseline} written: {len(pairs)} wide test/cause pair(s), {len(cfg['untraced'])} untraced rule(s)"
-                    + (f"; {grew} entr{'y' if grew == 1 else 'ies'} added: review them" if grew else "")
-                )
-            else:
-                try:
-                    wide, rules, empty = load_baseline(baseline_path)
-                except st.MapError as e:
-                    print(f"check_test_map: {e}", file=sys.stderr)
-                    return 2
-                for prog in sorted(set(empty_reads(cfg)) - empty):
-                    violations.append(Finding(
-                        "new-empty-reads", f"external_reads says {prog} reads nothing in the repository ([]), and the baseline has no such claim",
-                        f"verify the claim: run {prog} as the tests do and check that it opens no repository file (name the files it may read "
-                        "in the map instead when it does); only then rerun with --update-baseline and let the claim be reviewed",
-                    ))
-                for (t, cause), n in sorted(pairs.items()):
-                    allowed = wide.get((t, cause), 0)
-                    if n <= allowed:
-                        continue
-                    fix = FIX_UNTRACED if cause == UNTRACED_CAUSE else FIX_PROGRAM % cause
-                    what = "an untraced process" if cause == UNTRACED_CAUSE else "the program " + cause
-                    violations.append(Finding(
-                        "new-wide-test",
-                        f"{t} has {n} test(s) selected on almost every change because of {what}, and the baseline allows {allowed}",
-                        fix + "; only when the cost is accepted, rerun with --update-baseline and let the growth be reviewed",
-                    ))
-                known = [json.dumps(r, sort_keys=True) for r in rules]
-                for r in cfg["untraced"]:
-                    if json.dumps({"tests": r["tests"], "sources": r["sources"]}, sort_keys=True) not in known:
-                        violations.append(Finding(
-                            "new-untraced-rule", f"untraced rule {r['tests']} -> {r['sources']} is not in the baseline",
-                            "narrow the rule to the sources the test really runs, or accept it with --update-baseline so the growth is reviewed",
-                        ))
-        elif pairs:
+        if baseline_path is not None and args.update_baseline:
+            old_wide: Dict[Tuple[str, str], int] = {}
+            try:
+                old_wide, _, _ = load_baseline(baseline_path)
+            except st.MapError:
+                pass
+            baseline_path.parent.mkdir(parents=True, exist_ok=True)
+            baseline_path.write_bytes((json.dumps(baseline_state(pairs, cfg), indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+            grew = sum(1 for k, n in pairs.items() if n > old_wide.get(k, 0))
+            notes.append(
+                f"baseline {args.opaque_baseline} written: {len(pairs)} wide test/cause pair(s), {len(cfg['untraced'])} untraced rule(s)"
+                + (f"; {grew} entr{'y' if grew == 1 else 'ies'} added: review them" if grew else "")
+            )
+        elif baseline is None and pairs:
             notes.append(f"{len(pairs)} test/cause pair(s) select on almost every change (see --json); record them with --opaque-baseline to stop new ones")
+    if baseline is not None:
+        wide, rules, empty = baseline
+        for prog in sorted(set(empty_reads(cfg)) - empty):  # the map against the baseline: needs no store
+            violations.append(Finding(
+                "new-empty-reads", f"external_reads says {prog} reads nothing in the repository ([]), and the baseline has no such claim",
+                f"verify the claim: run {prog} as the tests do and check that it opens no repository file (name the files it may read "
+                "in the map instead when it does); only then rerun with --update-baseline and let the claim be reviewed",
+            ))
+        for (t, cause), n in sorted(pairs.items()):  # empty without a store
+            allowed = wide.get((t, cause), 0)
+            if n <= allowed:
+                continue
+            fix = FIX_UNTRACED if cause == UNTRACED_CAUSE else FIX_PROGRAM % cause
+            what = "an untraced process" if cause == UNTRACED_CAUSE else "the program " + cause
+            violations.append(Finding(
+                "new-wide-test",
+                f"{t} has {n} test(s) selected on almost every change because of {what}, and the baseline allows {allowed}",
+                fix + "; only when the cost is accepted, rerun with --update-baseline and let the growth be reviewed",
+            ))
+        known = [json.dumps(r, sort_keys=True) for r in rules]
+        for r in cfg["untraced"]:
+            if json.dumps({"tests": r["tests"], "sources": r["sources"]}, sort_keys=True) not in known:
+                violations.append(Finding(
+                    "new-untraced-rule", f"untraced rule {r['tests']} -> {r['sources']} is not in the baseline",
+                    "narrow the rule to the sources the test really runs, or accept it with --update-baseline so the growth is reviewed",
+                ))
+        gone = sorted({t for t, _cause in wide if t and not (root / t).is_file()})
+        if gone:
+            notes.append(
+                f"the baseline lists {len(gone)} test file(s) that no longer exist ({', '.join(gone)}): "
+                "--update-baseline after a recorded run removes them"
+            )
     failed = bool(findings) or bool(violations)
     if args.json:
         print(json.dumps({
-            "findings": [f.as_dict() for f in findings + violations], "notes": notes,
+            "findings": [f.as_dict() for f in findings + violations], "notes": notes, "store": store is not None,
             "wide": [{"test": t, "cause": c, "tests": n} for (t, c), n in sorted(pairs.items())],
         }, indent=2, ensure_ascii=False))
         return 1 if failed else 0

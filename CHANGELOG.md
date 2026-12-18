@@ -4,6 +4,18 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-19
+
+### Added
+- writing-selectable-tests: `references/test-value.md`, how to judge whether a test is worth keeping (would a consumer-visible break make it fail?), with a bad and good pair for each weak form (source text of the repository, a constant compared with itself, a name that promises behaviour over a constant check, duplicates, pinned prose, weak asserts) and how to keep a change detector knowingly; and `scripts/check_test_value.py` with its tests, an AST scan in two groups. Blocking rules, decided from the files alone: `constant-assert` (an always-true tuple or `assert "text", detail`, or a marker such as `assert True` that is all the test has), `echo` (`MODULE.CONSTANT` compared with the literal the module assigns it, in a test that runs no code) and `source-text` (a literal searched with `in`, `.index`, `.find`, `.count` or `re` in the text of a tracked code or config file reached from `__file__`, inside an `assert` of a test that calls nothing but reads). Audit rules, printed with `--audit` and never failing the check, because they guess: `no-assert` and `weak-assert` (only `is not None`). It prints `path::function: kind: fix hint` and takes a baseline of `{test, reason}` entries that gates the blocking rules and only shrinks (a finding outside it, an entry without a reason and a stale entry each fail; `kind: manual` records a test judged by hand; `--list` prints everything; `--exclude` leaves files out). The adapter template names the baseline, SKILL.md points to both, and the trigger evals gain two positives and a near-miss.
+
+### Fixed
+- writing-selectable-tests, recorder: a PowerShell `-Command` script (`pwsh -Command "..."`, `powershell -Command`, also through `cmd /c`, a POSIX shell or one command line) is recorded as the one program `pwsh` or `powershell`, with the words of the script scanned for repository files and folders; in a line of another shell the programs before and after it (`pwsh -Command "..." && git --version`) stay recorded, because such a line is now cut at its operators outside quotes only. Its statements were recorded as programs (`$erroractionpreference`, `foreach-object`, `if`, `exit`), each of which made the test depend on the whole repository until the map described it. A shell given by a path with a space (`C:/Program Files/PowerShell/7/pwsh.exe`) is recognised. The recorder version is 3, so the first run after the update records every test again.
+- `validate.py` and `check_sources.py` judged a `Checked` date "in the future" against the machine's local date, so a row dated in the author's time zone failed on a CI runner west of it; they now compare with the latest calendar date on Earth (UTC+14).
+- writing-selectable-tests, recorder: `glob.glob` with an absolute pattern records the folder the pattern lists; it recorded a folder made by joining the pattern to the working folder, which does not exist.
+- writing-selectable-tests, `check_test_map.py`: without a store (a fresh clone, CI) the check no longer skips everything behind `--opaque-baseline`. It loads the baseline (a missing or malformed one is exit 2), compares the map's `untraced` rules and empty-reads claims with it, and says in a note what it checked and what it skipped (the wide pairs and the unrecorded-test finding need a recorded run). `--update-baseline` without a store is refused instead of doing nothing, and a baseline pair whose test file is gone is a note.
+- writing-selectable-tests, recorder: an absolute map path written as a separate argument (`--select-map C:/elsewhere/map.json`) made pytest choose another rootdir, so the project's configuration was not read and the plugin was not found. The map can now come from `--select-map=PATH` in one word or from the environment variable `SELECT_TESTS_MAP`, neither of which pytest takes for a test path; when the separate form names a path outside the folder pytest was started in, pytest found no configuration file and the plugin still loads, the recorder stops with a message that names both ways out (an absolute path inside that folder works as before). Documented in `references/map-and-selector.md`.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added
@@ -99,6 +111,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.3.0
 [0.2.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.2.0
 [0.1.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.1.0

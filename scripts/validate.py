@@ -37,7 +37,6 @@ Denylist file: one token per line, `#` starts a comment, matching is case-insens
 from __future__ import annotations
 import argparse
 import ast
-import datetime
 import py_compile
 import re
 import subprocess
@@ -311,7 +310,7 @@ def validate_skill(skill_md: Path, root: Path, opts: argparse.Namespace, deny: l
         err("missing assets/adapter-template.md")
 
     # Sources: references/sources.md lists every claim's source (PRINCIPLES §5); the stale report is `scripts/check_sources.py`.
-    errors += [f"{rel}: {problem}" for problem in check_sources.load_skill(skill_dir, datetime.date.today())[1]]
+    errors += [f"{rel}: {problem}" for problem in check_sources.load_skill(skill_dir, check_sources.latest_today())[1]]
 
     # Files: top-level layout, denylist, references.
     allowed_top = {"SKILL.md", "references", "scripts", "assets", "evals"}
