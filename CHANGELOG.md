@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-18
+
 ### Added
 - LICENSE: the repository is MIT-licensed (Copyright (c) 2026 Julian Hsu); README gains a Licence section, a CI badge and a section on the layout (core `design/` and `development/` versus the `design/game/` domain pack) with the `install.py --select` forms that install one layer.
 - CI: `.github/workflows/ci.yml` runs on pull requests and pushes to `main` with `contents: read` and a concurrency group that cancels superseded runs. One job runs on Ubuntu and Windows with Python 3.13, one on Ubuntu with Python 3.9, each as the single command `python scripts/run_checks.py --jobs 4`. The private forbidden-token list is written from the repository secret `DENYLIST` (masked, skipped when the secret is absent, as in forks).
@@ -82,4 +84,5 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/package-skills/commits/main
+[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.1.0
