@@ -1,36 +1,62 @@
 #!/usr/bin/env python3
 """Find tests that cannot fail for a consumer-visible reason (Python 3.9+, standard library only).
 
-An AST scan of test files that flags only what is mechanically certain; everything that needs judgment (a name that
-promises more than the body checks, duplicates, pinned prose) stays in references/test-value.md. Rules:
+An AST scan of test files in two groups. What needs judgment (a name that promises more than the body checks,
+duplicates, pinned prose) stays in references/test-value.md.
 
-  constant-assert  `assert True`, `assert 1`, `assert "text"`, `assert (cond, "message")` (a tuple is always true)
-  weak-assert      every assert of a test is `x is not None` (no other assert, no `raises`, no check-like call; a regex
-                   match or `which(...)` compared with `is not None` is the check itself and is not flagged)
-  no-assert        a test with no assert, no `raise`, no `raises`/`warns` context and no call that checks (a name
-                   containing assert, check, verify, expect, raises, fail ...; `check=True`; a helper of the same file or
-                   of a test-side module that asserts; a call of a fixture). Not flagged: a skipped test, one named or
-                   documented as passing by not failing (`..._does_not_raise`, "should not crash"), and the accepting side
-                   of a refuse/accept pair (it calls what a `raises` block of the same file calls)
-  source-text      text read from a repository file with a code or config suffix (.py .sql .yaml .json ...) through
-                   open().read(), read_text(), a module constant or a helper that holds it, then used as the right side
-                   of `in` / `not in`, or searched with .index/.find/.count/re.search|match|findall. The file must be
-                   tracked by git (or exist, with --no-git), so output a test wrote and a temporary folder never count
-  echo             a test with no call whose asserts all compare an UPPER_CASE attribute of an imported module with a
-                   literal (`assert mod.LIMIT == 5`, `"x" in mod.SQL`) or check that a removed name is absent
-                   (`assert not hasattr(mod, "old")`)
+Blocking rules (the default; a finding fails the check, exit 1, unless the baseline lists it). Each flags only what
+can be shown from the files alone:
+
+  constant-assert  a mistake: `assert (cond, "message")` (a non-empty tuple is always true) and `assert "a", detail`
+                   (a comparison was meant), anywhere in the test; or a marker (`assert True`, `assert 1`,
+                   `assert "reached"`) that is all the test has: no other assert, no raise, nothing else that may
+                   check. `if ok: assert True` / `else: assert False` can fail and is left alone
+  echo             a test that calls nothing and whose asserts all compare `MODULE.UPPER_NAME` with a literal, where
+                   MODULE is an imported module whose file is in the repository, the name is assigned there exactly
+                   once, at top level, from a literal, and the comparison is already true when the two literals are
+                   read (`assert mod.LIMIT == 5` next to `LIMIT = 5`). Not flagged: attributes of imported objects and
+                   classes (`settings.DEBUG`, `Color.RED`), values computed at import, `str()`/`int()`/`len()` around
+                   the value (they run the object's own methods), an empty list, dict or set (something may fill it)
+  source-text      inside an `assert`: a literal needle searched in the text of a repository file with a code or config
+                   suffix (.py .sql .yaml .json ...): `"x" in text`, `"x" not in text`, `text.index("x")`/`.find`/
+                   `.count`, `re.search("x", text)`/`match`/`findall`, also through `any(... for line in text...)`. The
+                   text comes from open().read(), read_text(), a module constant or a same-file helper. Not flagged:
+                   a needle that is not a literal (output of the code under test checked against a committed file is
+                   behaviour), a search outside an `assert` (a filter or an offset fed to the code), a result
+                   compared with anything but literals, a file git does not track, a file kept for the tests (under
+                   tests/, fixtures/, golden/ ...), a temporary or fixture folder, a path that is not built from
+                   `__file__` or a literal, a path the test writes or hands to a call, a path relative to the working
+                   folder when something in sight may change that folder, and a test that also parses the same file
+
+Audit rules (`--audit` prints them after the blocking findings; they never change the exit status and are never
+required of the baseline). They are heuristics: on 32 public test suites the first version of `no-assert` flagged
+1,055 tests of which at least 716 did check something the scan cannot see (a fixture object that asserts, a
+decorator, a returned value compared by a plugin), and at least 21 of 42 `weak-assert` findings were real checks
+(a lookup that must find something, a narrowing before the real call). Read them, do not gate on them:
+
+  no-assert        a test with no assert, no `raise`, no `raises`/`warns`/`deprecated_call` block and nothing that may
+                   check: a call or decorator named like assert, check, verify, expect, fail, validate, wait ...;
+                   `check=True`; a helper of the same file, of a test-side module or of a base class that asserts; a
+                   method called on a fixture or on a value that came from one; `with <parameter>:`; a returned value;
+                   `@given`. Not flagged: a skipped test, one whose name, docstring or comments say it passes by not
+                   failing ("does not raise", "should not crash"), the accepting side of a refuse/accept pair
+  weak-assert      every assert of the test is `x is not None`, where x is the direct result of a call that is not a
+                   lookup (get, find, search, match, which ...) and is not used afterwards
 
 Output: `path::function: kind: fix hint`, one line per finding (a method is `path::Class::method`).
 
-Baseline (`--baseline FILE`): a JSON list of `{"test": "path::function", "reason": "why this stays", "kind": "optional"}`.
-A finding that is not in the baseline fails (exit 1); an entry without a reason fails; an entry whose file or test is gone,
-or that is no longer flagged, is stale and fails with the hint to delete it (the baseline only shrinks). Entries for files
-that were not scanned in this run (a hook that passes only the changed files) are left alone unless the file is gone.
-`--list` prints every finding, baselined ones with their reason, and every baseline problem, and exits 0.
+Baseline (`--baseline FILE`, relative to --root): a JSON list of `{"test": "path::function", "reason": "why this stays",
+"kind": "optional"}`. It gates the blocking rules only. A blocking finding that is not in the baseline fails (exit 1);
+an entry without a reason fails; an entry whose file or test is gone, or that is no longer flagged, is stale and fails
+with the hint to delete it (the baseline only shrinks). An entry of kind `manual` or of an audit kind is a record: it
+needs a reason and an existing test, and is never required to be flagged. `path::method` without the class covers that
+method name in every class of the file; write `path::Class::method` to name one. Entries for files that were not
+scanned in this run (a hook that passes only the changed files) or that could not be parsed are left alone unless the
+file is gone. `--list` prints every finding, baselined ones with their reason, and every baseline problem, and exits 0.
 
-Usage: python check_test_value.py [GLOB ...] [--root DIR] [--baseline FILE] [--list] [--no-git]
-GLOB is relative to --root (default `tests/**/test_*.py`). Exit status: 0 clean, 1 findings or baseline problems,
-2 usage error (bad option, unreadable baseline, no file matches).
+Usage: python check_test_value.py [GLOB ...] [--root DIR] [--exclude GLOB] [--baseline FILE] [--audit] [--list] [--no-git]
+GLOB is relative to --root (default `tests/**/test_*.py`). Exit status: 0 clean, 1 blocking findings or baseline
+problems, 2 usage error (bad option, unreadable baseline, no file matches).
 """
 
 from __future__ import annotations
@@ -38,25 +64,29 @@ from __future__ import annotations
 import argparse
 import ast
 import glob as globmod
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tokenize
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 DEFAULT_GLOBS = ["tests/**/test_*.py"]
 
-KINDS = ("constant-assert", "weak-assert", "no-assert", "source-text", "echo")
-MANUAL = "manual"  # a baseline kind for tests a person judged weak that no rule here flags: not checked for being flagged
+BLOCKING = ("constant-assert", "echo", "source-text")
+AUDIT = ("no-assert", "weak-assert")
+KINDS = BLOCKING + AUDIT
+MANUAL = "manual"  # a baseline kind for tests a person judged weak that no blocking rule flags: a record, never gated
 
 HINTS = {
     "constant-assert": "an assert on a constant never fails; assert what the code under test returns or does, or delete the line",
     "weak-assert": "only `is not None` is asserted; assert the value (equality, a field, the reason text), not that something came back",
-    "no-assert": "nothing is asserted; assert the result or side effect, expect the refusal with `pytest.raises`, or delete the test",
-    "source-text": "text of a repository file is searched with in/index/find/re; parse it (ast, a YAML or JSON loader), run it (the DDL on a real database) or call the code instead",
-    "echo": "a module constant is compared with a literal and no code runs; assert the behaviour that uses the value, or baseline it as a deliberate change detector with a reason",
+    "no-assert": "nothing is asserted; assert the result or side effect, expect the refusal with `pytest.raises`, or say in the name that it passes by not raising",
+    "source-text": "an assert searches the text of a repository file for a literal; parse it (ast, a YAML or JSON loader), run it (the DDL on a real database) or call the code instead",
+    "echo": "a module constant is compared with the literal it is assigned from and no code runs; assert the behaviour that uses the value, or baseline it as a deliberate change detector with a reason",
 }
 
 # Files a test reads as "source": code and configuration. Documents (.md, .txt, .rst) are left to references/test-value.md.
@@ -68,12 +98,31 @@ CODE_SUFFIXES = (
 )
 CODE_BASENAMES = ("dockerfile", "makefile", "jenkinsfile", "vagrantfile")
 
-# A call whose final name contains one of these is taken to check something.
+# Audit rules: a call or decorator whose final name contains one of these is taken to check something.
 CHECKISH = re.compile(
-    r"assert|check|verify|expect|raises|warns|fail|ensure|validate|compare|snapshot|approx|confirm|raise", re.I
+    r"assert|check|verify|expect|raises|warns|fail|ensure|validate|compare|snapshot|approx|confirm|raise|deprecat|wait|"
+    r"match_lines|state_machine|simplefilter|filterwarnings|testmod|^eq_$|^ok_$|^exit$",
+    re.I,
 )
-TEMPISH = re.compile(r"tmp|temp|scratch|sandbox", re.I)
-ROOTISH = re.compile(r"^(root|rootdir|root_dir|repo|repo_root|repo_dir|repo_path|repository_root|project_root|project_dir)$", re.I)
+LOOKUP = re.compile(r"get|find|lookup|search|match|which|fetch|retriev|locate|query|resolve|spec", re.I)
+NO_FAIL_INTENT = re.compile(
+    r"(?:\bnot\b|\b(?:does|do|did|should|would|must|can|could|is|are|was|wo|ca)n'?t\b|\bnever\b|\bwithout\b|\bno\b)[^.\n]{0,50}?"
+    r"\b(?:fail|rais|crash|error|exception|throw|break|blow|explode|quit|exit|hang)|"
+    r"\bsmoke\b|\b(?:is|are|be) accepted\b|\bcan be\b|\bworks?\b|\bfor coverage\b",
+    re.I,
+)
+# Fixtures of pytest and common plugins that neither check anything nor change the working folder by themselves.
+PLAIN_FIXTURES = {
+    "self", "cls", "request", "capsys", "capfd", "capsysbinary", "capfdbinary", "caplog", "recwarn", "monkeypatch", "tmp_path",
+    "tmp_path_factory", "tmpdir", "tmpdir_factory", "cache", "pytestconfig", "record_property", "record_xml_attribute",
+    "record_testsuite_property", "doctest_namespace", "mocker", "freezer", "event_loop", "anyio_backend",
+}
+CHDIR = re.compile(r"chdir|isolated_filesystem|as_cwd|pushd|in_tmpdir|in_tempdir|working_dir|change_dir|inside_dir|^cd$", re.I)
+PLAIN_BASES = {"object", "TestCase", "IsolatedAsyncioTestCase"}
+
+TEMPISH = re.compile(r"(?:^|_)(?:tmp|temp|scratch|sandbox|out|output|build|dist|work|cache|artifacts?)(?:_|dir|path|file|\d*$)", re.I)
+# Files kept for the tests (inputs, golden files, the tests themselves) are not the product's source.
+TEST_DATA = re.compile(r"(?:^|/)(?:tests?|testing|testdata|test_data|fixtures?|golden|snapshots?|__snapshots__)/", re.I)
 TEST_SIDE = re.compile(r"test|conftest|support|helper|fixture", re.I)
 UPPER = re.compile(r"^_?[A-Z][A-Z0-9_]+$")
 STR_METHODS = {
@@ -89,13 +138,16 @@ PATH_CTORS = {"Path", "PurePath", "PosixPath", "WindowsPath", "PurePosixPath", "
 SEARCH_ATTRS = {"search", "match", "fullmatch", "findall", "finditer"}
 SEARCH_METHODS = {"index", "rindex", "find", "rfind", "count"}
 PARSERS = {"safe_load", "safe_load_all", "load", "load_all", "full_load", "unsafe_load", "loads", "parse", "fromstring", "literal_eval", "compile", "XML", "parseString"}
-SELF_CHECKING = {"search", "match", "fullmatch", "which", "find_spec", "getattr"}  # `f(...) is not None` is the whole check
-NO_FAIL_INTENT = re.compile(
-    r"(?:\bnot|n't|\bnever|\bwithout|\bno)[ _]+(?:fail|raise|crash|error|exception|throw|break|blow|explode)|"
-    r"\bsmoke\b|\bdoes[ _]not[ _]raise\b|\bis[ _]accepted\b|\bare[ _]accepted\b",
-    re.I,
-)
-ECHO_WRAPPERS = {"set", "frozenset", "tuple", "list", "sorted", "len", "dict", "str", "int"}
+# Calls that only read the path they are given; any other call that receives a path may write the file.
+READ_ONLY_CALLS = PATH_CTORS | PARSERS | {
+    "open", "str", "repr", "print", "len", "isinstance", "exists", "is_file", "isfile", "is_dir", "isdir", "read_text", "read_bytes",
+    "stat", "resolve", "absolute", "glob", "rglob", "iglob", "sorted", "list", "fspath", "join", "joinpath", "basename", "dirname",
+    "relative_to", "as_posix", "abspath", "realpath", "normpath", "getsize", "getmtime", "listdir", "scandir", "walk", "format",
+}
+WRITE_METHODS = {"write_text", "write_bytes", "touch", "unlink", "rename", "replace", "mkdir", "rmdir", "symlink_to", "hardlink_to", "chmod"}
+ECHO_WRAPPERS = {"set": set, "frozenset": frozenset, "tuple": tuple, "list": list, "sorted": sorted}
+BOOL_WRAPPERS = {"len", "bool", "set", "frozenset", "sorted", "list", "tuple"}
+CWD = "\0"  # prefix of a candidate path that is relative to the working folder, not to the test file or a root constant
 MAX_DEPTH = 14
 
 
@@ -128,8 +180,9 @@ class RepoFiles:
     def __init__(self, root: Path, use_git: bool = True) -> None:
         self.root, self.use_git = root, use_git
         self._files: Optional[Set[str]] = None
-        self._lines: Optional[List[str]] = None
+        self._lines: List[str] = []
         self._cache: Dict[str, bool] = {}
+        self._by_module: Optional[Dict[str, List[str]]] = None
 
     def _load(self) -> None:
         if self._files is not None:
@@ -158,7 +211,7 @@ class RepoFiles:
         if pattern in self._cache:
             return self._cache[pattern]
         self._load()
-        assert self._files is not None and self._lines is not None
+        assert self._files is not None
         if not any(c in pattern for c in "*?["):
             found = pattern in self._files
         else:
@@ -166,6 +219,25 @@ class RepoFiles:
             found = any(rx.match(f) for f in self._lines)
         self._cache[pattern] = found
         return found
+
+    def module_file(self, dotted: str) -> Optional[str]:
+        """The one repository file that is the module `a.b.c` (`.../a/b/c.py` or `.../a/b/c/__init__.py`), or None
+        when no file or more than one file fits."""
+        if self._by_module is None:
+            self._load()
+            index: Dict[str, List[str]] = {}
+            for f in self._lines:
+                if f.endswith(".py"):
+                    stem = f[: -len("/__init__.py")] if f.endswith("/__init__.py") else f[:-3]
+                    index.setdefault(stem.rsplit("/", 1)[-1], []).append(f)
+            self._by_module = index
+        parts = dotted.split(".")
+        tail = "/".join(parts)
+        hits = [
+            f for f in self._by_module.get(parts[-1], [])
+            if any(f == tail + end or f.endswith("/" + tail + end) for end in (".py", "/__init__.py"))
+        ]
+        return hits[0] if len(hits) == 1 else None
 
 
 def _glob_regex(pattern: str) -> str:
@@ -195,7 +267,8 @@ def _glob_regex(pattern: str) -> str:
 
 
 class Binding:
-    """What a name was bound to: kind is assign, for, comp, with, import, fixture, unknown or unbound."""
+    """What a name was bound to. kind: assign (expr is the value), for and comp (expr is the iterable), with (expr is the
+    context), import, fixture, unknown."""
 
     __slots__ = ("expr", "scope", "pos", "kind")
 
@@ -204,8 +277,9 @@ class Binding:
 
 
 class Scope:
-    def __init__(self, parent: Optional["Scope"], flow: bool) -> None:
+    def __init__(self, parent: Optional["Scope"], flow: bool, file: Optional[str] = None) -> None:
         self.parent, self.flow = parent, flow
+        self.file = file if file is not None or parent is None else parent.file  # the file whose code this scope holds
         self.vars: Dict[str, List[Binding]] = {}
 
     def add(self, name: str, expr: Optional[ast.AST], scope: Optional["Scope"], pos: Tuple[int, int], kind: str) -> None:
@@ -245,14 +319,56 @@ def walk_scope(body: Sequence[ast.AST]) -> Iterator[ast.AST]:
         stack.extend(reversed(list(ast.iter_child_nodes(n))))
 
 
+def body_nodes(fn: ast.AST) -> Iterator[ast.AST]:
+    """Every node of a function body, nested functions included, decorators and defaults excluded."""
+    for stmt in fn.body:  # type: ignore[attr-defined]
+        yield from ast.walk(stmt)
+
+
+def call_name(node: ast.AST) -> str:
+    """The final name a call is made through: `f` for `f(...)`, `m` for `a.b.m(...)`."""
+    f = node.func if isinstance(node, ast.Call) else node
+    return f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
+
+
+def root_name(e: ast.AST) -> str:
+    """The leftmost name of `a.b(c).d[0]`."""
+    while True:
+        if isinstance(e, (ast.Attribute, ast.Subscript, ast.Await, ast.Starred)):
+            e = e.value
+        elif isinstance(e, ast.Call):
+            e = e.func
+        else:
+            return e.id if isinstance(e, ast.Name) else ""
+
+
 def literal_items(e: ast.AST) -> Optional[List[ast.AST]]:
     if isinstance(e, (ast.List, ast.Tuple, ast.Set)):
         return list(e.elts)
     return None
 
 
+def open_mode(call: ast.Call) -> Tuple[Optional[ast.AST], Optional[ast.AST]]:
+    """(path expression, mode expression) of `open(p, mode)`, `io.open(p, mode)` or `p.open(mode)`; (None, None) for
+    any other call."""
+    f = call.func
+    if isinstance(f, ast.Attribute) and f.attr == "open" and not (isinstance(f.value, ast.Name) and f.value.id in ("io", "codecs", "os", "builtins")):
+        path: Optional[ast.AST] = f.value
+        rest = list(call.args)
+    elif call_name(call) == "open" and call.args:
+        path, rest = call.args[0], list(call.args[1:])
+    else:
+        return None, None
+    return path, rest[0] if rest else next((k.value for k in call.keywords if k.arg == "mode"), None)
+
+
+def writes(mode: Optional[ast.AST]) -> bool:
+    return isinstance(mode, ast.Constant) and isinstance(mode.value, str) and any(c in mode.value for c in "wax+")
+
+
 def bind_target(scope: Scope, target: ast.AST, value: Optional[ast.AST], vscope: Scope, pos: Tuple[int, int], kind: str) -> None:
-    """Bind the names of an assignment or loop target; a tuple target is paired with literal tuples when it can be."""
+    """Bind the names of an assignment or loop target; a tuple target is paired with literal tuples when it can be (the
+    paired element is then bound as a plain value)."""
     if isinstance(target, ast.Name):
         if value is None:
             scope.add(target.id, None, None, pos, "unknown")
@@ -266,21 +382,18 @@ def bind_target(scope: Scope, target: ast.AST, value: Optional[ast.AST], vscope:
                 items = literal_items(value)
                 if items is not None and all(isinstance(i, (ast.Tuple, ast.List)) and len(i.elts) == n for i in items):
                     rows = [list(i.elts) for i in items]  # type: ignore[attr-defined]
-            else:
+            elif kind == "assign":
                 items = literal_items(value) if isinstance(value, (ast.Tuple, ast.List)) else None
                 if items is not None and len(items) == n and not any(isinstance(i, ast.Starred) for i in items):
                     rows = [list(items)]
         for idx, t in enumerate(target.elts):
             if isinstance(t, ast.Starred):
-                t = t.value
-                if isinstance(t, ast.Name):
-                    scope.add(t.id, None, None, pos, "unknown")
-                continue
-            if rows is None:
+                bind_target(scope, t.value, None, vscope, pos, "unknown")
+            elif rows is None:
                 bind_target(scope, t, None, vscope, pos, "unknown")
             else:
                 for row in rows:
-                    bind_target(scope, t, row[idx], vscope, pos, kind)
+                    bind_target(scope, t, row[idx], vscope, pos, "assign")
     elif isinstance(target, ast.Starred):
         bind_target(scope, target.value, None, vscope, pos, "unknown")
 
@@ -325,45 +438,66 @@ def comp_scope(e: ast.AST, parent: Scope) -> Scope:
 # One parsed test file
 
 
+def is_fixture(fn: ast.AST) -> Optional[ast.AST]:
+    """The `fixture` decorator of a function (`@pytest.fixture`, `@fixture(...)`, `@pytest_asyncio.fixture`), or None."""
+    for d in getattr(fn, "decorator_list", []):
+        if call_name(d) in ("fixture", "yield_fixture"):
+            return d
+    return None
+
+
+def param_names(fn: ast.AST) -> List[str]:
+    a = fn.args  # type: ignore[attr-defined]
+    return [x.arg for x in list(getattr(a, "posonlyargs", [])) + list(a.args) + list(a.kwonlyargs)]
+
+
 class FileInfo:
-    def __init__(self, relpath: str, tree: ast.Module, analyzer: "Analyzer") -> None:
-        self.relpath, self.tree, self.an = relpath, tree, analyzer
-        self.module_scope = Scope(None, flow=False)
+    def __init__(self, relpath: str, tree: ast.Module, lines: Sequence[str] = ()) -> None:
+        self.relpath, self.tree, self.lines = relpath, tree, lines
+        self.module_scope = Scope(None, flow=False, file=relpath)
         self._refused: Optional[Set[str]] = None
         collect_bindings(self.module_scope, tree.body)
         self.defs: Dict[str, List[ast.AST]] = {}
+        self.classes: Dict[str, ast.ClassDef] = {}
+        self.fixtures: Dict[str, ast.AST] = {}
         self.imports: Dict[str, Tuple[str, int, Optional[str]]] = {}  # bound name -> (module, level, original name)
-        self.imported_names: Set[str] = set()
+        self.patched: Set[str] = set()  # attribute names assigned on some object in this file (`mod.LIMIT = 5`)
+        self.moves = False  # some code of this file changes the working folder
         for n in ast.walk(tree):
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.defs.setdefault(n.name, []).append(n)
+                if is_fixture(n) is not None:
+                    self.fixtures[n.name] = n
+            elif isinstance(n, ast.ClassDef):
+                self.classes.setdefault(n.name, n)
             elif isinstance(n, ast.Import):
                 for a in n.names:
-                    bound = a.asname or a.name.split(".")[0]
-                    self.imported_names.add(bound)
-                    self.imports[bound] = (a.name if a.asname else a.name.split(".")[0], 0, None)
+                    self.imports[a.asname or a.name.split(".")[0]] = (a.name if a.asname else a.name.split(".")[0], 0, None)
             elif isinstance(n, ast.ImportFrom):
                 for a in n.names:
-                    bound = a.asname or a.name
-                    self.imported_names.add(bound)
-                    self.imports[bound] = (n.module or "", n.level, a.name)
+                    self.imports[a.asname or a.name] = (n.module or "", n.level, a.name)
+            elif isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                self.patched.add(n.attr)
+            elif isinstance(n, ast.Call) and CHDIR.search(call_name(n)):
+                self.moves = True
+            elif isinstance(n, ast.Call) and call_name(n) in ("setattr", "delattr") and n.args:
+                named = next((a.value for a in n.args[:2] if isinstance(a, ast.Constant) and isinstance(a.value, str)), None)
+                self.patched.add(named.rsplit(".", 1)[-1] if named else "*")
 
     # -- tests --------------------------------------------------------------------------------------------------
 
-    def tests(self) -> Iterator[Tuple[str, ast.AST]]:
+    def tests(self) -> Iterator[Tuple[str, ast.AST, Optional[ast.ClassDef]]]:
+        """(name, function, class) of every test: `test*` functions at top level and in classes; a fixture is not a test."""
         for n in self.tree.body:
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test"):
-                yield n.name, n
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test") and is_fixture(n) is None:
+                yield n.name, n, None
             elif isinstance(n, ast.ClassDef):
                 for m in n.body:
-                    if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name.startswith("test"):
-                        yield "%s::%s" % (n.name, m.name), m
+                    if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name.startswith("test") and is_fixture(m) is None:
+                        yield "%s::%s" % (n.name, m.name), m, n
 
-    def callees(self, fn: ast.AST) -> Set[str]:
-        out: Set[str] = set()
-        for n in body_nodes(fn):
-            if isinstance(n, ast.Call):
-                out.add(n.func.id if isinstance(n.func, ast.Name) else getattr(n.func, "attr", ""))
+    def callees(self, nodes: Iterator[ast.AST]) -> Set[str]:
+        out = {call_name(n) for n in nodes if isinstance(n, ast.Call)}
         out.discard("")
         return out
 
@@ -372,40 +506,51 @@ class FileInfo:
         accepting side of a refuse/accept pair, which passes by not raising."""
         if self._refused is None:
             out: Set[str] = set()
-            for _, fn in self.tests():
+            for _, fn, _cls in self.tests():
                 for n in body_nodes(fn):
                     if isinstance(n, (ast.With, ast.AsyncWith)) and any(
-                        isinstance(i.context_expr, ast.Call)
-                        and re.search("raises|warns", getattr(i.context_expr.func, "attr", getattr(i.context_expr.func, "id", "")))
-                        for i in n.items
+                        isinstance(i.context_expr, ast.Call) and re.search("raises|warns", call_name(i.context_expr)) for i in n.items
                     ):
                         for stmt in n.body:
-                            out |= self.callees(ast.Module(body=[stmt], type_ignores=[]))  # type: ignore[arg-type]
+                            out |= self.callees(ast.walk(stmt))
             self._refused = out
         return self._refused
 
     def test_scope(self, fn: ast.AST) -> Scope:
         """The scope of a test: parameters (fixtures, or the literal values of a parametrize), then its own names."""
         scope = Scope(self.module_scope, flow=True)
-        params = [a.arg for a in fn.args.args + fn.args.kwonlyargs + getattr(fn.args, "posonlyargs", [])]  # type: ignore[attr-defined]
-        values = parametrize_values(fn)
-        for p in params:
+        values, declared = parametrize_values(fn)
+        for p in param_names(fn):
             if p in ("self", "cls"):
                 scope.add(p, None, None, (0, 0), "unknown")
             elif p in values:
                 for v in values[p]:
                     scope.add(p, v, self.module_scope, (0, 0), "assign")
+            elif p in declared:
+                scope.add(p, None, None, (0, 0), "unknown")
             else:
                 scope.add(p, None, None, (0, 0), "fixture")
         collect_bindings(scope, fn.body)  # type: ignore[attr-defined]
         return scope
 
+    def comments(self, fn: ast.AST) -> str:
+        """The comments inside a function, one per line (a `#` inside a string is taken for one: good enough here)."""
+        first, last = getattr(fn, "lineno", 1), getattr(fn, "end_lineno", None) or getattr(fn, "lineno", 1)
+        out = []
+        for line in self.lines[first - 1:last]:
+            i = line.find("#")
+            if i >= 0:
+                out.append(line[i + 1:].strip())
+        return "\n".join(out)
 
-def parametrize_values(fn: ast.AST) -> Dict[str, List[ast.AST]]:
-    """name -> literal value expressions of `@pytest.mark.parametrize("a,b", [(1, 2), ...])` decorators."""
+
+def parametrize_values(fn: ast.AST) -> Tuple[Dict[str, List[ast.AST]], Set[str]]:
+    """(name -> literal value expressions, every name declared) of `@pytest.mark.parametrize("a,b", [(1, 2), ...])`. A name
+    is left out of the values when one of its rows cannot be read as a literal row."""
     out: Dict[str, List[ast.AST]] = {}
+    declared: Set[str] = set()
     for d in getattr(fn, "decorator_list", []):
-        if not (isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr == "parametrize" and len(d.args) >= 2):
+        if not (isinstance(d, ast.Call) and call_name(d) == "parametrize" and len(d.args) >= 2):
             continue
         names_node, values_node = d.args[0], d.args[1]
         if isinstance(names_node, ast.Constant) and isinstance(names_node.value, str):
@@ -414,23 +559,33 @@ def parametrize_values(fn: ast.AST) -> Dict[str, List[ast.AST]]:
             names = [str(e.value) for e in names_node.elts]  # type: ignore[attr-defined]
         else:
             continue
+        declared |= set(names)
         items = literal_items(values_node)
         if items is None:
             continue
+        rows: Dict[str, List[ast.AST]] = {n: [] for n in names}
+        ok = True
         for item in items:
-            if isinstance(item, ast.Call) and getattr(item.func, "attr", getattr(item.func, "id", "")) == "param":
-                item = ast.Tuple(elts=list(item.args), ctx=ast.Load()) if len(names) > 1 else (item.args[0] if item.args else item)
-                ast.copy_location(item, d)
+            if isinstance(item, ast.Call) and call_name(item) == "param":
+                if len(names) > 1:
+                    item = ast.copy_location(ast.Tuple(elts=list(item.args), ctx=ast.Load()), d)
+                elif item.args:
+                    item = item.args[0]
             if len(names) == 1:
-                out.setdefault(names[0], []).append(item)
+                rows[names[0]].append(item)
             elif isinstance(item, (ast.Tuple, ast.List)) and len(item.elts) == len(names):
                 for nm, v in zip(names, item.elts):
-                    out.setdefault(nm, []).append(v)
-    return out
+                    rows[nm].append(v)
+            else:
+                ok = False
+        if ok:
+            for nm, vs in rows.items():
+                out.setdefault(nm, []).extend(vs)
+    return out, declared
 
 
 # ----------------------------------------------------------------------------------------------------------------
-# Analysis
+# Paths and literals
 
 
 def is_code_path(p: str) -> bool:
@@ -439,50 +594,257 @@ def is_code_path(p: str) -> bool:
 
 
 def join_paths(left: Set[str], right: Set[str], sep: bool = True) -> Set[str]:
+    """Join candidate paths; the result keeps the anchor of the left side (CWD or the unknown root)."""
     out: Set[str] = set()
     for a in left:
+        mark = CWD if a.startswith(CWD) else ""
+        a = a[len(mark):]
         for b in right:
-            if b.startswith("/") or (len(b) > 1 and b[1] == ":") or ".." in b.split("/"):
-                continue  # absolute or climbing out: not a path inside the repository
+            b = b[1:] if b.startswith(CWD) else b
+            if ".." in b.split("/"):
+                continue
             if not sep:
-                out.add(a + b)
+                out.add(mark + (a + b if a else b.lstrip("/")))  # f"{ROOT}/x": the anchor is a folder
+            elif b.startswith("/") or (len(b) > 1 and b[1] == ":"):
+                continue  # absolute: not a path inside the repository
             elif not a:
-                out.add(b)
+                out.add(mark + b)
             elif not b:
-                out.add(a)
+                out.add(mark + a)
             else:
-                out.add(a.rstrip("/") + "/" + b.lstrip("/"))
+                out.add(mark + a.rstrip("/") + "/" + b.lstrip("/"))
     return out
+
+
+def parents_of(cands: Optional[Set[str]], levels: int = 1) -> Optional[Set[str]]:
+    """The folder `levels` above each candidate; a candidate that would leave the repository (or the working folder) is
+    dropped, and None is returned when none is left."""
+    if cands is None:
+        return None
+    out: Set[str] = set()
+    for c in cands:
+        mark = CWD if c.startswith(CWD) else ""
+        parts = [x for x in c[len(mark):].split("/") if x]
+        if len(parts) >= levels:
+            out.add(mark + "/".join(parts[: len(parts) - levels]))
+    return out or None
+
+
+def lit_value(e: ast.AST, depth: int = 0) -> Any:
+    """The value of a literal expression (constants, containers of them, `frozenset(...)`, `+` of two); ValueError when
+    the expression is anything else."""
+    if depth > 40:
+        raise ValueError("too deep")
+    if isinstance(e, ast.Constant):
+        if e.value is Ellipsis:
+            raise ValueError("ellipsis")
+        return e.value
+    if isinstance(e, ast.UnaryOp) and isinstance(e.op, (ast.USub, ast.UAdd)) and isinstance(e.operand, ast.Constant):
+        if not isinstance(e.operand.value, (int, float, complex)) or isinstance(e.operand.value, bool):
+            raise ValueError("sign")
+        return -e.operand.value if isinstance(e.op, ast.USub) else e.operand.value
+    if isinstance(e, ast.Tuple):
+        return tuple(lit_value(x, depth + 1) for x in e.elts)
+    if isinstance(e, ast.List):
+        return [lit_value(x, depth + 1) for x in e.elts]
+    if isinstance(e, ast.Set):
+        return {lit_value(x, depth + 1) for x in e.elts}
+    if isinstance(e, ast.Dict):
+        if any(k is None for k in e.keys):
+            raise ValueError("unpacking")
+        return {lit_value(k, depth + 1): lit_value(v, depth + 1) for k, v in zip(e.keys, e.values)}  # type: ignore[arg-type]
+    if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in ("set", "frozenset", "tuple", "list") and not e.keywords and len(e.args) <= 1:
+        make = {"set": set, "frozenset": frozenset, "tuple": tuple, "list": list}[e.func.id]
+        return make(lit_value(e.args[0], depth + 1)) if e.args else make()
+    if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
+        a, b = lit_value(e.left, depth + 1), lit_value(e.right, depth + 1)
+        if type(a) is type(b) and isinstance(a, (str, bytes, tuple, list)):
+            return a + b
+    raise ValueError("not a literal")
+
+
+NOT_LITERAL = object()
+
+
+def lit_or_none(e: ast.AST) -> Any:
+    try:
+        return lit_value(e)
+    except (ValueError, TypeError):
+        return NOT_LITERAL
+
+
+def static_compare(op: ast.AST, a: Any, b: Any) -> Optional[bool]:
+    """The result of `a <op> b` for two literal values, or None when it cannot be told without running code."""
+    try:
+        if isinstance(op, ast.Eq):
+            return bool(a == b)
+        if isinstance(op, ast.NotEq):
+            return bool(a != b)
+        if isinstance(op, ast.In):
+            return a in b
+        if isinstance(op, ast.NotIn):
+            return a not in b
+        if isinstance(op, ast.Lt):
+            return bool(a < b)
+        if isinstance(op, ast.LtE):
+            return bool(a <= b)
+        if isinstance(op, ast.Gt):
+            return bool(a > b)
+        if isinstance(op, ast.GtE):
+            return bool(a >= b)
+        if isinstance(op, (ast.Is, ast.IsNot)):
+            singles = (None, True, False)
+            if not any(a is s for s in singles) or not any(b is s for s in singles):
+                return None
+            return (a is b) if isinstance(op, ast.Is) else (a is not b)
+    except Exception:  # comparing unlike literals
+        return None
+    return None
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Analysis
+
+
+class TestContext:
+    """What one test does to paths: the names and expressions it writes or hands to a call, and whether a path relative
+    to the working folder still means the repository."""
+
+    def __init__(self, fn: ast.AST, cwd_ok: bool) -> None:
+        self.cwd_ok = cwd_ok
+        self.names: Set[str] = set()
+        self.dumps: Set[str] = set()
+        for n in body_nodes(fn):
+            if not isinstance(n, ast.Call):
+                continue
+            name = call_name(n)
+            if CHDIR.search(name):
+                self.cwd_ok = False
+            path, mode = open_mode(n)
+            if path is not None:
+                if writes(mode):
+                    self._add(path)
+            elif name not in READ_ONLY_CALLS:
+                for a in list(n.args) + [k.value for k in n.keywords]:
+                    self._add(a)
+            if isinstance(n.func, ast.Attribute) and name in WRITE_METHODS:
+                self._add(n.func.value)
+
+    def _add(self, e: ast.AST) -> None:
+        if isinstance(e, ast.Name):
+            self.names.add(e.id)
+        elif isinstance(e, (ast.Attribute, ast.BinOp, ast.Call, ast.Subscript)):
+            self.dumps.add(ast.dump(e))
+
+    def touched(self, e: ast.AST) -> bool:
+        if isinstance(e, ast.Name):
+            return e.id in self.names
+        return bool(self.dumps) and ast.dump(e) in self.dumps
 
 
 class Analyzer:
     def __init__(self, root: Path, repo: RepoFiles) -> None:
         self.root, self.repo = root, repo
-        self._modules: Dict[str, Optional[FileInfo]] = {}
+        self.modules: Dict[str, Optional[FileInfo]] = {}
+        self._consts: Dict[str, Dict[str, Any]] = {}
+        self.ctx: Optional[TestContext] = None
+
+    # -- files -----------------------------------------------------------------------------------------------------
+
+    def module(self, rel: str) -> Optional[FileInfo]:
+        if rel not in self.modules:
+            self.modules[rel] = None
+            parsed = parse_file(self.root / rel, quiet=True)
+            if parsed is not None:
+                self.modules[rel] = FileInfo(rel, parsed[0], parsed[1])
+        return self.modules[rel]
+
+    def load_import(self, fi: FileInfo, module: str, level: int, orig: Optional[str]) -> Optional[FileInfo]:
+        """The parsed test-side file an import names, or None (not found, or not in a test-side path)."""
+        base = (self.root / fi.relpath).parent
+        names = [module + "." + orig if module else orig] if orig else []
+        names.append(module)
+        for dotted in names:
+            parts = dotted.split(".") if dotted else []
+            if level > 0:
+                up = base
+                for _ in range(level - 1):
+                    up = up.parent
+                anchors = [up]
+            else:
+                anchors = [base] + [p for p in base.parents if p == self.root or self.root in p.parents]
+            for anchor in anchors:
+                p = anchor.joinpath(*parts)
+                for c in ((p.with_suffix(".py"),) if parts else ()) + (p / "__init__.py",):
+                    try:
+                        rel = c.resolve().relative_to(self.root).as_posix()
+                    except (ValueError, OSError):
+                        continue
+                    if c.is_file() and TEST_SIDE.search(rel):
+                        return self.module(rel)
+        return None
+
+    def fixture_files(self, fi: FileInfo) -> List[FileInfo]:
+        """The file and every conftest.py from its folder up to the root."""
+        out = [fi]
+        folder = Path(fi.relpath).parent
+        while True:
+            rel = (folder / "conftest.py").as_posix()
+            if rel != fi.relpath and (self.root / rel).is_file():
+                other = self.module(rel)
+                if other is not None:
+                    out.append(other)
+            if folder == folder.parent:
+                return out
+            folder = folder.parent
+
+    def cwd_ok(self, fn: ast.AST, fi: FileInfo, cls: Optional[ast.ClassDef]) -> bool:
+        """True when nothing in sight can change the working folder of this test: no chdir or the like anywhere in its
+        file or in a conftest.py above it, every fixture it uses is a plain one or defined there, and no base class is
+        left unread."""
+        files = self.fixture_files(fi)
+        if any(f.moves for f in files):
+            return False
+        seen: Set[str] = set()
+
+        def unknown(name: str) -> bool:
+            if name in PLAIN_FIXTURES or name in seen:
+                return False
+            seen.add(name)
+            d = next((f.fixtures[name] for f in files if name in f.fixtures), None)
+            return d is None or any(unknown(p) for p in param_names(d))
+
+        declared = parametrize_values(fn)[1]
+        if any(unknown(p) for p in param_names(fn) if p not in declared):
+            return False
+        return cls is None or all(call_name(b) in PLAIN_BASES for b in cls.bases)
 
     # -- paths ---------------------------------------------------------------------------------------------------
 
     def ev(self, e: ast.AST, scope: Scope, depth: int = 0) -> Optional[Set[str]]:
-        """Candidate paths (relative to an unknown anchor, '' is the anchor) an expression may denote, or None."""
+        """Candidate paths an expression may denote, or None. A candidate is relative to the repository root when it was
+        built from `__file__` ('' is the root), or, with the CWD prefix, to the working folder."""
         if depth > MAX_DEPTH:
             return None
         if isinstance(e, ast.Constant):
             if isinstance(e.value, str):
                 v = e.value.replace("\\", "/")
-                return {"" if v in (".", "./") else (v[2:] if v.startswith("./") else v)}
+                while v.startswith("./"):
+                    v = v[2:]
+                return {CWD + ("" if v == "." else v)}
             return None
         if isinstance(e, ast.JoinedStr):
-            acc: Set[str] = {""}
+            acc: Optional[Set[str]] = None
             for part in e.values:
                 if isinstance(part, ast.Constant):
-                    piece: Optional[Set[str]] = {str(part.value).replace("\\", "/")}
+                    piece: Optional[Set[str]] = {CWD + str(part.value).replace("\\", "/")}
                 elif isinstance(part, ast.FormattedValue):
                     piece = self.ev(part.value, scope, depth + 1)
                 else:
                     piece = None
                 if piece is None:
                     return None
-                acc = join_paths(acc, piece, sep=False)
+                acc = piece if acc is None else join_paths(acc, piece, sep=False)
             return acc
         if isinstance(e, ast.Name):
             return self.ev_name(e, scope, depth)
@@ -492,12 +854,13 @@ class Analyzer:
                 return None
             return join_paths(left, right, sep=isinstance(e.op, ast.Div))
         if isinstance(e, ast.Attribute):
-            if e.attr == "parent" and self.ev(e.value, scope, depth + 1) == {""}:
-                return {""}
-            return None
+            return parents_of(self.ev(e.value, scope, depth + 1)) if e.attr == "parent" else None
         if isinstance(e, ast.Subscript):
-            if isinstance(e.value, ast.Attribute) and e.value.attr == "parents" and self.ev(e.value.value, scope, depth + 1) == {""}:
-                return {""}
+            if isinstance(e.value, ast.Attribute) and e.value.attr == "parents":
+                k = e.slice
+                if isinstance(k, ast.Constant) and isinstance(k.value, int) and not isinstance(k.value, bool) and k.value >= 0:
+                    return parents_of(self.ev(e.value.value, scope, depth + 1), k.value + 1)
+                return None
             return self.ev(e.value, scope, depth + 1) if isinstance(e.value, ast.Name) else None
         if isinstance(e, ast.IfExp):
             a, b = self.ev(e.body, scope, depth + 1), self.ev(e.orelse, scope, depth + 1)
@@ -518,22 +881,21 @@ class Analyzer:
 
     def ev_name(self, e: ast.Name, scope: Scope, depth: int) -> Optional[Set[str]]:
         if e.id == "__file__":
-            return {""}
+            return {scope.file} if scope.file else None
+        if TEMPISH.search(e.id):
+            raise Temp()
         bs = scope.lookup(e.id, pos_of(e))
         if bs is None:
-            if TEMPISH.search(e.id):
-                raise Temp()
-            return {""}  # an imported or global name that is not defined here: assume the repository root
+            return None  # a name this file does not define: nothing is known about where it points
         out: Set[str] = set()
         for b in bs:
             if b.kind == "import":
-                if TEMPISH.search(e.id):
-                    raise Temp()
-                out.add("")
+                r = self.ev_import(e.id, scope, depth)
+                if r is None:
+                    return None
+                out |= r
             elif b.kind == "fixture":
-                if not ROOTISH.search(e.id):
-                    raise Temp()
-                out.add("")
+                raise Temp()  # a folder a fixture hands over is the test's own, whatever its name
             elif b.kind in ("assign", "for", "comp", "with") and b.expr is not None and b.scope is not None:
                 r = self.ev(b.expr, b.scope, depth + 1)
                 if r is None:
@@ -543,69 +905,82 @@ class Analyzer:
                 return None
         return out
 
+    def ev_import(self, name: str, scope: Scope, depth: int) -> Optional[Set[str]]:
+        """The paths of a constant imported from another file of the repository (`from support import ROOT`), read
+        where it is defined; None when the import cannot be followed."""
+        fi = self.modules.get(scope.file or "")
+        if fi is None or name not in fi.imports:
+            return None
+        module, level, orig = fi.imports[name]
+        if orig is None or not module and level == 0:
+            return None
+        other = self.load_import(fi, module, level, None)
+        if other is None and level == 0:
+            rel = self.repo.module_file(module)
+            other = self.module(rel) if rel else None
+        if other is None or orig not in other.module_scope.vars:
+            return None
+        return self.ev(ast.Name(id=orig, ctx=ast.Load()), other.module_scope, depth + 1)
+
     def ev_call(self, e: ast.Call, scope: Scope, depth: int) -> Optional[Set[str]]:
         f = e.func
-        fname = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
+        fname = call_name(e)
         if fname in TEMP_CALLS:
             raise Temp()
         recv = f.value if isinstance(f, ast.Attribute) else None
         args = [self.ev(a, scope, depth + 1) for a in e.args]
-        if fname in PATH_CTORS:
-            acc: Set[str] = {""}
-            for a in args:
-                if a is None:
+
+        def joined(first: Optional[Set[str]], rest: List[Optional[Set[str]]]) -> Optional[Set[str]]:
+            acc = first
+            for a in rest:
+                if acc is None or a is None:
                     return None
                 acc = join_paths(acc, a)
             return acc
-        if fname == "join" and isinstance(recv, (ast.Name, ast.Attribute)) and getattr(recv, "id", getattr(recv, "attr", "")) in ("path", "posixpath", "ntpath"):
-            acc = {""}
-            for a in args:
-                if a is None:
-                    return None
-                acc = join_paths(acc, a)
-            return acc
+
+        if fname in PATH_CTORS or (fname == "join" and isinstance(recv, (ast.Name, ast.Attribute)) and call_name(recv) in ("path", "posixpath", "ntpath")):
+            return joined(args[0], args[1:]) if args else {CWD}
         if fname in ("getcwd", "cwd"):
-            return {""}
-        if fname in ("dirname",):
-            return {""} if args and args[0] == {""} else None
+            return {CWD}
+        if fname == "dirname":
+            return parents_of(args[0]) if args else None
         if fname in ("abspath", "realpath", "normpath", "fspath", "str") and args:
             return args[0]
         if fname in ("resolve", "absolute", "as_posix") and recv is not None:
             return self.ev(recv, scope, depth + 1)
         if fname == "joinpath" and recv is not None:
-            acc = self.ev(recv, scope, depth + 1)
-            for a in args:
-                if acc is None or a is None:
-                    return None
-                acc = join_paths(acc, a)
-            return acc
+            return joined(self.ev(recv, scope, depth + 1), args)
         if fname in ("glob", "rglob", "iglob") and e.args:
             pat = args[0]
             if pat is None:
                 return None
-            if recv is not None and isinstance(recv, ast.Name) and recv.id == "glob":
+            if isinstance(recv, ast.Name) and recv.id == "glob":
                 return pat
             base = self.ev(recv, scope, depth + 1) if recv is not None else None
             if base is None:
                 return None
-            if fname == "rglob":
-                pat = join_paths({"**"}, pat)
-            return join_paths(base, pat)
+            return join_paths(base, join_paths({"**"}, pat) if fname == "rglob" else pat)
         if fname in ("sorted", "list", "tuple", "set", "frozenset", "reversed") and args and recv is None:
             return args[0]
         return None
 
     def repo_source(self, e: ast.AST, scope: Scope) -> Optional[str]:
-        """The repository code or config file a path expression names, as a string, or None."""
+        """The repository code or config file a path expression names, or None: also None for a path in a temporary
+        folder, a path the test writes or hands to a call, and a working-folder path when that folder may have moved."""
         try:
             cands = self.ev(e, scope)
         except Temp:
             return None
         if not cands:
             return None
+        ctx = self.ctx
         for c in sorted(cands):
-            if c and is_code_path(c) and self.repo.has(c):
-                return c
+            relative = c.startswith(CWD)
+            p = c[1:] if relative else c
+            if relative and ctx is not None and not ctx.cwd_ok:
+                continue
+            if p and is_code_path(p) and not TEST_DATA.search(p) and self.repo.has(p):
+                return None if ctx is not None and ctx.touched(e) else p
         return None
 
     # -- taint: text that came from a repository source file --------------------------------------------------
@@ -615,18 +990,8 @@ class Analyzer:
         if depth > MAX_DEPTH:
             return None
         if isinstance(e, ast.Call):
-            f = e.func
-            if isinstance(f, ast.Name) and f.id == "open" and e.args:
-                path_expr = e.args[0]
-            elif isinstance(f, ast.Attribute) and f.attr == "open":
-                if isinstance(f.value, ast.Name) and f.value.id in ("io", "codecs") and e.args:
-                    path_expr = e.args[0]
-                else:
-                    path_expr = f.value
-            else:
-                return None
-            mode = e.args[1] if len(e.args) > 1 else next((k.value for k in e.keywords if k.arg == "mode"), None)
-            if isinstance(mode, ast.Constant) and isinstance(mode.value, str) and any(c in mode.value for c in "wax+"):
+            path_expr, mode = open_mode(e)
+            if path_expr is None or writes(mode):
                 return None
             return self.repo_source(path_expr, scope)
         if isinstance(e, ast.Name):
@@ -693,7 +1058,7 @@ class Analyzer:
             )
             if r:
                 return r
-        name = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
+        name = call_name(e)
         if name and name in fi.defs and depth < 4:
             return self.tainted_helper(e, name, scope, fi, depth)
         return None
@@ -702,8 +1067,7 @@ class Analyzer:
         for d in fi.defs.get(name, []):
             hs = Scope(fi.module_scope, flow=True)
             params = [a.arg for a in d.args.args]  # type: ignore[attr-defined]
-            skip = 1 if params[:1] in (["self"], ["cls"]) and isinstance(call.func, ast.Attribute) else 0
-            offset = skip
+            offset = 1 if params[:1] in (["self"], ["cls"]) and isinstance(call.func, ast.Attribute) else 0
             bound: Set[str] = set()
             for i, a in enumerate(call.args):
                 if isinstance(a, ast.Starred) or i + offset >= len(params):
@@ -730,103 +1094,326 @@ class Analyzer:
                         return r
         return None
 
-    # -- checks ----------------------------------------------------------------------------------------------------
+    # -- blocking: source-text ------------------------------------------------------------------------------------
 
-    def source_text(self, fn: ast.AST, fi: FileInfo) -> Optional[Tuple[str, int]]:
+    def needle(self, e: ast.AST, scope: Scope, depth: int = 0) -> bool:
+        """True when the expression is a text literal, or resolves to text literals only (a loop over a literal tuple, a
+        parametrize value, a module constant, an f-string of those)."""
+        if depth > MAX_DEPTH:
+            return False
+        if isinstance(e, ast.Constant):
+            return isinstance(e.value, (str, bytes))
+        if isinstance(e, ast.JoinedStr):
+            return all(isinstance(p, ast.Constant) or (isinstance(p, ast.FormattedValue) and self.needle(p.value, scope, depth + 1)) for p in e.values)
+        if isinstance(e, ast.BinOp) and isinstance(e.op, (ast.Add, ast.Mod)):
+            return self.needle(e.left, scope, depth + 1) and self.needle(e.right, scope, depth + 1)
+        if isinstance(e, ast.Tuple):
+            return bool(e.elts) and all(self.needle(x, scope, depth + 1) for x in e.elts)
+        if isinstance(e, ast.Call):
+            f = e.func
+            if isinstance(f, ast.Attribute) and f.attr == "escape" and isinstance(f.value, ast.Name) and f.value.id == "re" and len(e.args) == 1:
+                return self.needle(e.args[0], scope, depth + 1)
+            if isinstance(f, ast.Attribute) and f.attr in STR_METHODS and not e.keywords:
+                return self.needle(f.value, scope, depth + 1) and all(self.needle(a, scope, depth + 1) for a in e.args)
+            return False
+        if isinstance(e, ast.Name):
+            bs = scope.lookup(e.id, pos_of(e))
+            if not bs:
+                return False
+            for b in bs:
+                if b.expr is None or b.scope is None:
+                    return False
+                if b.kind == "assign":
+                    if not self.needle(b.expr, b.scope, depth + 1):
+                        return False
+                elif b.kind in ("for", "comp"):
+                    items = self.sequence(b.expr, b.scope, depth + 1)
+                    if not items or not all(self.needle(x, s, depth + 1) for x, s in items):
+                        return False
+                else:
+                    return False
+            return True
+        return False
+
+    def sequence(self, e: ast.AST, scope: Scope, depth: int) -> Optional[List[Tuple[ast.AST, Scope]]]:
+        """The elements of a literal list, tuple or set, also behind a name or sorted()/list()/tuple(); None otherwise."""
+        if depth > MAX_DEPTH:
+            return None
+        if isinstance(e, (ast.List, ast.Tuple, ast.Set)):
+            return None if any(isinstance(x, ast.Starred) for x in e.elts) else [(x, scope) for x in e.elts]
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in ("sorted", "list", "tuple", "set", "reversed") and len(e.args) == 1:
+            return self.sequence(e.args[0], scope, depth + 1)
+        if isinstance(e, ast.Name):
+            bs = scope.lookup(e.id, pos_of(e)) or []
+            if len(bs) == 1 and bs[0].kind == "assign" and bs[0].expr is not None and bs[0].scope is not None:
+                return self.sequence(bs[0].expr, bs[0].scope, depth + 1)
+        return None
+
+    def pattern(self, e: ast.AST, scope: Scope) -> bool:
+        """A compiled pattern made from a literal: a name bound to `re.compile("...")`, or that call itself."""
+        if isinstance(e, ast.Call):
+            return call_name(e) == "compile" and bool(e.args) and self.needle(e.args[0], scope)
+        if isinstance(e, ast.Name):
+            bs = scope.lookup(e.id, pos_of(e)) or []
+            return bool(bs) and all(b.kind == "assign" and b.expr is not None and b.scope is not None and self.pattern(b.expr, b.scope) for b in bs)
+        return False
+
+    def search_src(self, e: ast.AST, scope: Scope, fi: FileInfo) -> Optional[str]:
+        """The source file when the expression searches its text for a literal: `LIT in text`, `text.index(LIT)`,
+        `re.search(LIT, text)`, `compiled.search(text)`."""
+        if isinstance(e, ast.Compare):
+            if len(e.ops) == 1 and isinstance(e.ops[0], (ast.In, ast.NotIn)) and self.needle(e.left, scope):
+                return self.tainted(e.comparators[0], scope, fi)
+            return None
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute):
+            attr, recv = e.func.attr, e.func.value
+            if attr in SEARCH_METHODS and e.args and self.needle(e.args[0], scope):
+                return self.tainted(recv, scope, fi)
+            if attr in SEARCH_ATTRS:
+                if isinstance(recv, ast.Name) and recv.id in ("re", "regex"):
+                    if len(e.args) >= 2 and self.needle(e.args[0], scope):
+                        return self.tainted(e.args[1], scope, fi)
+                elif e.args and self.pattern(recv, scope):
+                    return self.tainted(e.args[0], scope, fi)
+        return None
+
+    def inert(self, e: ast.AST, scope: Scope, fi: FileInfo, depth: int = 0) -> bool:
+        """True when the expression runs no code of the project: a literal, a search of source text, or a builtin around those."""
+        if depth > MAX_DEPTH:
+            return False
+        if lit_or_none(e) is not NOT_LITERAL or self.needle(e, scope):
+            return True
+        if isinstance(e, ast.UnaryOp):
+            return self.inert(e.operand, scope, fi, depth + 1)
+        if isinstance(e, ast.BinOp):
+            return self.inert(e.left, scope, fi, depth + 1) and self.inert(e.right, scope, fi, depth + 1)
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in BOOL_WRAPPERS and len(e.args) == 1 and not e.keywords:
+            return self.inert(e.args[0], scope, fi, depth + 1)
+        return self.search_src(e, scope, fi) is not None
+
+    def assert_searches(self, test: ast.AST, scope: Scope, fi: FileInfo) -> List[str]:
+        """The source files an assert condition searches as text, where the search is the condition itself: the whole
+        test, a part of and/or/not, an element of any()/all(), or one side of a comparison with literals."""
+        found: List[str] = []
+        stack: List[Tuple[ast.AST, Scope]] = [(test, scope)]
+        while stack:
+            e, sc = stack.pop()
+            if isinstance(e, ast.BoolOp):
+                stack.extend((v, sc) for v in e.values)
+            elif isinstance(e, ast.UnaryOp) and isinstance(e.op, ast.Not):
+                stack.append((e.operand, sc))
+            elif isinstance(e, ast.NamedExpr):
+                stack.append((e.value, sc))
+            elif isinstance(e, ast.Compare) and not (len(e.ops) == 1 and isinstance(e.ops[0], (ast.In, ast.NotIn))):
+                operands = [e.left] + list(e.comparators)
+                if all(self.inert(o, sc, fi) for o in operands):
+                    stack.extend((o, sc) for o in operands)
+            elif isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in ("any", "all") and len(e.args) == 1 and isinstance(
+                e.args[0], (ast.GeneratorExp, ast.ListComp, ast.SetComp)
+            ):
+                stack.append((e.args[0].elt, comp_scope(e.args[0], sc)))
+            elif isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in BOOL_WRAPPERS and len(e.args) == 1 and not e.keywords:
+                stack.append((e.args[0], sc))
+            else:
+                src = self.search_src(e, sc, fi)
+                if src:
+                    found.append(src)
+        return found
+
+    def source_text(self, fn: ast.AST, fi: FileInfo, cls: Optional[ast.ClassDef]) -> Optional[Tuple[str, int]]:
         scope = fi.test_scope(fn)
-        found: List[Tuple[int, str]] = []
-
-        def visit(node: ast.AST, sc: Scope) -> None:
-            if isinstance(node, (ast.ListComp, ast.GeneratorExp, ast.SetComp, ast.DictComp)):
-                sc = comp_scope(node, sc)
-            if isinstance(node, ast.Compare):
-                left = node.left
-                for op, right in zip(node.ops, node.comparators):
-                    if isinstance(op, (ast.In, ast.NotIn)):
-                        src = self.tainted(right, sc, fi)
-                        if src:
-                            found.append((node.lineno, src))
-                    left = right
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                attr, recv = node.func.attr, node.func.value
-                if attr in SEARCH_METHODS and node.args:
-                    src = self.tainted(recv, sc, fi)
-                    if src:
-                        found.append((node.lineno, src))
-                elif attr in SEARCH_ATTRS and node.args:
-                    if isinstance(recv, ast.Name) and recv.id == "re":
-                        subject = node.args[1:2]
-                    else:
-                        subject = node.args[:1]
-                    for a in subject:
-                        src = self.tainted(a, sc, fi)
-                        if src:
-                            found.append((node.lineno, src))
-            for child in ast.iter_child_nodes(node):
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                    continue
-                visit(child, sc)
-
-        parsed: Set[str] = set()
-
-        def find_parsers(node: ast.AST, sc: Scope) -> None:
-            if isinstance(node, (ast.ListComp, ast.GeneratorExp, ast.SetComp, ast.DictComp)):
-                sc = comp_scope(node, sc)
-            if isinstance(node, ast.Call):
-                f = node.func
-                name = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
-                if name in PARSERS and node.args:
-                    src = self.tainted(node.args[0], sc, fi) or self.handle_src(node.args[0], sc, fi, 0)
+        self.ctx = TestContext(fn, self.cwd_ok(fn, fi, cls))
+        try:
+            found: List[Tuple[int, str]] = []
+            for n in walk_scope(fn.body):  # type: ignore[attr-defined]
+                if isinstance(n, ast.Assert):
+                    found.extend((n.lineno, src) for src in self.assert_searches(n.test, scope, fi))
+            if not found:
+                return None
+            # A test that also parses the same file searches its text beside the real check.
+            parsed: Set[str] = set()
+            for n in walk_scope(fn.body):  # type: ignore[attr-defined]
+                if isinstance(n, ast.Call) and call_name(n) in PARSERS and n.args:
+                    src = self.tainted(n.args[0], scope, fi) or self.handle_src(n.args[0], scope, fi, 0)
                     if src:
                         parsed.add(src)
-            for child in ast.iter_child_nodes(node):
-                if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                    find_parsers(child, sc)
+            found = sorted(x for x in found if x[1] not in parsed)
+            return (found[0][1], found[0][0]) if found else None
+        finally:
+            self.ctx = None
 
-        for stmt in fn.body:  # type: ignore[attr-defined]
-            visit(stmt, scope)
-            find_parsers(stmt, scope)
-        # A test that also parses the same file searches its text as a pre-filter, not as the check.
-        found = [x for x in found if x[1] not in parsed]
-        if not found:
+    # -- blocking: constant-assert, echo ---------------------------------------------------------------------------
+
+    def constant_assert(self, fn: ast.AST, fi: FileInfo, cls: Optional[ast.ClassDef], name: str) -> Optional[int]:
+        """The line of an assert on a constant. Two forms:
+        a mistake, wherever it stands: `assert (cond, "message")` and `assert "text", detail` were meant to compare;
+        a marker (`assert True`, `assert 1`, `assert "reached"`) in the test's own body, when it is all the test has: no
+        other assert, no raise and nothing else that may check (`if ok: assert True` / `else: assert False` can fail)."""
+        marker: Optional[int] = None
+        others = False
+        own = {id(n) for n in walk_scope(fn.body) if isinstance(n, ast.Assert)}  # type: ignore[attr-defined]
+        for n in body_nodes(fn):
+            if not isinstance(n, ast.Assert):
+                continue
+            t = n.test
+            constant = isinstance(t, ast.Constant) and bool(t.value)
+            if (isinstance(t, ast.Tuple) and t.elts) or (constant and t.value is not True and n.msg is not None):  # type: ignore[attr-defined]
+                return n.lineno
+            if not constant:
+                others = True
+            elif id(n) in own and marker is None:
+                marker = n.lineno
+        if marker is None or others or self.has_check(fn, fi, cls) or self.checked_elsewhere(fn, fi, name):
             return None
-        found.sort()
-        return found[0][1], found[0][0]
+        return marker
 
-    def own_asserts(self, fn: ast.AST) -> List[ast.Assert]:
-        return [n for n in body_nodes(fn) if isinstance(n, ast.Assert)]
+    def module_consts(self, rel: str) -> Dict[str, Any]:
+        """name -> literal value for the names a module assigns exactly once, at top level, from a literal."""
+        if rel in self._consts:
+            return self._consts[rel]
+        out: Dict[str, Any] = {}
+        self._consts[rel] = out
+        parsed = parse_file(self.root / rel, quiet=True)
+        if parsed is None:
+            return out
+        tree = parsed[0]
+        stores: Dict[str, int] = {}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+                stores[n.id] = stores.get(n.id, 0) + 1
+            elif isinstance(n, (ast.Import, ast.ImportFrom)):
+                for a in n.names:
+                    if a.name == "*":
+                        return out  # a star import may rebind anything
+                    bound = (a.asname or a.name).split(".")[0]
+                    stores[bound] = stores.get(bound, 0) + 1
+            elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                stores[n.name] = stores.get(n.name, 0) + 1
+            elif isinstance(n, ast.Global):
+                for g in n.names:
+                    stores[g] = stores.get(g, 0) + 2
+            elif isinstance(n, ast.Call) and call_name(n) in ("globals", "vars", "setattr", "exec"):
+                return out  # the module may assign names in ways this scan cannot follow
+        for n in tree.body:
+            target = value = None
+            if isinstance(n, ast.Assign) and len(n.targets) == 1:
+                target, value = n.targets[0], n.value
+            elif isinstance(n, ast.AnnAssign):
+                target, value = n.target, n.value
+            if isinstance(target, ast.Name) and value is not None and stores.get(target.id) == 1:
+                v = lit_or_none(value)
+                if v is not NOT_LITERAL and not (isinstance(v, (list, dict, set)) and not v):
+                    out[target.id] = v
+        return out
 
-    def has_check(self, fn: ast.AST, fi: FileInfo, depth: int = 0, params: Optional[Set[str]] = None, seen: Optional[Set[int]] = None) -> bool:
+    def const_value(self, e: ast.AST, fi: FileInfo, scope: Scope) -> Tuple[Any, str]:
+        """(value, where) of `MODULE.UPPER_NAME`, also through set(), sorted() ...; (NOT_LITERAL, '') for anything else."""
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in ECHO_WRAPPERS and len(e.args) == 1 and not e.keywords:
+            v, where = self.const_value(e.args[0], fi, scope)
+            if v is NOT_LITERAL:
+                return v, ""
+            try:
+                return ECHO_WRAPPERS[e.func.id](v), where
+            except TypeError:
+                return NOT_LITERAL, ""
+        parts: List[str] = []
+        base = e
+        while isinstance(base, ast.Attribute):
+            parts.append(base.attr)
+            base = base.value
+        if not parts or not isinstance(base, ast.Name) or not UPPER.match(parts[0]) or base.id not in fi.imports:
+            return NOT_LITERAL, ""
+        bs = scope.lookup(base.id, pos_of(base)) or []
+        if not bs or any(b.kind != "import" for b in bs):
+            return NOT_LITERAL, ""
+        name = parts[0]
+        if name in fi.patched or "*" in fi.patched:
+            return NOT_LITERAL, ""
+        module, level, orig = fi.imports[base.id]
+        dotted = ".".join([x for x in [module, orig] if x] + parts[:0:-1])
+        if level > 0:
+            folder = Path(fi.relpath).parent
+            for _ in range(level - 1):
+                folder = folder.parent
+            stem = (folder / dotted.replace(".", "/")).as_posix()
+            rel = next((c for c in (stem + ".py", stem + "/__init__.py") if self.repo.has(c)), None)
+        else:
+            rel = self.repo.module_file(dotted) if dotted else None
+        if rel is None:
+            return NOT_LITERAL, ""
+        consts = self.module_consts(rel)
+        if name not in consts:
+            return NOT_LITERAL, ""
+        return consts[name], "%s assigns %s that literal" % (rel, name)
+
+    def echo_true(self, t: ast.AST, fi: FileInfo, scope: Scope) -> Optional[str]:
+        """Where the constant lives when the condition compares a module constant with a literal and is true by reading
+        the two literals; None otherwise."""
+        if isinstance(t, ast.BoolOp) and isinstance(t.op, ast.And):
+            wheres = [self.echo_true(v, fi, scope) for v in t.values]
+            return wheres[0] if wheres and all(wheres) else None
+        if not (isinstance(t, ast.Compare) and len(t.ops) == 1):
+            return None
+        left, right = t.left, t.comparators[0]
+        lv, lw = self.const_value(left, fi, scope)
+        rv, rw = self.const_value(right, fi, scope)
+        if (lv is NOT_LITERAL) == (rv is NOT_LITERAL):
+            return None  # no constant, or two of them
+        if lv is NOT_LITERAL:
+            lv = lit_or_none(left)
+        else:
+            rv = lit_or_none(right)
+        if lv is NOT_LITERAL or rv is NOT_LITERAL:
+            return None
+        return (lw or rw) if static_compare(t.ops[0], lv, rv) is True else None
+
+    def echo(self, fn: ast.AST, fi: FileInfo) -> Optional[str]:
+        asserts = [n for n in body_nodes(fn) if isinstance(n, ast.Assert)]
+        if not asserts:
+            return None
+        for n in body_nodes(fn):
+            if isinstance(n, ast.Call):
+                if not (isinstance(n.func, ast.Name) and n.func.id in ECHO_WRAPPERS):
+                    return None
+            elif isinstance(n, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.Try, ast.Await, ast.Yield, ast.YieldFrom, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                return None
+        scope = fi.test_scope(fn)
+        wheres = [self.echo_true(a.test, fi, scope) for a in asserts]
+        return wheres[0] if all(wheres) else None
+
+    # -- audit: no-assert, weak-assert -----------------------------------------------------------------------------
+
+    def has_check(self, fn: ast.AST, fi: FileInfo, cls: Optional[ast.ClassDef] = None, depth: int = 0, seen: Optional[Set[int]] = None) -> bool:
         """True when the function can fail on a wrong result besides its own asserts: raise, raises/warns, a check-like call,
-        check=True, a call of a fixture, or a helper (same file or test-side module) that does one of these."""
+        check=True, a call of a fixture, or a helper (same file, test-side module, base class) that does one of these."""
         seen = seen if seen is not None else set()
         if id(fn) in seen or depth > 3:
             return False
         seen.add(id(fn))
-        if params is None:
-            params = {a.arg for a in fn.args.args + fn.args.kwonlyargs} - {"self", "cls"}  # type: ignore[attr-defined]
+        params = set(param_names(fn)) - {"self", "cls"}
         for n in body_nodes(fn):
             if isinstance(n, ast.Raise):
                 return True
             if isinstance(n, ast.Assert) and depth > 0:
                 return True
             if isinstance(n, ast.Call):
-                f = n.func
-                name = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
+                name = call_name(n)
                 if name and CHECKISH.search(name):
                     return True
                 if any(k.arg and CHECKISH.search(k.arg) and not (isinstance(k.value, ast.Constant) and k.value.value is False) for k in n.keywords):
                     return True
-                if isinstance(f, ast.Name) and f.id in params:
+                if isinstance(n.func, ast.Name) and n.func.id in params:
                     return True  # a fixture called like a function: it may check
-                if self.call_checks(n, name, fi, depth, seen):
+                if self.call_checks(n, name, fi, cls, depth, seen):
                     return True
         return False
 
-    def call_checks(self, call: ast.Call, name: str, fi: FileInfo, depth: int, seen: Set[int]) -> bool:
-        targets: List[Tuple[ast.AST, FileInfo]] = [(d, fi) for d in fi.defs.get(name, [])] if name else []
+    def call_checks(self, call: ast.Call, name: str, fi: FileInfo, cls: Optional[ast.ClassDef], depth: int, seen: Set[int]) -> bool:
+        if not name:
+            return False
         f = call.func
-        if name and not targets:
+        targets: List[Tuple[ast.AST, FileInfo]] = [(d, fi) for d in fi.defs.get(name, [])]
+        if not targets:
             if isinstance(f, ast.Name) and f.id in fi.imports:
                 mod, level, orig = fi.imports[f.id]
                 other = self.load_import(fi, mod, level, orig)
@@ -837,230 +1424,212 @@ class Analyzer:
                 other = self.load_import(fi, mod, level, orig)
                 if other is not None:
                     targets = [(d, other) for d in other.defs.get(f.attr, [])]
-        for d, owner in targets:
-            if self.has_check(d, owner, depth + 1, None, seen):
-                return True
-        return False
+            elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in ("self", "cls") and cls is not None:
+                inherited = self.inherited(name, cls, fi, 0)
+                if inherited is None:
+                    return True  # a method of a base class this scan cannot read: it may check
+                targets = inherited
+        return any(self.has_check(d, owner, None, depth + 1, seen) for d, owner in targets)
 
-    def load_import(self, fi: FileInfo, module: str, level: int, orig: Optional[str]) -> Optional[FileInfo]:
-        """The parsed test-side file an import names, or None (not found, or not in a test-side path)."""
-        base = (self.root / fi.relpath).parent
-        names = [module + "." + orig if module else orig] if orig else []
-        names.append(module)
-        for dotted in names:
-            parts = dotted.split(".") if dotted else []
-            if level > 0:
-                up = base
-                for _ in range(level - 1):
-                    up = up.parent
-                anchors = [up]
+    def inherited(self, name: str, cls: ast.ClassDef, fi: FileInfo, depth: int) -> Optional[List[Tuple[ast.AST, FileInfo]]]:
+        """The definitions of a method in the base classes, or None when a base cannot be read."""
+        out: List[Tuple[ast.AST, FileInfo]] = []
+        for b in cls.bases:
+            base = call_name(b)
+            if base in ("object", ""):
+                continue
+            owner: Optional[FileInfo] = fi if base in fi.classes else None
+            if owner is None and root_name(b) in fi.imports:
+                mod, level, orig = fi.imports[root_name(b)]
+                owner = self.load_import(fi, mod, level, orig)
+            node = owner.classes.get(base) if owner is not None else None
+            if owner is None or node is None or depth > 3:
+                return None
+            found = [m for m in node.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name == name]
+            if found:
+                out.extend((m, owner) for m in found)
             else:
-                anchors = [base] + [p for p in base.parents if p == self.root or self.root in p.parents]
-            for anchor in anchors:
-                p = anchor.joinpath(*parts)
-                for c in ((p.with_suffix(".py"),) if parts else ()) + (p / "__init__.py",):
-                    try:
-                        rel = c.resolve().relative_to(self.root).as_posix()
-                    except (ValueError, OSError):
-                        continue
-                    if c.is_file() and TEST_SIDE.search(rel):
-                        return self.module(rel)
-        return None
-
-    def module(self, rel: str) -> Optional[FileInfo]:
-        if rel not in self._modules:
-            self._modules[rel] = None
-            try:
-                text = (self.root / rel).read_text(encoding="utf-8-sig")
-                self._modules[rel] = FileInfo(rel, ast.parse(text, filename=rel), self)
-            except (OSError, SyntaxError, ValueError):
-                pass
-        return self._modules[rel]
-
-    def constant_and_weak(self, fn: ast.AST, fi: FileInfo, name: str = "") -> List[str]:
-        out: List[str] = []
-        asserts = self.own_asserts(fn)
-        for a in asserts:
-            t = a.test
-            if isinstance(t, ast.Constant) and bool(t.value):
-                out.append("constant-assert")
-                break
-            if isinstance(t, ast.Tuple) and t.elts:
-                out.append("constant-assert")
-                break
-        if asserts and all(is_not_none(a.test) for a in asserts) and not self.has_check(fn, fi):
-            out.append("weak-assert")
-        elif not asserts and not self.has_check(fn, fi) and not skipped(fn) and not no_fail_intent(fn, name) and not fi.callees(fn) & fi.refused_callees():
-            out.append("no-assert")
+                deeper = self.inherited(name, node, owner, depth + 1)
+                if deeper is None:
+                    return None
+                out.extend(deeper)
         return out
 
-    def echo(self, fn: ast.AST, fi: FileInfo) -> bool:
-        asserts = self.own_asserts(fn)
-        if not asserts:
+    def checked_elsewhere(self, fn: ast.AST, fi: FileInfo, name: str) -> bool:
+        """What a test function alone shows of a check done around it: a decorator, a returned value, a fixture object."""
+        for d in getattr(fn, "decorator_list", []):
+            for n in ast.walk(d):
+                word = n.id if isinstance(n, ast.Name) else (n.attr if isinstance(n, ast.Attribute) else "")
+                if word and (CHECKISH.search(word) or word in ("given", "skip", "skipif", "xfail")):
+                    return True
+        declared = parametrize_values(fn)[1]
+        params = set(param_names(fn))
+        fixtures = params - PLAIN_FIXTURES - declared
+        for n in walk_scope(fn.body):  # type: ignore[attr-defined]
+            value = None
+            targets: List[ast.AST] = []
+            if isinstance(n, ast.Return) and n.value is not None and not (isinstance(n.value, ast.Constant) and n.value.value is None):
+                return True  # a plugin compares what the test returns
+            if isinstance(n, (ast.With, ast.AsyncWith)):
+                for item in n.items:
+                    c = item.context_expr
+                    if (isinstance(c, ast.Name) and c.id in params) or root_name(c) in fixtures or root_name(c) == "pytest":
+                        return True
+                    if item.optional_vars is not None and root_name(c) in fixtures:
+                        targets.append(item.optional_vars)
+                        value = c
+            elif isinstance(n, ast.Assign):
+                targets, value = list(n.targets), n.value
+            elif isinstance(n, (ast.AnnAssign, ast.NamedExpr)) and n.value is not None:
+                targets, value = [n.target], n.value
+            elif isinstance(n, (ast.For, ast.AsyncFor)):
+                targets, value = [n.target], n.iter
+            if value is not None and root_name(value) in fixtures:
+                fixtures |= {x.id for t in targets for x in ast.walk(t) if isinstance(x, ast.Name)}
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and root_name(n.func.value) in fixtures:
+                return True  # a method of a fixture object, or of what it returned, may assert
+            if isinstance(n, ast.Call) and call_name(n) in ("skip", "xfail", "importorskip"):
+                return True
+        text = "%s\n%s\n%s" % (name.rsplit("::", 1)[-1].replace("_", " "), ast.get_docstring(fn) or "", fi.comments(fn))  # type: ignore[arg-type]
+        return bool(NO_FAIL_INTENT.search(text))
+
+    def weak(self, a: ast.Assert, fn: ast.AST, scope: Scope) -> bool:
+        """True for `assert x is not None` where x is the direct result of a call that is not a lookup and is not used again."""
+        t = a.test
+        if isinstance(t, ast.UnaryOp) and isinstance(t.op, ast.Not):
+            c, wanted = t.operand, ast.Is
+        else:
+            c, wanted = t, ast.IsNot
+        if not (isinstance(c, ast.Compare) and len(c.ops) == 1 and isinstance(c.ops[0], wanted)):
             return False
-        params = {a.arg for a in fn.args.args + fn.args.kwonlyargs}  # type: ignore[attr-defined]
-        imported = fi.imported_names - params
-        for n in body_nodes(fn):
-            if isinstance(n, ast.Call):
-                f = n.func
-                if not (isinstance(f, ast.Name) and (f.id in ECHO_WRAPPERS or f.id == "hasattr")):
-                    return False
-            elif isinstance(n, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.Try, ast.Await, ast.Yield)):
-                return False
-        return all(is_echo(a.test, imported) for a in asserts)
+        if not (isinstance(c.comparators[0], ast.Constant) and c.comparators[0].value is None):
+            return False
+        subject = c.left
+        if isinstance(subject, ast.Name):
+            after = end_of(a)
+            if any(isinstance(n, ast.Name) and n.id == subject.id and isinstance(n.ctx, ast.Load) and pos_of(n) > after for n in body_nodes(fn)):
+                return False  # a narrowing before the real use
+            bs = scope.lookup(subject.id, pos_of(subject)) or []
+            calls = [b.expr for b in bs if b.kind == "assign" and isinstance(b.expr, ast.Call)]
+            return len(calls) == len(bs) > 0 and not any(LOOKUP.search(call_name(x)) for x in calls)
+        return isinstance(subject, ast.Call) and not LOOKUP.search(call_name(subject))
 
-
-def body_nodes(fn: ast.AST) -> Iterator[ast.AST]:
-    """Every node of a function body, nested functions included, decorators and defaults excluded."""
-    for stmt in fn.body:  # type: ignore[attr-defined]
-        yield from ast.walk(stmt)
-
-
-def is_not_none(t: ast.AST) -> bool:
-    """`x is not None` (or `not x is None`) where x is a value of the code under test: a regex match, `which` and the like
-    are the check itself, not a weak one."""
-    if isinstance(t, ast.UnaryOp) and isinstance(t.op, ast.Not):
-        c = t.operand
-        ok = isinstance(c, ast.Compare) and len(c.ops) == 1 and isinstance(c.ops[0], ast.Is)
-    else:
-        c = t
-        ok = isinstance(c, ast.Compare) and len(c.ops) == 1 and isinstance(c.ops[0], ast.IsNot)
-    if not ok or not (isinstance(c.comparators[0], ast.Constant) and c.comparators[0].value is None):  # type: ignore[attr-defined]
-        return False
-    subject = c.left  # type: ignore[attr-defined]
-    if isinstance(subject, ast.Call):
-        f = subject.func
-        name = f.id if isinstance(f, ast.Name) else getattr(f, "attr", "")
-        return name not in SELF_CHECKING
-    return True
-
-
-def no_fail_intent(fn: ast.AST, name: str) -> bool:
-    """The test says in its name or docstring that passing means not failing (`..._does_not_raise`, "should not crash")."""
-    doc = ast.get_docstring(fn) or ""  # type: ignore[arg-type]
-    return bool(NO_FAIL_INTENT.search(name.rsplit("::", 1)[-1].replace("_", " ")) or NO_FAIL_INTENT.search(doc))
-
-
-def skipped(fn: ast.AST) -> bool:
-    """A test that skips or xfails itself checks nothing on purpose."""
-    for d in getattr(fn, "decorator_list", []):
-        for n in ast.walk(d):
-            if isinstance(n, ast.Attribute) and n.attr in ("skip", "xfail", "skipif"):
-                return True
-    for n in body_nodes(fn):
-        if isinstance(n, ast.Call):
-            name = n.func.id if isinstance(n.func, ast.Name) else getattr(n.func, "attr", "")
-            if name in ("skip", "xfail", "importorskip"):
-                return True
-    return False
-
-
-def const_attr(e: ast.AST, imported: Set[str]) -> bool:
-    """MODULE.UPPER_NAME (also through set(), sorted(), len() ...) where MODULE is an imported name."""
-    if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in ECHO_WRAPPERS and len(e.args) == 1 and not e.keywords:
-        return const_attr(e.args[0], imported)
-    if isinstance(e, ast.Attribute) and UPPER.match(e.attr):
-        root = e.value
-        while isinstance(root, ast.Attribute):
-            root = root.value
-        return isinstance(root, ast.Name) and root.id in imported
-    return False
-
-
-def literal(e: ast.AST) -> bool:
-    if isinstance(e, ast.Constant):
-        return not isinstance(e.value, type(Ellipsis))
-    if isinstance(e, ast.UnaryOp) and isinstance(e.op, (ast.USub, ast.UAdd)):
-        return isinstance(e.operand, ast.Constant)
-    if isinstance(e, (ast.Tuple, ast.List, ast.Set)):
-        return all(literal(x) for x in e.elts)
-    if isinstance(e, ast.Dict):
-        return all(k is not None and literal(k) for k in e.keys) and all(literal(v) for v in e.values)
-    if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in ("set", "frozenset", "tuple", "list") and len(e.args) == 1:
-        return literal(e.args[0])
-    return False
-
-
-def is_echo(t: ast.AST, imported: Set[str]) -> bool:
-    if isinstance(t, ast.UnaryOp) and isinstance(t.op, ast.Not):
-        c = t.operand
-        return (
-            isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == "hasattr" and len(c.args) == 2
-            and isinstance(c.args[0], ast.Name) and c.args[0].id in imported
-            and isinstance(c.args[1], ast.Constant) and isinstance(c.args[1].value, str)
-        )
-    if isinstance(t, ast.BoolOp):
-        return all(is_echo(v, imported) for v in t.values)
-    if isinstance(t, ast.Compare) and len(t.ops) == 1:
-        left, right, op = t.left, t.comparators[0], t.ops[0]
-        if isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn, ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
-            return (const_attr(left, imported) and literal(right)) or (const_attr(right, imported) and literal(left))
-        if isinstance(op, (ast.Is, ast.IsNot)):
-            return (const_attr(left, imported) and isinstance(right, ast.Constant)) or (
-                const_attr(right, imported) and isinstance(left, ast.Constant)
-            )
-    return False
+    def audit(self, fn: ast.AST, fi: FileInfo, cls: Optional[ast.ClassDef], name: str) -> Optional[str]:
+        asserts = [n for n in body_nodes(fn) if isinstance(n, ast.Assert)]
+        if asserts:
+            scope = fi.test_scope(fn)
+            if not all(self.weak(a, fn, scope) for a in asserts):
+                return None
+            kind = "weak-assert"
+        else:
+            kind = "no-assert"
+        if self.has_check(fn, fi, cls) or self.checked_elsewhere(fn, fi, name):
+            return None
+        if kind == "no-assert" and ("bench" in fi.relpath.lower() or fi.callees(body_nodes(fn)) & fi.refused_callees()):
+            return None  # a benchmark measures; the accepting side of a refuse/accept pair passes by not raising
+        return kind
 
 
 # ----------------------------------------------------------------------------------------------------------------
 # Scan, baseline, CLI
 
 
-def parse_file(path: Path) -> Optional[ast.Module]:
+def parse_file(path: Path, quiet: bool = False) -> Optional[Tuple[ast.Module, List[str]]]:
+    """(tree, lines) of a Python file read as bytes, so a UTF-8 BOM and a PEP 263 coding line are honoured; None with a
+    warning when the file cannot be read or parsed by this interpreter."""
     try:
-        return ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
-    except (SyntaxError, ValueError, UnicodeDecodeError) as e:
-        print("warning: %s not scanned (%s)" % (path, e), file=sys.stderr)
+        raw = path.read_bytes()
+        tree = ast.parse(raw, filename=str(path))
+    except (OSError, SyntaxError, ValueError, RecursionError, MemoryError) as e:
+        if not quiet:
+            print("warning: %s not scanned (%s: %s)" % (path, type(e).__name__, e), file=sys.stderr)
         return None
+    try:
+        encoding = tokenize.detect_encoding(io.BytesIO(raw).readline)[0]
+        lines = raw.decode(encoding, "replace").splitlines()
+    except (SyntaxError, LookupError):
+        lines = []
+    return tree, lines
 
 
-def scan(root: Path, files: Sequence[str], use_git: bool = True) -> List[Finding]:
-    repo = RepoFiles(root, use_git)
-    an = Analyzer(root, repo)
-    out: List[Finding] = []
+class Scan:
+    def __init__(self) -> None:
+        self.findings: List[Finding] = []
+        self.scanned: Set[str] = set()  # files that were parsed
+        self.skipped: Set[Tuple[str, str]] = set()  # (file, test) the scan gave up on
+        self.names: Dict[str, Set[str]] = {}  # file -> test names (`function`, `Class::method`)
+
+
+def scan(root: Path, files: Sequence[str], use_git: bool = True, audit: bool = False) -> Scan:
+    an = Analyzer(root, RepoFiles(root, use_git))
+    out = Scan()
     for rel in files:
-        tree = parse_file(root / rel)
-        if tree is None:
+        parsed = parse_file(root / rel)
+        if parsed is None:
             continue
-        fi = FileInfo(rel, tree, an)
-        an._modules[rel] = fi
-        for name, fn in fi.tests():
-            kinds = an.constant_and_weak(fn, fi, name)
-            for k in kinds:
-                out.append(Finding(rel, name, k))
-            src = an.source_text(fn, fi)
-            if src:
-                out.append(Finding(rel, name, "source-text", "reads %s, line %d" % src))
-            if an.echo(fn, fi):
-                out.append(Finding(rel, name, "echo"))
+        fi = FileInfo(rel, parsed[0], parsed[1])
+        an.modules[rel] = fi
+        out.scanned.add(rel)
+        names = out.names.setdefault(rel, set())
+        for name, fn, cls in fi.tests():
+            names.add(name)
+            try:
+                line = an.constant_assert(fn, fi, cls, name)
+                if line is not None:
+                    out.findings.append(Finding(rel, name, "constant-assert", "line %d" % line))
+                src = an.source_text(fn, fi, cls)
+                if src:
+                    out.findings.append(Finding(rel, name, "source-text", "reads %s, line %d" % src))
+                where = an.echo(fn, fi)
+                if where:
+                    out.findings.append(Finding(rel, name, "echo", where))
+                kind = an.audit(fn, fi, cls, name) if audit else None
+                if kind:
+                    out.findings.append(Finding(rel, name, kind))
+            except RecursionError:
+                out.skipped.add((rel, name))
+                print("warning: %s::%s not analysed (an expression is nested too deeply)" % (rel, name), file=sys.stderr)
     return out
 
 
-def expand(root: Path, patterns: Sequence[str]) -> List[str]:
+def expand(root: Path, patterns: Sequence[str], exclude: Sequence[str] = ()) -> List[str]:
     found: Set[str] = set()
+
+    def add(m: str) -> None:
+        try:
+            found.add(Path(m).resolve().relative_to(root).as_posix())
+        except ValueError:
+            print("warning: %s is outside --root and is skipped" % m, file=sys.stderr)
+
     for pat in patterns:
         p = pat.replace("\\", "/")
+        direct = p if os.path.isabs(p) else os.path.join(str(root), p)
+        if os.path.isfile(direct):  # an existing file is taken as it is: its name may hold `[`, `*` or `?`
+            add(direct)
+            continue
         full = p if os.path.isabs(p) else os.path.join(globmod.escape(str(root)), p)
         for m in globmod.glob(full, recursive=True):
             if os.path.isfile(m):
-                try:
-                    found.add(Path(m).resolve().relative_to(root).as_posix())
-                except ValueError:
-                    print("warning: %s is outside --root and is skipped" % m, file=sys.stderr)
-    return sorted(found)
+                add(m)
+    skip = [re.compile(_glob_regex(x.replace("\\", "/"))) for x in exclude]
+    return sorted(f for f in found if not any(rx.match(f) for rx in skip))
+
+
+def name_matches(entry_name: str, test_name: str) -> bool:
+    """`Class::method` names one test; a bare name also covers the method of that name in every class of the file."""
+    return entry_name == test_name or ("::" not in entry_name and test_name.rsplit("::", 1)[-1] == entry_name)
 
 
 class Entry:
     def __init__(self, test: str, reason: str, kind: Optional[str]) -> None:
         self.test, self.reason, self.kind = test.replace("\\", "/"), reason, kind
         self.path, _, self.name = self.test.partition("::")
+        self.record = kind == MANUAL or kind in AUDIT  # kept for the reader, never required to be flagged
 
     def matches(self, f: Finding) -> bool:
-        if f.path != self.path:
+        if f.path != self.path or not name_matches(self.name, f.name):
             return False
-        if f.name != self.name and f.name.rsplit("::", 1)[-1] != self.name:
-            return False
-        return self.kind is None or self.kind == f.kind
+        return f.kind in BLOCKING if self.kind is None else self.kind == f.kind
 
 
 def load_baseline(path: Path) -> List[Entry]:
@@ -1082,20 +1651,41 @@ def load_baseline(path: Path) -> List[Entry]:
     return out
 
 
+def baseline_problems(root: Path, entries: Sequence[Entry], result: Scan) -> List[str]:
+    problems: List[str] = []
+    blocking = [f for f in result.findings if f.kind in BLOCKING]
+    for e in entries:
+        if not e.reason.strip():
+            problems.append("%s: baseline entry has no reason; write why this test stays" % e.test)
+        if not (root / e.path).is_file():
+            problems.append("%s: stale baseline entry, the file is gone; delete the entry" % e.test)
+            continue
+        if e.path not in result.scanned:
+            continue  # not part of this run, or not parseable by this interpreter: nothing can be said
+        exists = any(name_matches(e.name, n) for n in result.names.get(e.path, ()))
+        if not exists:
+            problems.append("%s: stale baseline entry, the test no longer exists; delete the entry (the baseline only shrinks)" % e.test)
+        elif not e.record and not any(e.matches(f) for f in blocking) and not any(p == e.path and name_matches(e.name, n) for p, n in result.skipped):
+            problems.append("%s: stale baseline entry, the test is no longer flagged; delete the entry (the baseline only shrinks)" % e.test)
+    return problems
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
         except (AttributeError, ValueError):
             pass
     ap = argparse.ArgumentParser(
-        description="Flag tests that cannot fail for a consumer-visible reason (constant asserts, only `is not None`, no assert, "
-        "source text, constant echoes). Output: path::function: kind: fix hint.",
-        epilog="Exit status: 0 clean, 1 findings or baseline problems, 2 usage error. Rules and baseline format: see the module docstring.",
+        description="Flag tests that cannot fail for a consumer-visible reason. Blocking rules: constant-assert, echo, source-text. "
+        "Audit rules (--audit, never fail the check): no-assert, weak-assert. Output: path::function: kind: fix hint.",
+        epilog="Exit status: 0 clean, 1 blocking findings or baseline problems, 2 usage error. Rules and baseline format: see the module docstring.",
     )
     ap.add_argument("globs", nargs="*", help="test files or globs relative to --root (default: %s)" % " ".join(DEFAULT_GLOBS))
     ap.add_argument("--root", default=".", help="repository root (default: the current folder)")
+    ap.add_argument("--exclude", action="append", default=[], metavar="GLOB", help="leave out matching files (repeatable), for example test files that are data for other tests")
     ap.add_argument("--baseline", help="relative to --root; JSON list of {\"test\": \"path::function\", \"reason\": \"...\", \"kind\": optional}")
+    ap.add_argument("--audit", action="store_true", help="also print the audit rules (no-assert, weak-assert); they never change the exit status")
     ap.add_argument("--list", action="store_true", help="print every finding and baseline problem and exit 0")
     ap.add_argument("--no-git", action="store_true", help="find repository files by walking the folder instead of `git ls-files`")
     args = ap.parse_args(argv)
@@ -1104,7 +1694,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not root.is_dir():
         print("error: --root %s is not a folder" % args.root, file=sys.stderr)
         return 2
-    files = expand(root, args.globs or DEFAULT_GLOBS)
+    files = expand(root, args.globs or DEFAULT_GLOBS, args.exclude)
     if not files:
         print("error: no test file matches %s under %s" % (" ".join(args.globs or DEFAULT_GLOBS), root), file=sys.stderr)
         return 2
@@ -1114,51 +1704,42 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(e.code, file=sys.stderr)
         return 2
 
-    findings = scan(root, files, use_git=not args.no_git)
-    scanned = set(files)
-    problems: List[str] = []
-    for e in entries:
-        if not e.reason.strip():
-            problems.append("%s: baseline entry has no reason; write why this test stays" % e.test)
-        if not (root / e.path).is_file():
-            problems.append("%s: stale baseline entry, the file is gone; delete the entry" % e.test)
-        elif e.path in scanned and e.kind == MANUAL:
-            if e.name not in _test_names(root / e.path):
-                problems.append("%s: stale baseline entry, the test no longer exists; delete the entry" % e.test)
-        elif e.path in scanned and not any(e.matches(f) for f in findings):
-            exists = any(
-                f.path == e.path and (f.name == e.name or f.name.rsplit("::", 1)[-1] == e.name) for f in findings
-            ) or e.name in _test_names(root / e.path)
-            why = "is no longer flagged" if exists else "the test no longer exists"
-            problems.append("%s: stale baseline entry, %s; delete the entry (the baseline only shrinks)" % (e.test, why))
+    result = scan(root, files, use_git=not args.no_git, audit=args.audit)
+    blocking = [f for f in result.findings if f.kind in BLOCKING]
+    audit = [f for f in result.findings if f.kind in AUDIT]
+    problems = baseline_problems(root, entries, result)
+
+    def note(f: Finding) -> str:
+        hit = next((e for e in entries if e.matches(f)), None)
+        return "  [baselined: %s]" % hit.reason if hit else ""
+
+    def print_audit() -> None:
+        if args.audit:
+            print("audit only, never fails the check: %d finding(s) to read" % len(audit))
+            for f in audit:
+                print(f.line() + note(f))
 
     if args.list:
-        for f in findings:
-            hit = next((e for e in entries if e.matches(f)), None)
-            print(f.line() + ("  [baselined: %s]" % hit.reason if hit else ""))
+        for f in blocking:
+            print(f.line() + note(f))
         for p in problems:
             print("baseline: " + p)
+        print_audit()
         print("%d finding(s), %d baselined, %d baseline problem(s) in %d file(s)" % (
-            len(findings), sum(1 for f in findings if any(e.matches(f) for e in entries)), len(problems), len(files)))
+            len(blocking), sum(1 for f in blocking if any(e.matches(f) for e in entries)), len(problems), len(files)))
         return 0
 
-    new = [f for f in findings if not any(e.matches(f) for e in entries)]
+    new = [f for f in blocking if not any(e.matches(f) for e in entries)]
     for f in new:
         print(f.line())
     for p in problems:
         print("baseline: " + p)
+    print_audit()
     if new or problems:
         print("%d new finding(s), %d baseline problem(s). Fix the test, or add {\"test\": \"path::function\", \"reason\": \"...\"} "
               "to the baseline when the weak form is a deliberate choice." % (len(new), len(problems)))
         return 1
     return 0
-
-
-def _test_names(path: Path) -> Set[str]:
-    tree = parse_file(path)
-    if tree is None:
-        return set()
-    return {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
 
 if __name__ == "__main__":
