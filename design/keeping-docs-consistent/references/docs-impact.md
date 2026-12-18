@@ -2,6 +2,13 @@
 
 Detail for the "Docs impact" section of SKILL.md. The script is `scripts/docs_impact.py` (`--help` prints the same schema), the starting map is `assets/docs-impact.example.json`, the omp extension is `assets/omp-extension/docs-impact.ts`.
 
+## Overview
+A map (`.agents/docs-impact.json`, owned by the project) says which changed paths make which documents due: rule id, `when` path globs and optional commit types, the documents it `require`s, why, and the `skill` whose procedure updates them. The map only routes; the procedures stay in skills (changelog entry, decision record, routing-table row), so a rule names a skill instead of repeating its steps. Two enforcement points use `scripts/docs_impact.py`:
+- Gate: a `commit-msg` hook (and `range` in pre-push or CI) refuses a commit whose staged paths trigger a rule while none of the required documents changed.
+- Reminder: the omp extension `assets/omp-extension/docs-impact.ts` runs `session` mode at `session_stop`, before the agent reports done, and asks it to continue with the unmet list once per distinct list. It never blocks and fails open.
+
+When the output names a rule: load its `skill`, update the document, run the commit again. If the change really affects no reader-facing document, waive it (next sections); in the final reply, say which rule you judged not to apply and why.
+
 ## The map
 A JSON file the project owns (suggested path `.agents/docs-impact.json`, committed). Unknown keys, a missing `id` or `why`, a rule without `require`/`require_all`, a duplicate id or a bad glob make every mode exit 2 and name the problem; `check-map` validates only.
 
