@@ -4,6 +4,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- writing-selectable-tests: `references/test-value.md`, how to judge whether a test is worth keeping (would a consumer-visible break make it fail?), with a bad and good pair for each weak form (source text of the repository, a constant compared with itself, a name that promises behaviour over a constant check, duplicates, pinned prose, weak asserts) and how to keep a change detector knowingly; and `scripts/check_test_value.py` with its tests, an AST scan that flags only what is certain (`assert True` and always-true tuples, tests whose only assert is `is not None`, tests with no assert and no check, text of a tracked code or config file searched with `in`, `.index`, `.find` or `re`, `MODULE.CONSTANT` compared with a literal in a test that runs no code), prints `path::function: kind: fix hint`, and takes a baseline of `{test, reason}` entries that only shrinks (a finding outside it, an entry without a reason, a stale entry each fail; `--list` prints everything). The adapter template names the baseline, SKILL.md points to both, and the trigger evals gain two positives and a near-miss.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

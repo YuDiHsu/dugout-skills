@@ -9,7 +9,9 @@
     "We have no CI: where should the full test suite run so test selection is never the only gate?",
     "Make our slow test suite quicker on every commit by running only the tests a change can affect.",
     "CI passes but my pre-push hook takes twenty minutes; only test what changed.",
-    "Pre-push runs the whole test suite even when I changed one script; run only the tests that script can affect."
+    "Pre-push runs the whole test suite even when I changed one script; run only the tests that script can affect.",
+    "This test only checks a constant against the same literal; is it worth keeping?",
+    "Find the tests in our suite that grep source code instead of testing behaviour."
   ],
   "should_not_trigger": [
     "Install commit hooks that block secrets and force-push, and tell me why my commit was blocked.",
@@ -17,6 +19,7 @@
     "Pin the Python version, the lock file and the formatter for a new project.",
     "Set up the test runner configuration and one command that runs lint and types for a new project.",
     "Write a new skill for our release procedure with a trigger eval file.",
-    "Review this skill: its description fires on unrelated requests; make it trigger correctly."
+    "Review this skill: its description fires on unrelated requests; make it trigger correctly.",
+    "Add a pre-commit hook that greps the source files for TODO comments and blocks the commit."
   ]
 }

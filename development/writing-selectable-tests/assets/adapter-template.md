@@ -9,6 +9,7 @@ Copy to `.agents/adapters/writing-selectable-tests/adapter.md` in the project an
 ## Commands
 - Test command with the recorder: `<python -m pytest -p select_tests_recorder --select-map <map>, also in the pytest config's addopts>`; runner per marker or group: `<marker/group -> command>`.
 - Map check: `<python <folder>/check_test_map.py --map <map> --opaque-baseline <baseline>>`, run in `<pre-commit on test files, the map and the baseline; CI>`; baseline file `<path, for example tests/wide-baseline.json>`.
+- Test-value check: `<python <folder>/check_test_value.py --baseline <baseline>>` (scripts also in `<folder>`), run in `<pre-commit on test files and the baseline>`; baseline file `<path, for example tests/low_value_baseline.json>`; globs if not `tests/**/test_*.py`: `<globs>`. Every baseline entry has a reason.
 - Selection call per layer: development `<select_tests.py --map <map>>`; what a commit would affect `<--staged>`; push `<--rev {to} --stamp git:full-run.json, via the pre-push hook's --select-command>`.
 
 ## Layers
