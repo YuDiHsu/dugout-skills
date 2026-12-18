@@ -100,6 +100,13 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.run_cli("--check", str(self.tmp / "absent.yml"), "judge-rule").returncode, 1)
 
 
+# Names a project hook reads from the classifier module (references/rules.md, "Project hook"); the entry must keep
+# exporting them, because a hook finds the module by name and cannot import the dc_rules package itself.
+HOOK_API = (
+    "HEREDOC_RE", "SKIP_FIRST", "base", "canon_kind", "load_adapter", "own_cli_text", "python_view", "split_heredocs",
+    "split_segments", "texts_of", "tokenize",
+)
+
 # What a project does: load the file by path under a module name of its own, from another folder, without the
 # scripts folder on sys.path (isolated mode: no script folder, no current folder, no PYTHONPATH).
 LOADER = """
@@ -140,7 +147,7 @@ class LoadByPathTests(unittest.TestCase):
             "print(json.dumps({'decision': out['decision'], 'why': out['reasons'], 'path': before == sys.path,"
             " 'same': sys.modules['generic_danger_classify'] is mod, 'hook_module_count': sum(m.startswith('danger_review_hook_') for m in sys.modules),"
             " 'names': sorted(n for n in ('load_adapter', 'base', 'canon_kind', 'append_log', 'classify', 'grantable', 'judge_pattern',"
-            " 'judge_rule', 'log_entry', 'main', 'redact', 'NOT_PORTABLE_RE', 'load_hook') if not hasattr(mod, n))}))",
+            " 'judge_rule', 'log_entry', 'main', 'redact', 'NOT_PORTABLE_RE', 'load_hook', *" + repr(HOOK_API) + ") if not hasattr(mod, n))}))",
             str(SCRIPTS / "danger_classify.py"), "generic_danger_classify",
         )
         self.assertEqual(res.returncode, 0, res.stderr)

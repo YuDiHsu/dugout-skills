@@ -135,7 +135,7 @@ def _python_stdin(head: str) -> bool:
 OWN_VALUE_FLAGS = {"--root", "--adapter", "--log", "--tool", "--language", "--check"}
 
 
-def _own_cli_text(toks: list[str]) -> bool:
+def own_cli_text(toks: list[str]) -> bool:
     """The segment runs this script's `explain` or `classify`, whose arguments are sample text the script only
     prints a verdict for: `python danger_classify.py --root X explain '<sample command>'`. Any other
     subcommand (`grant` writes the grants file) and any other script keep the normal reading."""

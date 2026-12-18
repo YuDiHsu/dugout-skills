@@ -84,7 +84,7 @@ try:
         HEREDOC_RUNNERS, HOME_FORM_RE, JSON_COMMAND_KEYS, LIST_RE, LIST_WORD_RE, OWN_VALUE_FLAGS, PYTHON_RE,
         PYTHON_STDIN_FLAG_RE, REDIRECT_WORD_RE, SHELLS, SKIP_FIRST, STR_RE, TEXT_FEEDERS, TOK_RE, UV_VALUE_FLAGS,
         WRAPPERS, WRAPPER_FLAG_VALUES, split_heredocs, split_segments, texts_of, tokenize, tool_word, until_operator,
-        without_redirects,
+        without_redirects, own_cli_text,
     )
     from dc_rules.kube import (  # noqa: F401
         CLUSTER_KINDS, DRY_RUN_VALUES, HELM_READ, HELM_VALUE_FLAGS, KIND_ALIAS, KUBE_CLUSTER_VERBS, KUBE_POD_ACCESS,

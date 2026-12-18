@@ -19,7 +19,7 @@ from .grants import GRANTS_NAME, grantable, live_grants
 from .judge import judge_pattern
 from .kube import helm, kube
 from .pyview import python_view
-from .shell import CD_INSIDE_RE, CD_WORDS, SKIP_FIRST, _cd_folder, _cd_target, _heredocs, _own_cli_text, split_segments, texts_of, tokenize, tool_word, until_operator
+from .shell import CD_INSIDE_RE, CD_WORDS, SKIP_FIRST, _cd_folder, _cd_target, _heredocs, own_cli_text, split_segments, texts_of, tokenize, tool_word, until_operator
 from .unknown import unknown_tool
 
 
@@ -98,7 +98,7 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
             # tokenize drops backticks, so a command substitution is looked for in the segment itself
             cwd = None if "`" in seg or (first == "pushd" and target is None) else _cd_folder(target, cwd)
             continue
-        if first in SKIP_FIRST or first.startswith(("print(", "#", "//")) or _own_cli_text(toks0):
+        if first in SKIP_FIRST or first.startswith(("print(", "#", "//")) or own_cli_text(toks0):
             continue
         seg_findings: list[Finding] = []
         code = tool == "eval" or INLINE_CODE_RE.search(seg) is not None
