@@ -115,14 +115,15 @@ class Cli(unittest.TestCase):
 
 
 FAKE_MODEL = '''\
-import json, sys, time
+import json, os, sys, time, uuid
 sys.stdin.reconfigure(encoding="utf-8")
 sys.stdout.reconfigure(encoding="utf-8")
-answers_file, calls_file = sys.argv[1], sys.argv[2]
+answers_file, calls_dir = sys.argv[1], sys.argv[2]
 prompt = sys.argv[3] if len(sys.argv) > 3 else sys.stdin.read()
 request = prompt.split("<request>\\n", 1)[1].split("\\n</request>", 1)[0]
-with open(calls_file, "a", encoding="utf-8") as f:
-    f.write(json.dumps(request, ensure_ascii=False) + "\\n")
+# one file per call: parallel appends to one file can lose a line on Windows
+with open(os.path.join(calls_dir, uuid.uuid4().hex + ".json"), "w", encoding="utf-8") as f:
+    f.write(json.dumps(request, ensure_ascii=False))
 with open(answers_file, encoding="utf-8") as f:
     answer = json.load(f)[request]
 if isinstance(answer, dict):
@@ -178,7 +179,8 @@ class ModelMode(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.root = make_repo(self.tmp / "repo", GOOD)
         (self.tmp / "fake.py").write_text(FAKE_MODEL, encoding="utf-8")
-        self.calls = self.tmp / "calls.txt"
+        self.calls = self.tmp / "calls"
+        self.calls.mkdir()
         self.cache = self.tmp / "cache.json"
 
     def command(self, answers: dict, placeholder: bool = False) -> str:
@@ -188,7 +190,7 @@ class ModelMode(unittest.TestCase):
         return " ".join(parts + (["{prompt}"] if placeholder else []))
 
     def call_count(self) -> int:
-        return len(self.calls.read_text(encoding="utf-8").splitlines()) if self.calls.exists() else 0
+        return len(list(self.calls.iterdir()))
 
     def run_model(self, answers: dict, *args: str, placeholder: bool = False):
         return run_main(self.root, "--model-cmd", self.command(answers, placeholder), "--jobs", "2", *args)
@@ -287,7 +289,8 @@ class ModelMode(unittest.TestCase):
         self.assertIn("gamma-handoff", out)
         self.assertNotIn("alpha-docs", out)
         self.assertIn("recall 1.000 (2/2)", out)
-        self.calls.unlink()
+        for call in self.calls.iterdir():
+            call.unlink()
         code, out, _ = self.run_model(PERFECT, "--limit", "1")
         self.assertEqual(code, 0, out)
         self.assertEqual(self.call_count(), 4)  # gamma's second should_trigger is dropped; the rest are distinct

@@ -61,6 +61,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - PRINCIPLES.md moved to the repository root and applies to every category; scripts discover any top-level category folder.
 
 ### Fixed
+- `scripts/test_check_triggers.py`: the fake model appended every call to one file from parallel processes, and on Windows a line could be lost (`2 != 3` on the Windows CI runner); each call now writes its own file.
 - reviewing-dangerous-commands: after the split into `dc_rules`, a project hook that used the classifier's `_own_cli_text` failed with an AttributeError, and every call the hook saw went to the owner. The helper is public as `own_cli_text`, the names a hook may use are listed in `references/rules.md` ("Project hook") and a test keeps the entry exporting them.
 - `scripts/install.py`, `check_decisions.py` and `generate_open_items.py` failed on Python 3.9 (`Path.write_text(newline=)` exists only from 3.10), although the scripts promise 3.9+; they now write bytes. The same call in six test files is replaced. Found by the new Python 3.9 CI job.
 - reviewing-dangerous-commands: redirections are no longer arguments. `git push origin --delete b 2>&1 | tail -1` was read as deleting branches `b` and `2>&1`, which could never be proven merged; `2>&1`, `2>/dev/null`, `>out`, `>>log`, `&>out`, `<in` and the separated forms (`> out`, `2> err`) and their targets are now left out of the arguments of `git`, `kubectl`, `oc`, `helm` and of the unknown-tool keyword scan (`mytool sync > purge` is no longer a delete word).
