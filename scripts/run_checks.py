@@ -19,8 +19,9 @@ becomes an error annotation.
 
 `--selected` replaces the per-file test steps by one recorded pytest run of the test files a change can affect, chosen by
 the writing-selectable-tests selector from what the tests did when they last ran (needs pytest and coverage; without them
-every test file runs as above). The first run, and any run after a change to a file the map lists in `always_all` or
-after the stamp (7 days, 50 commits) is stale, runs every test file and records the stamp. CI never uses it.
+every test file runs as above). The first run, a run after a change to a file the map lists in `always_all`, and a run
+with a stale stamp and a change that is not documents only (limits: `select_tests.py --help`) run every test file and
+record the stamp. CI never uses it.
 
 Examples:
   python scripts/run_checks.py                  # everything CI does

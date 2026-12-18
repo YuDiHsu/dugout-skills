@@ -12,8 +12,9 @@ removed where a test listed files). A test is selected when:
   - a file it depends on changed, or was deleted, or a directory it listed changed (its own file included);
   - a program it started reads, by the map's `external_reads` or `untraced` rules, something that changed;
   - its last run failed, or its test file has no record (new, or never completed a run).
-The answer is `ALL` when there is no store, the environment fingerprint differs (Python version, recorder version, a
-file matched by the map's `always_all`, the map itself) or the stamp gate says the last whole-suite pass is stale.
+The answer is `ALL` when there is no store, the environment fingerprint differs (Python and recorder version, the
+platform, a file matched by the map's `always_all`, the map itself) or the stamp gate says the last whole-suite pass is
+stale and the change touches a file outside the map's `docs_only`.
 Output is test FILES (a selected file runs whole), one per line, or `ALL`, or nothing when no test needs to run.
 
   python select_tests.py --map tests/test-map.json                 files on disk against the store
@@ -24,8 +25,9 @@ Output is test FILES (a selected file runs whole), one per line, or `ALL`, or no
 Options: --pytest-args (space-joined, `ALL` prints the map's `all_args`), --json, --explain (stderr: why each file),
 --group / --skip-group (map groups), and the stamp gate: --stamp FILE (`git:NAME` is NAME in the git common folder, shared
 by every worktree of a clone), --max-age-days (default 7), --max-commits (default 50), --full-run -- CMD (runs CMD,
-records the stamp when it exits 0 with HEAD and the tracked files unchanged), --record-full-run STATUS [--stamp-rev REV]
-(for a hook that has run the suite itself). Exit 0 for every answer, 2 for a usage error, a bad map or a failed record.
+records the stamp when it exits 0 with HEAD unchanged and the working tree clean), --record-full-run STATUS
+[--stamp-rev REV] (for a hook that has run the suite itself: records only on a clean working tree whose tree is the
+tested commit's). Exit 0 for every answer, 2 for a usage error, a bad map or a failed record.
 
 Map (JSON; unknown keys are an error; paths and globs relative to --root with `/`; `*` stays in a folder, `**` crosses
 folders, a glob without `/` matches at any depth):
@@ -62,7 +64,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-RECORDER_VERSION = 1
+RECORDER_VERSION = 2
 STORE_VERSION = 1
 MAP_KEYS = {
     "version", "test_roots", "test_globs", "test_exclude", "exclude", "always_all", "docs_only", "store", "external_reads",
@@ -315,6 +317,23 @@ def snapshot_blobs(root: Path, source: str, names: Sequence[str]) -> Dict[str, b
 
 
 # ---------------------------------------------------------------------------------- hashes and listings
+def atomic_write(path: Path, text: str) -> None:
+    """Write a UTF-8 file by replacing it; the temporary name is unique, so two runs at once cannot collide (Windows may refuse a replace for a moment)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{os.urandom(6).hex()}.new")
+    tmp.write_bytes(text.encode("utf-8"))
+    for attempt in range(20):
+        try:
+            os.replace(str(tmp), str(path))
+            return
+        except OSError:  # Windows refuses a replace for a moment while another process replaces the same file
+            if attempt == 19 or not tmp.exists():
+                if tmp.exists():
+                    tmp.unlink()
+                raise
+            time.sleep(0.05)
+
+
 def hash_bytes(data: bytes) -> str:
     """Content hash used for every recorded file: CRLF counts as LF, so a checkout with other line endings still matches."""
     return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()[:16]
@@ -371,10 +390,7 @@ class Disk:
     def close(self) -> None:
         if self._dirty:
             try:
-                self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = self.cache_path.with_name(self.cache_path.name + ".new")
-                tmp.write_text(json.dumps({"version": 1, "files": self._cache}), encoding="utf-8")
-                os.replace(str(tmp), str(self.cache_path))
+                atomic_write(self.cache_path, json.dumps({"version": 1, "files": self._cache}))
             except OSError:
                 pass
 
@@ -394,8 +410,26 @@ class Tree:
     def prefetch(self, rels: Iterable[str]) -> None:
         need = [r for r in rels if r not in self._hash]
         blobs = snapshot_blobs(self.root, self.source, need) if need else {}
+        missing = []
         for r in need:
             self._hash[r] = hash_bytes(blobs[r]) if r in blobs else None
+            if r not in blobs:
+                missing.append(r)
+        for r in self._ignored(missing):  # a git-ignored file is in no commit: compare it with the disk
+            try:
+                self._hash[r] = hash_bytes((self.root / r).read_bytes())
+            except OSError:
+                pass
+
+    def _ignored(self, rels: Sequence[str]) -> List[str]:
+        """The paths among `rels` that a .gitignore rule covers and that git does not track."""
+        if not rels:
+            return []
+        done = subprocess.run(
+            ["git", "check-ignore", "-z", "--stdin"], cwd=str(self.root), input="\0".join(rels).encode("utf-8", "surrogateescape") + b"\0",
+            capture_output=True,
+        )
+        return _split_z(done.stdout) if done.returncode == 0 else []
 
     def hash(self, rel: str) -> Optional[str]:
         if rel not in self._hash:
@@ -449,7 +483,7 @@ def python_version() -> str:
 def is_test_file(path: str, cfg: dict) -> bool:
     roots = cfg["test_roots"]
     under = any(r == "" or path == r or path.startswith(r + "/") for r in roots)
-    return under and path.endswith(".py") and matches(path, cfg["test_globs"]) and not matches(path, cfg["test_exclude"])
+    return under and matches(path, cfg["test_globs"]) and not matches(path, cfg["test_exclude"])
 
 
 # ---------------------------------------------------------------------------------------------- store
@@ -466,10 +500,7 @@ def load_store(path: Path) -> Optional[dict]:
 
 
 def write_store(path: Path, store: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".new")
-    tmp.write_text(json.dumps(store, indent=0, separators=(",", ":")), encoding="utf-8")
-    os.replace(str(tmp), str(path))
+    atomic_write(path, json.dumps(store, indent=0, separators=(",", ":")))
 
 
 # ---------------------------------------------------------------------------------------- selection
@@ -491,6 +522,8 @@ def all_reason(cfg: dict, snap, store: Optional[dict], map_rel: str) -> str:
         return f"the store was recorded by recorder version {fp.get('recorder')}, this selector reads {RECORDER_VERSION}"
     if fp.get("python") != python_version():
         return f"the store was recorded with Python {fp.get('python')}, this is {python_version()}: run the selector with the interpreter that runs the tests"
+    if fp.get("platform") != sys.platform:
+        return f"the store was recorded on {fp.get('platform')}, this is {sys.platform}: record again on this platform"
     files = snap.files()
     always = always_files(files, cfg, map_rel)
     snap.prefetch(always)
@@ -592,6 +625,16 @@ def resolve_stamp(root: Path, text: str) -> Path:
     return p if p.is_absolute() else root / p
 
 
+def read_stamp(stamp: Path) -> Tuple[datetime, str, str]:
+    """(when, commit, tree) of a stamp file; raises when it is missing, not JSON or not the shape this script writes."""
+    raw = json.loads(stamp.read_text(encoding="utf-8-sig"))
+    when = datetime.strptime(raw["utc"], STAMP_TIME).replace(tzinfo=timezone.utc)
+    commit, tree = raw["commit"], raw["tree"]
+    if raw.get("version") != STAMP_VERSION or not isinstance(commit, str) or not isinstance(tree, str):
+        raise ValueError("shape")
+    return when, commit, tree
+
+
 def stamp_due(root: Path, stamp: Path, max_days: float, max_commits: int, head: str = "HEAD",
               now: Optional[datetime] = None) -> str:
     """Why a full run is due: '' when the stamp records a whole-suite pass that is recent enough, else the reason.
@@ -601,11 +644,7 @@ def stamp_due(root: Path, stamp: Path, max_days: float, max_commits: int, head: 
     needs no commit count: that content already passed).
     """
     try:
-        raw = json.loads(stamp.read_text(encoding="utf-8-sig"))
-        when = datetime.strptime(raw["utc"], STAMP_TIME).replace(tzinfo=timezone.utc)
-        commit, tree = raw["commit"], raw["tree"]
-        if raw.get("version") != STAMP_VERSION or not isinstance(commit, str) or not isinstance(tree, str):
-            raise ValueError("shape")
+        when, commit, tree = read_stamp(stamp)
     except FileNotFoundError:
         return f"no record of a full run ({stamp} is missing)"
     except (OSError, ValueError, KeyError, TypeError):
@@ -628,21 +667,42 @@ def stamp_due(root: Path, stamp: Path, max_days: float, max_commits: int, head: 
     return ""
 
 
+def changed_since_stamp(root: Path, stamp: Path, source: Optional[str], cfg: dict) -> Optional[List[str]]:
+    """Files outside the map's `docs_only` that differ between the stamped commit and what is being analysed.
+
+    `source` is None for the working tree, ':' for the index, else a revision. None when the stamp names no commit git knows
+    (nothing to compare with: the caller keeps the answer ALL).
+    """
+    try:
+        when, commit, _ = read_stamp(stamp)
+        if (datetime.now(timezone.utc) - when).total_seconds() < -86400:
+            return None
+        _git(root, "cat-file", "-e", f"{commit}^{{commit}}")
+        base = ["diff", "--name-only", "-z", "--no-renames", "--relative"]
+        if source is None:
+            names = _split_z(_git(root, *base, commit)) + _split_z(_git(root, "ls-files", "-z", "--others", "--exclude-standard"))
+        elif source == ":":
+            names = _split_z(_git(root, *base, "--cached", commit))
+        else:
+            names = _split_z(_git(root, *base, commit, source))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+        return None
+    docs = cfg["docs_only"]
+    return [f for f in filter_files(names, cfg["exclude"]) if not (docs and matches(f, docs))]
+
+
 def write_stamp(root: Path, stamp: Path, rev: str, now: Optional[datetime] = None) -> str:
     commit = _git(root, "rev-parse", "--verify", f"{rev}^{{commit}}").decode().strip()
     tree = _git(root, "rev-parse", f"{commit}^{{tree}}").decode().strip()
-    stamp.parent.mkdir(parents=True, exist_ok=True)
     data = {"version": STAMP_VERSION, "utc": (now or datetime.now(timezone.utc)).strftime(STAMP_TIME), "commit": commit, "tree": tree}
-    tmp = stamp.with_name(stamp.name + ".new")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    os.replace(str(tmp), str(stamp))
+    atomic_write(stamp, json.dumps(data, indent=2) + "\n")
     return commit
 
 
-def tracked_state(root: Path) -> Tuple[str, str]:
-    """(HEAD commit, tracked changes as `git status` lists them) for the full-run guard."""
+def tree_state(root: Path) -> Tuple[str, str]:
+    """(HEAD commit, changes as `git status` lists them) for the full-run guard: tracked changes and untracked, not ignored, files."""
     head = _git(root, "rev-parse", "HEAD").decode().strip()
-    status = _git(root, "status", "--porcelain", "--untracked-files=no").decode("utf-8", "replace").strip()
+    status = _git(root, "status", "--porcelain", "--untracked-files=all").decode("utf-8", "replace").strip()
     return head, status
 
 
@@ -652,13 +712,14 @@ def record_full_run(root: Path, stamp: Path, exit_status: int, rev: Optional[str
         print(f"select_tests: the full run exited with {exit_status}: the stamp {stamp} is not refreshed", file=sys.stderr)
         return 1
     try:
-        if rev is None:
-            if tracked_state(root)[1]:
-                print("select_tests: tracked files differ from HEAD, so the pass does not describe a commit: commit or stash first, "
-                      "or name the tested commit with --stamp-rev", file=sys.stderr)
-                return 2
-            rev = "HEAD"
-        commit = write_stamp(root, stamp, rev)
+        if tree_state(root)[1]:
+            print("select_tests: the working tree is not clean (changed or untracked files), so the pass does not describe a commit: "
+                  "commit or stash first", file=sys.stderr)
+            return 2
+        if rev is not None and _git(root, "rev-parse", f"{rev}^{{tree}}").decode().strip() != _git(root, "rev-parse", "HEAD^{tree}").decode().strip():
+            print(f"select_tests: the tests ran on the working tree, which is not the tree of {rev}: nothing recorded", file=sys.stderr)
+            return 2
+        commit = write_stamp(root, stamp, rev or "HEAD")
     except (subprocess.CalledProcessError, OSError) as e:
         print(f"select_tests: cannot record the full run: {e}", file=sys.stderr)
         return 2
@@ -667,12 +728,12 @@ def record_full_run(root: Path, stamp: Path, exit_status: int, rev: Optional[str
 
 
 def full_run(root: Path, stamp: Path, cmd: Sequence[str]) -> int:
-    """Run the whole-suite command and record the stamp only when it exits 0 with HEAD and the tracked files unchanged."""
+    """Run the whole-suite command and record the stamp only when it exits 0 with HEAD unchanged and the working tree clean."""
     if not cmd:
         print("select_tests: --full-run needs a command after it, for example: --full-run -- python -m pytest", file=sys.stderr)
         return 2
     try:
-        before = tracked_state(root)
+        before = tree_state(root)
     except (subprocess.CalledProcessError, OSError) as e:
         print(f"select_tests: cannot read the git state: {e}", file=sys.stderr)
         return 2
@@ -685,12 +746,12 @@ def full_run(root: Path, stamp: Path, cmd: Sequence[str]) -> int:
         print(f"select_tests: the full run exited with {rc}: the stamp {stamp} is not refreshed", file=sys.stderr)
         return rc
     try:
-        after = tracked_state(root)
+        after = tree_state(root)
     except (subprocess.CalledProcessError, OSError) as e:
         print(f"select_tests: cannot read the git state after the run: {e}", file=sys.stderr)
         return 2
     if before != after or before[1]:
-        print("select_tests: HEAD or the tracked files changed (or were not clean) during the run, so the pass does not describe "
+        print("select_tests: HEAD or the working tree changed (or was not clean) during the run, so the pass does not describe "
               "one commit: the stamp is not refreshed", file=sys.stderr)
         return 0
     commit = write_stamp(root, stamp, "HEAD")
@@ -817,7 +878,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if stamp is not None and sel.mode != "all":
         due = stamp_due(root, stamp, args.max_age_days, args.max_commits, args.rev or "HEAD")
         if due:
-            sel.mode, sel.reason, sel.tests, sel.explain = "all", due, [], {}
+            outside = changed_since_stamp(root, stamp, ":" if args.staged else args.rev, cfg)
+            if outside is None or outside:
+                more = f"; first change outside docs_only: {outside[0]}" if outside else ""
+                sel.mode, sel.reason, sel.tests, sel.explain = "all", due + more, [], {}
+            else:
+                sel.warnings.append(f"{due}; the change since then touches only docs_only files, so no full run is forced")
     elapsed = time.perf_counter() - started
     text = render(sel, cfg, args.json, args.pytest_args, elapsed)
     if text:

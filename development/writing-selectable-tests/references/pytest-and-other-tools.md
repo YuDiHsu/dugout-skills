@@ -1,17 +1,17 @@
 # Running the selected set with pytest, and the same idea elsewhere
 
 ## pytest
-- Put the recorder in the pytest options so every run records: `addopts = -p select_tests_recorder --select-map tests/test-map.json` and `pythonpath = tools` in the pytest config (a `pytest.ini` or `pyproject.toml` change then runs everything: list it in `always_all`).
-- Pass the printed paths as arguments, after testing for nothing and for `ALL`:
+- Put the recorder in the pytest options so every run records: `addopts = -p select_tests_recorder --select-map tests/test-map.json` and `pythonpath = tools` in the pytest config (a `pytest.ini` or `pyproject.toml` change then runs everything: list it in `always_all`). `pythonpath` needs pytest 8.4 or later: earlier versions load `-p` plugins before it applies, so put the folder on `PYTHONPATH` instead.
+- Pass the printed paths as arguments, after testing for nothing and for `ALL` (one path per line, so a path with a space survives):
   ```sh
-  args=$(python tools/select_tests.py --map tests/test-map.json --staged --pytest-args)
-  [ -n "$args" ] && python -m pytest $args
+  out=$(python tools/select_tests.py --map tests/test-map.json --staged)
+  case "$out" in "") ;; ALL) python -m pytest ;; *) printf '%s\n' "$out" | tr '\n' '\0' | xargs -0 python -m pytest ;; esac
   ```
-  PowerShell: `$a = python tools/select_tests.py --map tests/test-map.json --staged --pytest-args; if ($a) { python -m pytest ($a -split ' ') }`. For `ALL` the output is the map's `all_args`, so the same call runs everything.
+  PowerShell: `$out = @(python tools/select_tests.py --map tests/test-map.json --staged); if ($out -contains 'ALL') { python -m pytest } elseif ($out.Count) { python -m pytest @out }`. `--pytest-args` prints the same paths on one quoted line for a caller that parses it itself; for `ALL` it prints the map's `all_args`.
 - A whole-suite run that also records the stamp: `python tools/select_tests.py --map tests/test-map.json --stamp git:full-run.json --full-run -- python -m pytest`.
 - Markers combine with the selection (`-m "not slow"` applies to the selected files); `--group NAME` and `--skip-group NAME` filter the selected files by the map's groups. Use markers for what a test needs to run and groups when the file is the unit of cost.
 - Parallel runs: `-n auto` (pytest-xdist) distributes the tests, and the recorder works with it (workers record, the controller writes the store); `--dist loadfile` keeps a file on one worker. Tests must be order-free and independent.
-- A run with `-k`, `-m`, explicit test ids or a deselected test records only the tests that ran; the others keep their entries.
+- A run with `-k`, `-m`, explicit test ids, `-x` or a deselected test records only the tests that ran; the others keep their entries (one leaves the store only when its file was collected whole and the test is gone).
 - A test that passes alone and fails in the full run exposes a hidden dependency between tests; fix the test.
 
 ## Other ecosystems

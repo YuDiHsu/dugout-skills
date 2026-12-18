@@ -6,18 +6,22 @@ keeps new tests from silently selecting more than they need:
 
   1. The map loads (schema errors exit 2) and its globs match something: `test_roots` are folders, and every glob in
      `always_all`, `test_exclude`, `external_reads`, `groups` and the `tests` and `sources` of an `untraced` rule matches at least one
-     file. A glob that matches nothing is a finding (exit 1): a typo there would silently declare nothing.
+     file (`**/conftest.py` is exempt: it guards files that may not exist yet). A glob that matches nothing is a finding
+     (exit 1): a typo there would silently declare nothing. `always_all` must also cover `conftest.py` files: a new or
+     changed conftest reaches every test below it and no test records it as a dependency until it exists.
   2. With a store (the recorded run), it lists the tests that are selected on almost every change because of a program
      the map does not describe (a program with no `external_reads` entry and no "*" entry: it may read the whole
-     repository) or because a process could not be traced (an untraced Python process, a fork). Each entry names the test
-     file and the program, and what to do: describe the program in `external_reads` (globs it reads, `[]` for none), make
-     the test start only traced Python, or declare it in an `untraced` rule.
-  3. `--opaque-baseline FILE` makes (2) a ratchet. The baseline records the current pairs (test file, program or cause)
-     and the current `untraced` rules. The check fails (exit 1) when a pair or an `untraced` rule is not in the baseline,
-     prints the fix, and passes when entries disappear (it notes them). `--update-baseline` rewrites the file: shrinking
-     is always allowed, growing needs the flag, so the growth shows in review. What it protects: a new test that starts
-     an undescribed program, and a broad `untraced` rule, cannot slip in without someone deciding it.
-     Without a store (a fresh clone, CI) there is nothing to measure: the check says so and passes.
+     repository) or because a process could not be traced (an untraced Python process, a fork: per test, also when an
+     `untraced` rule says where the code lives). Each entry names the test and the program, and what to do: describe the
+     program in `external_reads` (globs it reads, `[]` for none), make the test start only traced Python, or declare it
+     in an `untraced` rule. A test file with no record in the store is a finding too: run it once with the recorder
+     (the selector lists it as unrecorded) before it is committed.
+  3. `--opaque-baseline FILE` makes (2) a ratchet. The baseline records the current pairs (test or test file, program or
+     cause), the current `untraced` rules and the programs the map claims read nothing (`external_reads` `[]`: a claim
+     nobody verifies, and the cheapest way to make a wide test pass). The check fails (exit 1) when a pair, an `untraced`
+     rule or an empty-reads claim is not in the baseline, prints the fix, and passes when entries disappear (it notes
+     them). `--update-baseline` rewrites the file: shrinking is always allowed, growing needs the flag, so the growth shows
+     in review. Without a store (a fresh clone, CI) there is nothing to measure: the check says so and passes.
 
 Exit status: 0 nothing to fix, 1 findings or a ratchet violation, 2 usage error or bad map.
 Usage: python check_test_map.py --map tests/test-map.json [--root DIR] [--json] [--opaque-baseline FILE [--update-baseline]]
@@ -35,8 +39,9 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import select_tests as st  # noqa: E402
 
-BASELINE_VERSION = 2
+BASELINE_VERSION = 3
 UNTRACED_CAUSE = "untraced process"
+GUARD_GLOBS = {"**/conftest.py", "conftest.py"}  # kept in always_all for files that may appear later
 
 FIX_PROGRAM = (
     "describe the program in the map's external_reads ({\"%s\": [globs it may read]}, [] when it reads nothing in the "
@@ -62,6 +67,8 @@ def glob_findings(cfg: dict, root: Path) -> List[Finding]:
 
     def nothing(globs: Sequence[str], where: str, pool: Sequence[str] = files) -> None:
         for g in globs:
+            if g in GUARD_GLOBS and where == "always_all":
+                continue
             if not any(st.matches(f, [g]) for f in pool):
                 out.append(Finding("glob-matches-nothing", f"{where}: '{g}' matches no file", "fix the glob or remove it"))
 
@@ -69,6 +76,11 @@ def glob_findings(cfg: dict, root: Path) -> List[Finding]:
         if r and not (root / r).is_dir():
             out.append(Finding("glob-matches-nothing", f"test_roots: '{r}' is not a folder", "fix the folder name"))
     nothing(cfg["always_all"], "always_all")
+    if not st.matches("conftest.py", cfg["always_all"]) or not st.matches("tests/sub/conftest.py", cfg["always_all"]):
+        out.append(Finding(
+            "conftest-not-always-all", "always_all does not cover conftest.py files at every depth",
+            "add \"**/conftest.py\" to always_all: a conftest reaches every test below it, and a new one is recorded by no test",
+        ))
     nothing(cfg["test_exclude"], "test_exclude")
     tests = [f for f in files if st.is_test_file(f, cfg)]
     for name, globs in cfg["groups"].items():
@@ -85,18 +97,24 @@ def wide_pairs(cfg: dict, store: dict) -> Dict[Tuple[str, str], int]:
     """(test file, program or cause) -> how many recorded tests of the file are selected on almost every change because of it."""
     ext = cfg["external_reads"]
     pairs: Dict[Tuple[str, str], int] = {}
-    for rec in store["tests"].values():
+    for nodeid, rec in store["tests"].items():
         f = rec.get("file", "")
         for program in rec.get("programs", ()):
             if program not in ext and "*" not in ext:
                 pairs[(f, program)] = pairs.get((f, program), 0) + 1
-        for w in rec.get("watches", ()):
-            if str(w.get("why", "")).startswith("an untraced process"):
-                pairs[(f, UNTRACED_CAUSE)] = pairs.get((f, UNTRACED_CAUSE), 0) + 1
+        if rec.get("incomplete") or any(str(w.get("why", "")).startswith("an untraced process") for w in rec.get("watches", ())):
+            key = (f, UNTRACED_CAUSE)  # counted whether or not an untraced rule covers the file: a second such test is growth
+            pairs[key] = pairs.get(key, 0) + 1
     return pairs
 
 
-def load_baseline(path: Path) -> Tuple[Set[Tuple[str, str]], List[dict]]:
+def unrecorded_tests(cfg: dict, store: dict, root: Path) -> List[str]:
+    """Test files on disk that no record in the store belongs to."""
+    recorded = {rec.get("file") for rec in store["tests"].values()}
+    return [f for f in st.list_files(root, cfg["exclude"]) if st.is_test_file(f, cfg) and f not in recorded]
+
+
+def load_baseline(path: Path) -> Tuple[Dict[Tuple[str, str], int], List[dict], Set[str]]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except OSError as e:
@@ -106,18 +124,24 @@ def load_baseline(path: Path) -> Tuple[Set[Tuple[str, str]], List[dict]]:
     if not isinstance(raw, dict) or raw.get("version") != BASELINE_VERSION:
         raise st.MapError(f"the baseline {path} is not a version {BASELINE_VERSION} baseline; rewrite it with --update-baseline")
     try:
-        wide = {(e["test"], e["cause"]) for e in raw.get("wide", [])}
+        wide = {(e["test"], e["cause"]): int(e.get("count", 1)) for e in raw.get("wide", [])}
         rules = [r for r in raw.get("untraced_rules", [])]
+        empty = {str(p) for p in raw.get("empty_reads", [])}
     except (KeyError, TypeError):
         raise st.MapError(f"the baseline {path} has an entry of the wrong shape; rewrite it with --update-baseline") from None
-    return wide, rules
+    return wide, rules, empty
+
+
+def empty_reads(cfg: dict) -> List[str]:
+    return sorted(p for p, globs in cfg["external_reads"].items() if not globs)
 
 
 def baseline_state(pairs: Dict[Tuple[str, str], int], cfg: dict) -> dict:
     return {
         "version": BASELINE_VERSION,
-        "wide": [{"test": t, "cause": c} for (t, c) in sorted(pairs)],
+        "wide": [{"test": t, "cause": c, "count": n} for (t, c), n in sorted(pairs.items())],
         "untraced_rules": [{"tests": r["tests"], "sources": r["sources"]} for r in cfg["untraced"]],
+        "empty_reads": empty_reads(cfg),
     }
 
 
@@ -155,31 +179,46 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         notes.append(f"no store at {cfg['store']}: record a full run with the recorder to see which tests make selection wide")
     else:
         pairs = wide_pairs(cfg, store)
+        for f in unrecorded_tests(cfg, store, root):
+            findings.append(Finding(
+                "unrecorded-test", f"{f} has no record in the store",
+                "run it once with the recorder (it is selected as unrecorded: `select_tests.py --map <map> --pytest-args`), then commit",
+            ))
         if args.opaque_baseline is not None:
             baseline_path = args.opaque_baseline if args.opaque_baseline.is_absolute() else root / args.opaque_baseline
             if args.update_baseline:
-                old_wide: Set[Tuple[str, str]] = set()
+                old_wide: Dict[Tuple[str, str], int] = {}
                 try:
-                    old_wide, _ = load_baseline(baseline_path)
+                    old_wide, _, _ = load_baseline(baseline_path)
                 except st.MapError:
                     pass
                 baseline_path.parent.mkdir(parents=True, exist_ok=True)
                 baseline_path.write_bytes((json.dumps(baseline_state(pairs, cfg), indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
-                grew = len(set(pairs) - old_wide)
+                grew = sum(1 for k in pairs if k not in old_wide)
                 notes.append(
                     f"baseline {args.opaque_baseline} written: {len(pairs)} wide test/cause pair(s), {len(cfg['untraced'])} untraced rule(s)"
                     + (f"; {grew} entr{'y' if grew == 1 else 'ies'} added: review them" if grew else "")
                 )
             else:
                 try:
-                    wide, rules = load_baseline(baseline_path)
+                    wide, rules, empty = load_baseline(baseline_path)
                 except st.MapError as e:
                     print(f"check_test_map: {e}", file=sys.stderr)
                     return 2
-                for (t, cause) in sorted(set(pairs) - wide):
-                    fix = FIX_UNTRACED if cause == UNTRACED_CAUSE else FIX_PROGRAM % cause
+                for prog in sorted(set(empty_reads(cfg)) - empty):
                     violations.append(Finding(
-                        "new-wide-test", f"{t} is selected on almost every change because of {'an untraced process' if cause == UNTRACED_CAUSE else 'the program ' + cause}, and is not in the baseline",
+                        "new-empty-reads", f"external_reads says {prog} reads nothing in the repository ([]), and the baseline has no such claim",
+                        f"verify the claim: run {prog} as the tests do and check that it opens no repository file (name the files it may read "
+                        "in the map instead when it does); only then rerun with --update-baseline and let the claim be reviewed",
+                    ))
+                for (t, cause), n in sorted(pairs.items()):
+                    if (t, cause) in wide:
+                        continue
+                    fix = FIX_UNTRACED if cause == UNTRACED_CAUSE else FIX_PROGRAM % cause
+                    what = "an untraced process" if cause == UNTRACED_CAUSE else "the program " + cause
+                    violations.append(Finding(
+                        "new-wide-test",
+                        f"{t} is selected on almost every change because of {what} ({n} test(s)), and is not in the baseline",
                         fix + "; only when the cost is accepted, rerun with --update-baseline and let the growth be reviewed",
                     ))
                 known = [json.dumps(r, sort_keys=True) for r in rules]
@@ -189,7 +228,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                             "new-untraced-rule", f"untraced rule {r['tests']} -> {r['sources']} is not in the baseline",
                             "narrow the rule to the sources the test really runs, or accept it with --update-baseline so the growth is reviewed",
                         ))
-                gone = len(wide - set(pairs))
+                gone = sum(1 for k in wide if k not in pairs)
                 if gone:
                     notes.append(f"the baseline lists {gone} entr{'y' if gone == 1 else 'ies'} that no longer apply: rerun with --update-baseline to shrink it (shrinking is always allowed)")
         elif pairs:

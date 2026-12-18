@@ -20,7 +20,7 @@ Needs from the adapter (template: `assets/adapter-template.md`): the map and sto
 3. What the recorder cannot see (a non-Python program reading files without naming them, a JVM, a container, existence checks, network) is declared in the map: `external_reads` per program, `untraced` rules per test. Details, limits and costs: [references/model.md](references/model.md); map and CLI: [references/map-and-selector.md](references/map-and-selector.md).
 
 ## The layers
-- Development and commit: the selected set. Push and merge: the set the adapter names. The full run is the safety net and the selector is never the only gate; a failure it finds that selection skipped is a recorder, map or test defect to fix, not a reason to run more once.
+- By cost: a commit runs only the fast checks (hooks: lint, format, types, secrets, syntax, the map check; seconds); a push runs the tests the selector picks; the full suite runs where the project chose, below. The selector is never the only gate; a failure it found that selection skipped is a recorder, map or test defect to fix, not a reason to run more once.
 - The selected set is the floor, not the ceiling: run more when a change is cross-cutting, while debugging and before reporting a risky change done. `select_tests.py --explain` says why each file was picked.
 - Where the full run happens is one choice per project, never none:
 
@@ -28,17 +28,17 @@ Needs from the adapter (template: `assets/adapter-template.md`): the map and sto
   | :--- | :--- |
   | has CI | (a) a CI job runs the whole suite on the main branch and on a schedule |
   | works on branches, merges rarely, no CI | (b) the pre-push hook runs the whole suite on pushes to the main branch (`--full-refs` of `guarding-repository`'s hook); a server-side merge bypasses it |
-  | trunk-based (pushes to main), no CI | (c) the stamp gate: `select_tests.py --stamp git:full-run.json` answers `ALL` when the last whole-suite pass is missing, older than N days (default 7) or N commits (default 50); `--full-run -- <command>` runs the suite and records it only after exit 0 on an unchanged commit; plus (d) recommended: a scheduled local full run (cron, Task Scheduler, systemd timer) off-hours |
+  | trunk-based (pushes to main), no CI | (c) the stamp gate: `select_tests.py --stamp git:full-run.json` answers `ALL` when the last whole-suite pass is missing, or older than N days (default 7) or N commits (default 50) and the change touches a file outside `docs_only` (a docs-only change never forces a full run); `--full-run -- <command>` runs the suite and records it only after exit 0 on an unchanged, clean tree; plus (d) recommended: a scheduled local full run (cron, Task Scheduler, systemd timer) off-hours |
 
   Without CI the developer's machine is the only gate: (b) or (c) is required. The release step is the guarantee for tags and releases (it runs the full command): a hook sees only the refs of a push, and a tag on an already pushed commit triggers none.
 
 ## Rules for a selectable test
 1. Tests are independent, order-free, deterministic and hermetic (temp folders, no network unless marked). A selected subset runs in another order; coupling shows when its partner is dropped.
 2. Start Python with `sys.executable` and the inherited environment. Do not strip the environment, add `-I` or `-S`, or fork: the recorder traces children through the environment and cannot see those; the test then depends on the whole repository, or on the `untraced` rule that declares it.
-3. Every external program a test starts (git, docker, node, a shell script) has an `external_reads` entry: the globs it may read, `[]` when it reads nothing from the repository. A program with no entry makes its tests depend on the whole repository (except `docs_only`).
-4. Read a repository file with Python (`open`, `read_text`, `listdir`, `glob`) so it is recorded. An existence check (`os.path.exists`, `stat`) is not seen: list the folder or open the file.
+3. Every external program a test starts (git, docker, node, a shell script) has an `external_reads` entry: the globs it may read. `[]` is a claim that the program reads nothing from the repository, which nothing checks; verify it (run the program as the tests do and look at which repository files it opens) before writing it, and expect it to be reviewed (`check_test_map.py` baselines it). A program with no entry makes its tests depend on the whole repository (except `docs_only`).
+4. Read a repository file with Python (`open`, `read_text`, `listdir`, `glob`, `shutil.copytree`) so it is recorded. An existence check (`os.path.exists`, `stat`), a native reader (pyarrow, a C or Rust extension that opens the file itself) and a test of line endings are not seen: list the folder or open the file from Python, or declare the test in an `untraced` rule.
 5. A heavy resource (a JVM, a database, a cluster) sits behind a fixture and a marker, and the map lists the tests in a group.
-6. One test module per unit, named after it. Keep `conftest.py`, `__init__.py` and shared helpers thin: a conftest change runs everything (`always_all`), and a helper imported by many tests is a dependency of all of them.
+6. One test module per unit, named after it. Keep `conftest.py`, `__init__.py` and shared helpers thin: a conftest change runs everything (`always_all` holds `**/conftest.py`), and a helper imported by many tests is a dependency of all of them, including what it read once and cached for the others (`lru_cache`, a module singleton): that is attributed to the helper's file, not to the conftest.
 7. A file the project reads that no test opens (a build step, a deploy script) is not covered by any test; declare nothing for it, the full run is where it is caught.
 
 ## Scripts
@@ -49,10 +49,10 @@ Python 3.9+, standard library only except the recorder (`coverage`, `pytest`); t
 - Tests, copied with their scripts: `scripts/test_select_tests.py`, `scripts/test_select_tests_recorder.py` (needs pytest and coverage), `scripts/test_check_test_map.py`.
 
 ## Steps
-1. Read the adapter. Copy the three scripts and the recorder into the project's tools folder, add the folder to pytest's `pythonpath`, write the map from `assets/test-map.example.json`, git-ignore the store folder, and put `-p select_tests_recorder --select-map <map>` in the pytest options.
+1. Read the adapter. Copy the three scripts and the recorder into the project's tools folder, add the folder to pytest's `pythonpath` (pytest 8.4 or later; earlier versions need the folder on `PYTHONPATH`, because `-p` loads the plugin before `pythonpath` applies), write the map from `assets/test-map.example.json`, git-ignore the store folder, and put `-p select_tests_recorder --select-map <map>` in the pytest options.
 2. Run the whole suite once (`select_tests.py --stamp git:full-run.json --full-run -- <pytest command>`). Success: the store exists and `select_tests.py --map <map>` prints nothing.
-3. Select: `select_tests.py --map <map> --staged --pytest-args` (commit), `--rev <pushed commit>` (push), no flag for the working tree; `ALL` means run everything, nothing means no test needs to run. Run the printed files with the recorder still on. Feeding other runners: [references/pytest-and-other-tools.md](references/pytest-and-other-tools.md).
-4. Wire it: the selection command in the pre-push hook (`guarding-repository`'s `--select-command`), `check_test_map.py --opaque-baseline <file>` in pre-commit on test files and the map, and the full run chosen in the layers table. Show once that it fires: a stale stamp gives `ALL`, a failed full run leaves the stamp alone.
+3. Select: `select_tests.py --map <map> --pytest-args` (the working tree, while developing), `--staged` (what a commit would affect), `--rev <pushed commit>` (the push hook); `ALL` means run everything, nothing means no test needs to run. Run the printed files with the recorder still on. Feeding other runners: [references/pytest-and-other-tools.md](references/pytest-and-other-tools.md).
+4. Wire it: the selection command in the pre-push hook (`guarding-repository`'s `--select-command`), `check_test_map.py --opaque-baseline <file>` in pre-commit on test files and the map (fast: it reads the store), and the full run chosen in the layers table. Show once that it fires: a stale stamp with a code change gives `ALL`, a failed full run leaves the stamp alone.
 5. A test was missed or run needlessly: `select_tests.py --explain`, then `check_test_map.py`; describe the program, declare the untraced code, or thin the helper. Do not add to the baseline to silence a new wide test; apply the printed fix.
 6. Success: three real changes (code, data, docs only) select the expected files, `ALL` for the always-all files, and the map check exits 0.
 

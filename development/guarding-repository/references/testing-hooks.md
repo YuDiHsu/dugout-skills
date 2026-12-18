@@ -32,7 +32,7 @@ Hooks run only where they are installed and can be skipped by the person committ
 | a `--select-command` that prints a warning line, an unknown path, a line starting with `-`, bytes that are not UTF-8, or `ALL` followed by lines | `full` |
 | a `--select-command` that hangs with a child holding the pipes | `full` after `--select-timeout`, the child killed |
 | a `--after-full-pass` command | runs only after a `full` path whose test command exited 0; a failing or missing command is reported and does not block the push |
-| a push to a ref listed in `--full-refs` (`refs/heads/main`, `refs/tags/**`; the ref comes from `$PRE_COMMIT_REMOTE_BRANCH` or `--remote-ref`) | `full`, whatever changed, with or without a selector; `passed` when the tree already passed |
+| a push to a ref listed in `--full-refs` (`refs/heads/main`; the ref comes from `$PRE_COMMIT_REMOTE_BRANCH` or `--remote-ref`) | `full`, whatever changed, with or without a selector; `passed` when the tree already passed |
 | a zero or missing ref, an unknown commit, a folder that is not a repository, git not found | `full` |
 
 Also prove the recorder: a whole-suite run that passes with nothing skipped records the start tree and a later push of the same content is `passed`; a file edited or added while the run is in progress is not recorded (`record_if_unchanged` returns false); a run with `-m`, `-k`, `--deselect`, `--lf`, a skip, an xfail or an error records nothing; the passed-trees file stays in the git directory and the working tree stays clean.

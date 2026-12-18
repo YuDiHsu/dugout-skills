@@ -94,7 +94,7 @@ def tearDownModule() -> None:
 
 MAP = {
     "test_roots": ["tests"],
-    "always_all": ["uv.lock", "pytest.ini"],
+    "always_all": ["uv.lock", "pytest.ini", "**/conftest.py"],
     "docs_only": ["**/*.md"],
     "groups": {"slow": ["tests/test_slow.py"]},
     "external_reads": {"git": []},
@@ -128,7 +128,7 @@ def write(root: Path, rel: str, text: str) -> None:
 def fingerprint(root: Path, cfg: dict) -> dict:
     files = st.list_files(root, cfg["exclude"])
     return {
-        "recorder": st.RECORDER_VERSION, "python": st.python_version(),
+        "recorder": st.RECORDER_VERSION, "python": st.python_version(), "platform": sys.platform,
         "always": {f: st.hash_bytes((root / f).read_bytes()) for f in st.always_files(files, cfg, "tests/test-map.json")},
     }
 
@@ -141,7 +141,8 @@ def record(root: Path, cfg: dict, tests: Dict[str, dict]) -> None:
     for nodeid, spec in tests.items():
         out[nodeid] = {
             "file": spec["file"], "outcome": spec.get("outcome", "passed"), "programs": spec.get("programs", []),
-            "deps": [[d, st.hash_bytes((root / d).read_bytes())] for d in spec["deps"]],
+            "deps": [[d, st.hash_bytes((root / d).read_bytes())] for d in spec["deps"]] + [[d, None] for d in spec.get("absent", [])],
+            "incomplete": spec.get("incomplete", ""),
             "dirs": [[d, listing.hash(d)] for d in spec.get("dirs", [])],
             "watches": [
                 {"globs": w["globs"], "why": w.get("why", "a program"),
@@ -278,6 +279,19 @@ class SelectionTests(ProjectCase):
         root = self.project(extra={"tests/test_runner.py": "print('runs the others')\n"}, cfg={**MAP, "test_exclude": ["tests/test_runner.py"]})
         self.assertEqual(picked(root), [])
 
+    def test_a_test_file_that_is_not_python_is_selected_while_it_has_no_record(self):
+        cfg = {**MAP, "test_globs": ["test_*.py", "test_*.txt"]}
+        root = self.project(extra={"tests/test_doc.txt": ">>> 1 + 1\n2\n"}, cfg=cfg)
+        self.assertEqual(picked(root), ["tests/test_doc.txt"])
+
+    def test_a_file_that_was_looked_for_and_did_not_exist_selects_the_test_when_it_appears(self):
+        root = self.project(tests={**STORE, "tests/test_a.py::test_a": {**STORE["tests/test_a.py::test_a"], "absent": ["lib/local.py", "conf/local.json"]}})
+        self.assertEqual(picked(root), [])
+        write(root, "lib/unrelated.py", "X = 1\n")
+        self.assertEqual(picked(root), [])
+        write(root, "lib/local.py", "LOCAL = 1\n")
+        self.assertEqual(picked(root), ["tests/test_a.py"])
+
     def test_non_test_python_files_under_the_roots_are_not_tests(self):
         root = self.project(extra={"tests/helpers.py": "X = 1\n", "tests/test_data.json": "{}\n"})
         self.assertEqual(picked(root), [])
@@ -353,7 +367,7 @@ class EnvironmentTests(ProjectCase):
     def test_another_python_or_recorder_version_runs_everything(self):
         root = self.project()
         store = json.loads((root / ".select-tests" / "store.json").read_text(encoding="utf-8"))
-        for key, value in (("python", "2.7"), ("recorder", 999)):
+        for key, value in (("python", "2.7"), ("recorder", 999), ("platform", "other-os")):
             changed = json.loads(json.dumps(store))
             changed["fingerprint"][key] = value
             (root / ".select-tests" / "store.json").write_text(json.dumps(changed), encoding="utf-8")
@@ -429,6 +443,22 @@ class SnapshotTests(GitCase):
         write(root, "conf/list/two.txt", "2\n")
         git(root, "add", "-A")
         self.assertEqual(picked(root, "--staged"), ["tests/test_b.py", "tests/test_n.py"])
+
+    def test_a_git_ignored_dependency_is_compared_with_the_disk_in_every_snapshot(self):
+        root = self.project(use_git=True)
+        write(root, ".gitignore", ".select-tests/\nconf/cache.bin\n")
+        git(root, "commit", "-q", "-am", "ignore the cache")
+        write(root, "conf/cache.bin", "built\n")
+        record(root, st.load_map(root / "tests/test-map.json"), {
+            **STORE, "tests/test_a.py::test_a": {**STORE["tests/test_a.py::test_a"], "deps": ["lib/a.py", "tests/test_a.py", "conf/cache.bin"]},
+        })
+        for args in ((), ("--staged",), ("--rev", "HEAD")):
+            self.assertEqual(picked(root, *args), [], args)  # not "deleted": the file is only absent from the commit
+        write(root, "conf/cache.bin", "rebuilt\n")
+        for args in ((), ("--staged",), ("--rev", "HEAD")):
+            self.assertEqual(picked(root, *args), ["tests/test_a.py"], args)
+        (root / "conf" / "cache.bin").unlink()
+        self.assertEqual(picked(root, "--rev", "HEAD"), ["tests/test_a.py"])
 
     def test_a_bad_revision_runs_everything(self):
         root = self.project(use_git=True)
@@ -507,11 +537,46 @@ class StampGateTests(GitCase):
         self.commit_all()
         self.record()
         self.age(8)
+        self.change()
         self.assertEqual(self.answer(), ["ALL"])
         self.assertIn("older than 7 days", self.reason())
         self.assertNotEqual(self.answer("--max-age-days", "10"), ["ALL"])
         self.age(2)
         self.assertEqual(self.answer("--max-age-days", "1"), ["ALL"])
+
+    def test_a_stale_stamp_forces_a_full_run_only_for_a_change_outside_docs_only(self):
+        write(self.root, "lib/a.py", FILES["lib/a.py"])
+        self.commit_all()
+        self.record()
+        self.age(30)
+        write(self.root, "README.md", "# only the docs changed\n")
+        self.assertEqual(self.answer(), [])  # stale, but nothing outside docs_only differs from the stamped commit
+        self.assertNotIn("ALL", run(self.root, "--stamp", str(self.stamp), "--explain")[2])
+        self.assertIn("only docs_only files", json.loads(run(self.root, "--stamp", str(self.stamp), "--json")[1])["warnings"][0])
+        write(self.root, "lib/unused.py", "X = 1\n")  # a new file outside docs_only
+        self.assertEqual(self.answer(), ["ALL"])
+        self.assertIn("first change outside docs_only: lib/unused.py", self.reason())
+
+    def test_the_docs_only_rule_holds_for_a_commit_and_for_the_index(self):
+        write(self.root, "lib/a.py", FILES["lib/a.py"])
+        self.commit_all()
+        self.record()
+        self.age(30)
+        write(self.root, "README.md", "# docs\n")
+        git(self.root, "add", "-A")
+        self.assertEqual(self.answer("--staged"), [])
+        git(self.root, "commit", "-q", "-m", "docs")
+        self.assertEqual(self.answer("--rev", "HEAD"), [])
+        write(self.root, "conf/x.json", '{"changed": true}\n')
+        git(self.root, "add", "-A")
+        self.assertEqual(self.answer("--staged"), ["ALL"])
+        git(self.root, "commit", "-q", "-m", "data")
+        self.assertEqual(self.answer("--rev", "HEAD"), ["ALL"])
+        self.assertEqual(self.answer("--rev", "HEAD~1"), [])
+
+    def test_a_stale_stamp_with_no_record_to_compare_with_runs_everything_even_for_docs(self):
+        write(self.root, "README.md", "# docs\n")
+        self.assertEqual(self.answer(), ["ALL"])  # the stamp is missing: there is no stamped commit to diff against
 
     def test_too_many_commits_since_the_stamp_run_everything(self):
         self.commit_all()
@@ -554,7 +619,9 @@ class StampGateTests(GitCase):
         before = self.stamp.read_bytes()
         self.assertEqual(self.record(2)[0], 1)
         self.assertEqual(self.stamp.read_bytes(), before)
+        self.change()
         self.assertEqual(self.answer(), ["ALL"])
+        self.commit_all()
         self.assertEqual(self.record()[0], 0)
         self.assertNotEqual(self.answer(), ["ALL"])
 
@@ -565,13 +632,28 @@ class StampGateTests(GitCase):
         self.record()
         self.assertEqual(self.answer(), [])
         self.age(9)
+        write(self.root, "lib/unused.py", "X = 1\n")  # no test depends on it: the selection is empty, the stamp is stale
         self.assertEqual(self.answer(), ["ALL"])
 
     def test_a_pass_is_recorded_only_for_a_commit_that_was_tested(self):
-        code, out, err = self.record()  # the tracked file lib/a.py differs from HEAD
-        self.assertEqual(code, 2)
-        self.assertIn("--stamp-rev", err)
+        for extra in ((), ("--stamp-rev", "HEAD")):  # lib/a.py differs from HEAD: the tests did not run on a commit
+            code, out, err = self.record(0, *extra)
+            self.assertEqual(code, 2)
+            self.assertIn("not clean", err)
         self.assertFalse(self.stamp.exists())
+        self.commit_all()
+        write(self.root, "lib/untracked.py", "X = 1\n")  # an untracked file also changes what the tests ran against
+        self.assertEqual(self.record()[0], 2)
+        self.assertFalse(self.stamp.exists())
+        (self.root / "lib" / "untracked.py").unlink()
+        git(self.root, "commit", "-q", "--allow-empty", "-m", "later")
+        code, out, err = self.record(0, "--stamp-rev", "HEAD~1")  # the clean tree is HEAD's, but HEAD~1 has another commit id and the same tree
+        self.assertEqual(code, 0, err)
+        write(self.root, "lib/b.py", "B = 2\n")
+        git(self.root, "commit", "-q", "-am", "b")
+        code, out, err = self.record(0, "--stamp-rev", "HEAD~1")  # HEAD~1 holds other content than the tree that ran
+        self.assertEqual(code, 2)
+        self.assertIn("not the tree", err)
         self.assertEqual(self.record(0, "--stamp-rev", "HEAD")[0], 0)
         self.assertTrue(self.stamp.exists())
 
@@ -606,6 +688,24 @@ class StampGateTests(GitCase):
         self.assertEqual(st.resolve_stamp(other, "git:full-run.json").resolve(), (common / "full-run.json").resolve())
         git(self.root, "worktree", "remove", "--force", str(other))
 
+    def test_full_run_does_not_describe_a_commit_while_an_untracked_file_is_in_the_tree(self):
+        self.commit_all()
+        write(self.root, "tests/test_untracked.py", "def test_u():\n    pass\n")
+        done = run(self.root, "--stamp", str(self.stamp), "--full-run", "--", sys.executable, "-c", "pass")
+        self.assertEqual(done[0], 0)
+        self.assertFalse(self.stamp.exists())
+        self.assertIn("not refreshed", done[2])
+        (self.root / "tests" / "test_untracked.py").unlink()
+        self.assertEqual(run(self.root, "--stamp", str(self.stamp), "--full-run", "--", sys.executable, "-c", "pass")[0], 0)
+        self.assertTrue(self.stamp.exists())
+
+    def test_full_run_is_refused_when_the_command_changes_the_tree(self):
+        self.commit_all()
+        touch = "open('lib/made_during_the_run.py', 'w', encoding='utf-8').close()"
+        done = run(self.root, "--stamp", str(self.stamp), "--full-run", "--", sys.executable, "-c", touch)
+        self.assertEqual(done[0], 0)
+        self.assertFalse(self.stamp.exists())
+
     def test_full_run_records_only_a_passed_run_of_an_unchanged_commit(self):
         self.commit_all()
         py = sys.executable
@@ -627,6 +727,45 @@ class StampGateTests(GitCase):
         self.assertFalse(self.stamp.exists())
         self.assertEqual(run(self.root, "--stamp", str(self.stamp), "--full-run")[0], 2)
         self.assertEqual(run(self.root, "--full-run", "--", py)[0], 2)
+
+
+class StoreWriteTests(ProjectCase):
+    def test_two_writers_at_once_do_not_collide_on_the_temporary_file(self):
+        import threading
+        from unittest import mock
+
+        root = self.project()
+        path = root / ".select-tests" / "store.json"
+        errors: List[BaseException] = []
+
+        def work(n: int) -> None:
+            try:
+                for i in range(15):
+                    st.write_store(path, {"version": st.STORE_VERSION, "fingerprint": {}, "tests": {f"t{n}-{i}": {}}})
+            except BaseException as e:  # noqa: BLE001 - the test reports whatever a writer hit
+                errors.append(e)
+
+        threads = [threading.Thread(target=work, args=(n,)) for n in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["version"], st.STORE_VERSION)
+        self.assertEqual([p.name for p in path.parent.iterdir() if p.name.endswith(".new")], [])
+        real = os.replace
+        calls = []
+
+        def flaky(src, dst):
+            calls.append(src)
+            if len(calls) < 3:
+                raise PermissionError("another process holds the file")
+            return real(src, dst)
+
+        with mock.patch.object(st.os, "replace", flaky), mock.patch.object(st.time, "sleep", lambda s: None):
+            st.write_store(path, {"version": st.STORE_VERSION, "fingerprint": {}, "tests": {"kept": {}}})
+        self.assertEqual(list(json.loads(path.read_text(encoding="utf-8"))["tests"]), ["kept"])
+        self.assertEqual(len(calls), 3)
 
 
 class CommandLineTests(ProjectCase):

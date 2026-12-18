@@ -18,7 +18,6 @@
   "docs_only": ["**/*.md", "LICENSE"],
   "store": ".select-tests/store.json",
   "external_reads": {
-    "git": [],
     "docker": ["Dockerfile", "docker/**"],
     "bash": ["scripts/**"]
   },

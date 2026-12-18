@@ -423,5 +423,302 @@ class RunTests(unittest.TestCase):
         self.assertIn("tests/test_fork.py", select(root))
 
 
+MINI_INI = "[pytest]\ntestpaths = tests\npythonpath = tools\naddopts = -p select_tests_recorder --select-map tests/test-map.json -p no:cacheprovider\n"
+MINI_MAP = {
+    "test_roots": ["tests"],
+    "always_all": ["pytest.ini", "**/conftest.py", "tools/select_tests*.py"],
+    "docs_only": ["**/*.md"],
+    "external_reads": {"git": [], "sh": [], "cat": []},
+}
+
+
+def mini(files: Dict[str, str], cfg: Optional[dict] = None) -> Path:
+    """A project with only the given files: one recorded run costs about a second."""
+    root = new_temp("select-tests-mini-")
+    for rel, text in {"pytest.ini": MINI_INI, "pkg/__init__.py": "", **files}.items():
+        write(root, rel, text)
+    write(root, "tests/test-map.json", json.dumps(cfg or MINI_MAP))
+    (root / "tools").mkdir()
+    shutil.copyfile(HERE / "select_tests.py", root / "tools" / "select_tests.py")
+    shutil.copyfile(RECORDER, root / "tools" / "select_tests_recorder.py")
+    return root
+
+
+def many_tests(count: int, body: str) -> str:
+    return "".join(f"def test_{i}():\n    {body}\n\n" for i in range(count))
+
+
+@unittest.skipUnless(HAVE, "needs pytest and coverage: pip install pytest coverage")
+class GapTests(unittest.TestCase):
+    """Dependencies a recorder can miss when tests share work, run partly, or run in other processes (one project each)."""
+
+    def mini(self, files: Dict[str, str], cfg: Optional[dict] = None) -> Path:
+        root = mini(files, cfg)
+        self.addCleanup(rmtree, root)
+        return root
+
+    def recorded(self, files: Dict[str, str], cfg: Optional[dict] = None, *args: str) -> Path:
+        root = self.mini(files, cfg)
+        done = run_pytest(root, *args)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return root
+
+    def selected_after(self, root: Path, rel: str, text: str) -> List[str]:
+        path = root / rel
+        saved = path.read_bytes() if path.exists() else None
+        try:
+            write(root, rel, text)
+            return select(root)
+        finally:
+            if saved is None:
+                path.unlink()
+            else:
+                path.write_bytes(saved)
+
+    # -- tests that share work
+    def test_a_result_cached_by_a_helper_still_counts_for_every_test_that_reaches_the_helper(self):
+        helper = (
+            "import functools, json\n_CFG = None\n\n@functools.lru_cache(maxsize=None)\ndef load():\n"
+            "    with open('data/cfg.json', encoding='utf-8') as fh:\n        return json.load(fh)\n\n"
+            "def singleton():\n    global _CFG\n    if _CFG is None:\n        with open('data/single.json', encoding='utf-8') as fh:\n"
+            "            _CFG = json.load(fh)\n    return _CFG\n"
+        )
+        root = self.recorded({
+            "pkg/helper.py": helper, "data/cfg.json": '{"a": 1}\n', "data/single.json": '{"s": 1}\n',
+            "tests/test_a.py": "from pkg import helper\n\ndef test_a():\n    assert helper.load()['a'] == 1\n    assert helper.singleton()['s'] == 1\n",
+            "tests/test_b.py": "from pkg import helper\n\ndef test_b():\n    assert helper.load()['a'] == 1\n    assert helper.singleton()['s'] == 1\n",
+            "tests/test_c.py": "def test_c():\n    pass\n",
+        })
+        self.assertEqual(self.selected_after(root, "data/cfg.json", '{"a": 2}\n'), ["tests/test_a.py", "tests/test_b.py"])
+        self.assertEqual(self.selected_after(root, "data/single.json", '{"s": 2}\n'), ["tests/test_a.py", "tests/test_b.py"])
+
+    def test_a_cached_python_subprocess_result_counts_for_the_tests_that_reach_the_caller(self):
+        helper = (
+            "import functools, subprocess, sys\n\n@functools.lru_cache(maxsize=None)\ndef answer():\n"
+            "    return subprocess.run([sys.executable, 'pkg/worker.py'], capture_output=True, text=True).stdout.strip()\n"
+        )
+        root = self.recorded({
+            "pkg/helper.py": helper, "pkg/worker.py": "print(1)\n",
+            "tests/test_a.py": "from pkg import helper\n\ndef test_a():\n    assert helper.answer() == '1'\n",
+            "tests/test_b.py": "from pkg import helper\n\ndef test_b():\n    assert helper.answer() == '1'\n",
+        })
+        self.assertEqual(self.selected_after(root, "pkg/worker.py", "print(1)  # edited\n"), ["tests/test_a.py", "tests/test_b.py"])
+
+    def test_a_child_is_attributed_to_the_code_that_started_it_and_not_to_its_neighbours(self):
+        root = self.recorded({
+            "pkg/helper.py": "import subprocess, sys\n\ndef run_worker():\n    subprocess.run([sys.executable, 'pkg/worker.py'], check=True)\n",
+            "pkg/helper2.py": (
+                "import subprocess\n\ndef version():\n    try:\n        subprocess.run(['git', '--version'], capture_output=True)\n"
+                "    except OSError:\n        pass\n"
+            ),
+            "pkg/worker.py": "print(1)\n",
+            "tests/test_a.py": "from pkg import helper, helper2\n\ndef test_a():\n    helper.run_worker()\n    helper2.version()\n",
+            "tests/test_b.py": "from pkg import helper2\n\ndef test_b():\n    helper2.version()\n",
+        })
+        tests = store_of(root)["tests"]
+        self.assertEqual([k for k, v in tests.items() if v["incomplete"]], [])
+        self.assertEqual(self.selected_after(root, "pkg/worker.py", "print(1)  # edited\n"), ["tests/test_a.py"])
+
+    def test_a_dependency_rewritten_later_in_the_run_is_selected_afterwards(self):
+        root = self.mini({
+            "pkg/lib.py": "V = 1\n",
+            "tests/test_a_lib.py": "from pkg import lib\n\ndef test_lib():\n    assert lib.V == 1\n",
+            "tests/test_z_rewrites.py": "def test_rewrite():\n    open('pkg/lib.py', 'w', encoding='utf-8').write('V = 2\\n')\n",
+        })
+        self.assertEqual(run_pytest(root).returncode, 0)
+        self.assertIn("tests/test_a_lib.py", select(root))  # it saw V = 1; the file is V = 2 now
+
+    def test_work_done_between_tests_by_a_conftest_hook_counts_for_every_test(self):
+        root = self.recorded({
+            "tests/conftest.py": (
+                "def pytest_sessionstart(session):\n    open('session.txt', encoding='utf-8').read()\n\n"
+                "def pytest_collection_modifyitems(items):\n    open('quarantine.txt', encoding='utf-8').read()\n\n"
+                "def pytest_sessionfinish(session):\n    open('finish.txt', encoding='utf-8').read()\n"
+            ),
+            "session.txt": "s\n", "quarantine.txt": "q\n", "finish.txt": "f\n",
+            "tests/test_a.py": "def test_a():\n    pass\n", "tests/test_b.py": "def test_b():\n    pass\n",
+        })
+        for rel in ("session.txt", "quarantine.txt", "finish.txt"):
+            self.assertEqual(self.selected_after(root, rel, "changed\n"), ["tests/test_a.py", "tests/test_b.py"], rel)
+
+    def test_a_session_fixture_requested_by_name_at_run_time_counts_for_every_test_that_gets_it(self):
+        root = self.recorded({
+            "tests/conftest.py": (
+                "import json, pytest\n\n@pytest.fixture(scope='session')\ndef dyn():\n"
+                "    with open('conf/dyn.json', encoding='utf-8') as fh:\n        return json.load(fh)\n"
+            ),
+            "conf/dyn.json": '{"d": 1}\n',
+            "tests/test_one.py": "def test_one(request):\n    assert request.getfixturevalue('dyn')['d'] == 1\n",
+            "tests/test_two.py": "def test_two(request):\n    assert request.getfixturevalue('dyn')['d'] == 1\n",
+            "tests/test_three.py": "def test_three():\n    pass\n",
+        })
+        self.assertEqual(self.selected_after(root, "conf/dyn.json", '{"d": 2}\n'), ["tests/test_one.py", "tests/test_two.py"])
+
+    # -- runs that cover part of the suite, and tests whose process dies
+    def test_a_partial_run_keeps_the_records_of_the_tests_that_did_not_run(self):
+        pair = "from pkg import a, b\n\ndef test_one():\n    assert a.A\n\ndef test_two():\n    assert b.B\n"
+        root = self.recorded({"pkg/a.py": "A = 1\n", "pkg/b.py": "B = 1\n", "tests/test_pair.py": pair})
+        for args in (("tests/test_pair.py::test_one",), ("-k", "test_one"), ("--deselect", "tests/test_pair.py::test_two"), ("-x", "tests/test_pair.py")):
+            self.assertEqual(run_pytest(root, *args).returncode, 0, args)
+            self.assertIn("tests/test_pair.py::test_two", store_of(root)["tests"], args)
+            self.assertEqual(self.selected_after(root, "pkg/b.py", "B = 2\n"), ["tests/test_pair.py"], args)
+
+    def test_a_test_that_is_gone_from_a_file_collected_whole_leaves_the_store(self):
+        pair = "def test_one():\n    pass\n\ndef test_two():\n    pass\n"
+        root = self.recorded({"tests/test_pair.py": pair})
+        write(root, "tests/test_pair.py", "def test_one():\n    pass\n")
+        self.assertEqual(run_pytest(root).returncode, 0)
+        self.assertEqual(sorted(store_of(root)["tests"]), ["tests/test_pair.py::test_one"])
+
+    @unittest.skipUnless(HAVE_XDIST, "needs pytest-xdist")
+    def test_under_xdist_every_test_of_a_file_is_stored_whatever_the_distribution(self):
+        files = {}
+        for k in range(4):
+            files[f"pkg/m{k}.py"] = f"V = {k}\n"
+            files[f"tests/test_m{k}.py"] = f"from pkg import m{k}\n\n" + many_tests(6, f"assert m{k}.V == {k}")
+        root = self.recorded(files, None, "-n", "4")
+        self.assertEqual(len(store_of(root)["tests"]), 24)
+        for k in range(4):
+            self.assertEqual(self.selected_after(root, f"pkg/m{k}.py", f"V = {k}  # edited\n"), [f"tests/test_m{k}.py"])
+        for dist in ("loadfile", "loadscope", "load"):
+            self.assertEqual(run_pytest(root, "-n", "4", "--dist", dist).returncode, 0)
+            self.assertEqual(len(store_of(root)["tests"]), 24, dist)
+
+    @unittest.skipUnless(HAVE_XDIST, "needs pytest-xdist")
+    def test_a_test_whose_worker_dies_is_stored_as_failed_and_selected_until_it_passes(self):
+        root = self.mini({
+            "tests/test_dies.py": "import os\n\ndef test_dies():\n    os._exit(3)\n",
+            "tests/test_fine.py": "def test_fine():\n    pass\n",
+        })
+        self.assertNotEqual(run_pytest(root, "-n", "2").returncode, 0)
+        tests = store_of(root)["tests"]
+        self.assertEqual(tests["tests/test_dies.py::test_dies"]["outcome"], "failed")
+        self.assertIn("tests/test_dies.py", select(root))
+
+    # -- what a test looked for and did not find, and what it copied
+    def test_a_file_that_was_looked_for_and_did_not_exist_selects_the_test_when_it_is_created(self):
+        root = self.recorded({
+            "tests/test_open.py": (
+                "def test_open():\n    try:\n        open('local.json', encoding='utf-8')\n    except FileNotFoundError:\n        pass\n"
+            ),
+            "tests/test_import.py": (
+                "def test_import():\n    try:\n        import local_settings  # noqa: F401\n    except ImportError:\n        pass\n"
+            ),
+            "tests/test_other.py": "def test_other():\n    pass\n",
+        })
+        self.assertEqual(self.selected_after(root, "local.json", "{}\n"), ["tests/test_open.py"])
+        self.assertEqual(self.selected_after(root, "local_settings.py", "X = 1\n"), ["tests/test_import.py"])
+        self.assertEqual(self.selected_after(root, "unrelated.json", "{}\n"), [])
+
+    def test_a_folder_or_file_copied_with_shutil_counts_as_read(self):
+        root = self.recorded({
+            "fixtures/proj/a.txt": "A\n", "fixtures/one.txt": "1\n", "fixtures/moved.txt": "m\n",
+            "tests/test_tree.py": (
+                "import shutil\n\ndef test_tree(tmp_path):\n    shutil.copytree('fixtures/proj', tmp_path / 'p')\n"
+                "    assert (tmp_path / 'p' / 'a.txt').exists()\n"
+            ),
+            "tests/test_copy2.py": (
+                "import shutil\n\ndef test_copy2(tmp_path):\n    shutil.copy2('fixtures/one.txt', tmp_path / 'x.txt')\n"
+                "    assert (tmp_path / 'x.txt').exists()\n"
+            ),
+        })
+        self.assertEqual(self.selected_after(root, "fixtures/proj/a.txt", "changed\n"), ["tests/test_tree.py"])
+        self.assertEqual(self.selected_after(root, "fixtures/proj/new.txt", "new\n"), ["tests/test_tree.py"])
+        self.assertEqual(self.selected_after(root, "fixtures/one.txt", "changed\n"), ["tests/test_copy2.py"])
+
+    def test_a_folder_named_like_a_test_runner_package_inside_the_repository_is_still_listed(self):
+        root = self.recorded({
+            "app/coverage/__init__.py": "", "app/coverage/first.py": "X = 1\n",
+            "tests/test_regions.py": "import os\n\ndef test_regions():\n    assert 'first.py' in os.listdir('app/coverage')\n",
+        })
+        self.assertEqual(self.selected_after(root, "app/coverage/second.py", "Y = 1\n"), ["tests/test_regions.py"])
+
+    # -- processes
+    def test_the_same_traced_command_twice_does_not_hide_a_process_that_was_not_traced(self):
+        root = self.recorded({
+            "tests/test_spawns.py": (
+                "import subprocess, sys\n\ndef test_spawns():\n    for _ in range(2):\n"
+                "        subprocess.run([sys.executable, '-c', 'pass'], check=True)\n"
+                "    subprocess.run([sys.executable, '-S', '-I', '-c', 'pass'], check=True)\n"
+            ),
+            "tests/test_other.py": "def test_other():\n    pass\n",
+        })
+        self.assertIn("tests/test_spawns.py", self.selected_after(root, "hidden/x.py", "X = 1\n"))
+        self.assertNotIn("tests/test_other.py", select(root))
+        self.assertTrue(store_of(root)["tests"]["tests/test_spawns.py::test_spawns"]["incomplete"])
+
+    def test_the_incomplete_cause_is_stored_per_test_even_when_an_untraced_rule_covers_the_file(self):
+        cfg = {**MINI_MAP, "untraced": [{"tests": ["tests/test_spawns.py"], "sources": ["jvm/**"]}]}
+        root = self.recorded({
+            "jvm/job.scala": "object J\n",
+            "tests/test_spawns.py": "import subprocess, sys\n\ndef test_spawns():\n    subprocess.run([sys.executable, '-S', '-I', '-c', 'pass'], check=True)\n",
+        }, cfg)
+        self.assertTrue(store_of(root)["tests"]["tests/test_spawns.py::test_spawns"]["incomplete"])
+        self.assertEqual(self.selected_after(root, "hidden/x.py", "X = 1\n"), [])  # the rule says where the code lives
+
+    def test_a_file_named_after_a_shell_command_switch_is_a_dependency(self):
+        root = self.recorded({
+            "data/a.txt": "a\n",
+            "tests/test_shell.py": (
+                "import subprocess\n\ndef test_shell():\n    try:\n        subprocess.run(['sh', '-c', 'cat \"$1\"', 'sh', 'data/a.txt'], capture_output=True)\n"
+                "    except OSError:\n        pass\n"
+            ),
+        })
+        self.assertEqual(self.selected_after(root, "data/a.txt", "changed\n"), ["tests/test_shell.py"])
+
+
+class SpawnFactsTests(unittest.TestCase):
+    """What a spawned command line names, without running a project (the recorder is loaded as a module)."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        spec = importlib.util.spec_from_file_location("select_tests_recorder_under_test", RECORDER)
+        assert spec is not None and spec.loader is not None
+        cls.rec = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.rec)
+
+    def setUp(self) -> None:
+        self.root = new_temp("select-tests-facts-")
+        self.addCleanup(rmtree, self.root)
+        write(self.root, "data/a.txt", "a\n")
+        self.rec.Rec.root, self.rec.Rec.root_n = str(self.root), os.path.normcase(str(self.root))
+        self.addCleanup(setattr, self.rec.Rec, "root", None)
+
+    def facts(self, argv: List[str]) -> dict:
+        return self.rec.spawn_facts([{"id": "1", "argv": argv, "cwd": str(self.root)}])
+
+    def test_the_arguments_after_a_windows_shell_switch_are_the_command_line(self):
+        got = self.facts(["cmd", "/c", "type", "data\\a.txt"])
+        self.assertEqual(got["programs"], {"type"})
+        self.assertEqual(got["files"], {"data/a.txt"})
+
+    def test_the_arguments_after_a_posix_shell_script_string_are_scanned_too(self):
+        got = self.facts(["sh", "-c", 'cat "$1"', "sh", "data/a.txt"])
+        self.assertIn("cat", got["programs"])
+        self.assertEqual(got["files"], {"data/a.txt"})
+
+    def test_the_name_of_a_process_is_unique_even_when_the_operating_system_reuses_its_id(self):
+        tags = set()
+        for _ in range(3):
+            done = subprocess.run(
+                [sys.executable, "-c", f"import sys; sys.path.insert(0, {str(RECORDER.parent)!r}); import select_tests_recorder as r; print(r.PROCESS_TAG)"],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            tags.add(done.stdout.strip().split("-", 1)[1])  # the part after the process id
+        self.assertEqual(len(tags), 3)  # a process id alone repeats over a long run and made two children one
+
+    def test_two_identical_commands_count_twice(self):
+        spawn = {"argv": ["python", "-c", "pass"], "cwd": str(self.root)}
+        got = self.rec.spawn_facts([{**spawn, "id": "1"}, {**spawn, "id": "2"}])
+        self.assertEqual(got["expected"], 2)
+        ev = self.rec.Events()
+        ev.spawns.append({**spawn, "id": "1"})
+        other = self.rec.Events()
+        other.spawns.extend([{**spawn, "id": "1"}, {**spawn, "id": "2"}])
+        ev.merge(other)
+        self.assertEqual([s["id"] for s in ev.spawns], ["1", "2"])  # the same spawn seen in two scopes is one spawn
+
+
 if __name__ == "__main__":
     unittest.main()

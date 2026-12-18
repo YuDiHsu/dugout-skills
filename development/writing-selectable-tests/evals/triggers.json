@@ -9,7 +9,7 @@
     "We have no CI: where should the full test suite run so test selection is never the only gate?",
     "Make our slow test suite quicker on every commit by running only the tests a change can affect.",
     "CI passes but my pre-push hook takes twenty minutes; only test what changed.",
-    "Pre-push runs the whole test suite even when I only changed docs; make it smarter."
+    "Pre-push runs the whole test suite even when I changed one script; run only the tests that script can affect."
   ],
   "should_not_trigger": [
     "Install commit hooks that block secrets and force-push, and tell me why my commit was blocked.",

@@ -9,10 +9,10 @@ Copy to `.agents/adapters/writing-selectable-tests/adapter.md` in the project an
 ## Commands
 - Test command with the recorder: `<python -m pytest -p select_tests_recorder --select-map <map>, also in the pytest config's addopts>`; runner per marker or group: `<marker/group -> command>`.
 - Map check: `<python <folder>/check_test_map.py --map <map> --opaque-baseline <baseline>>`, run in `<pre-commit on test files, the map and the baseline; CI>`; baseline file `<path, for example tests/wide-baseline.json>`.
-- Selection call per layer: development `<select_tests.py --map <map>>`; commit `<--staged>`; push `<--rev {to} --stamp git:full-run.json, via the pre-push hook's --select-command>`.
+- Selection call per layer: development `<select_tests.py --map <map>>`; what a commit would affect `<--staged>`; push `<--rev {to} --stamp git:full-run.json, via the pre-push hook's --select-command>`.
 
 ## Layers
-- Set run at commit: `<selected>`; at push: `<selected, or a wider set>`; at merge: `<...>`.
+- Set run at commit: `<none: only the fast checks>`; at push: `<selected, or a wider set>`; at merge: `<...>`.
 - Where the whole suite runs (choose by the table in the skill, The layers; no CI means (b) or (c), never neither): `<(a) CI job and schedule | (b) pre-push --full-refs and the release step | (c) stamp gate: stamp path, --max-age-days, --max-commits, the --full-run command, plus (d) the scheduled local job: command, schedule, who sees a failure>`. The release step runs the full command: `<command>`.
 - Files that always run everything (`always_all`): `<lock files, pytest config, **/conftest.py, the recorder and selector, hook configuration>`.
 

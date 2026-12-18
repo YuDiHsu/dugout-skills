@@ -1,6 +1,6 @@
 # The questionnaire
 
-One form, 6-8 questions, asked after exploration. A question whose answer the repository already shows is not asked: it becomes the preselected default of its own row, or is dropped when the fact is certain (a lock file proves the package manager). Every question has the same three kinds of answer: a recommended default (preselected), another choice or free text, and "Not decided yet".
+One form, the eight questions below (fewer when the repository answers some), asked after exploration. A question whose answer the repository already shows is not asked: it becomes the preselected default of its own row, or is dropped when the fact is certain (a lock file proves the package manager). Every question has the same three kinds of answer: a recommended default (preselected), another choice or free text, and "Not decided yet".
 
 | # | Question | Recommended default | Other choices | The answer feeds |
 | :-- | :--- | :--- | :--- | :--- |
@@ -9,7 +9,7 @@ One form, 6-8 questions, asked after exploration. A question whose answer the re
 | 3 | Which actions cannot be undone? (multi-select) | Deleting data outside git, pushing to the main branch or rewriting shared history, publishing a release or package, printing or rotating secrets, dropping database objects | Add or remove items; "none beyond git" | hard rules, `guarding-repository` hooks, the command reviewer's protected list |
 | 4 | Which agent harnesses read this project? (multi-select) | What exploration found (`.omp/`, `CLAUDE.md`, `.cursor/`, ...); omp when nothing is found | omp, Claude Code, Codex, Cursor, other | instruction-size cap, whether a generated rules file is needed, harness files that only import AGENTS.md |
 | 5 | Commit language and format? | The style of the last commits when it is consistent; else Conventional Commits in English | Another language or format | commit-message hook, `posting-issues-and-prs` titles, changelog language |
-| 6 | Tests before a push, and the time you accept? | Only the tests the changed paths need, within about 1 minute | No pre-push tests; the full suite every push; a different budget | pre-push hook (`guarding-repository`), the test map and selection command (`writing-selectable-tests`), the task entry command |
+| 6 | Which tests run before a push, and the time you accept? (a commit runs only the fast checks) | Only the tests the changed paths need, within about 1 minute | No pre-push tests; the full suite every push; a different budget | pre-push hook (`guarding-repository`), the test map and selection command (`writing-selectable-tests`), the task entry command |
 | 7 | Where does the full suite run, as the safety net behind the selected tests? (the options a to d are defined once, in `writing-selectable-tests`, The layers) | CI config found: (a) CI. No CI found: (c) the stamp gate, plus (d) a scheduled local run | (b) for a project that works on branches and merges rarely; a named CI job or schedule | the `writing-selectable-tests` adapter, the pre-push hook, the scheduler entry |
 | 8 | Will several agents work in one checkout at the same time? | No: each agent in its own worktree | Yes (shared working tree) | snapshot pre-commit (`guarding-repository`), git rules in AGENTS.md |
 

@@ -5,7 +5,7 @@ Run by pre-commit at the pre-push stage (PRE_COMMIT_FROM_REF / PRE_COMMIT_TO_REF
 --from / --to. The changed files are the ones between the two refs. The first path that applies wins:
 
   full    (first) the pushed remote ref matches a --full-refs glob, for example `refs/heads/main` or
-          `refs/tags/**` (pre-commit gives it as $PRE_COMMIT_REMOTE_BRANCH): the whole suite runs, whatever
+          `refs/heads/release` (pre-commit gives it as $PRE_COMMIT_REMOTE_BRANCH): the whole suite runs, whatever
           changed, unless the same content already passed it (`passed`). For projects that merge rarely.
   none    every changed file matches a --docs glob (default `*.md`, `docs/**`): no tests run. Not used when
           --select-command is given: the selector then decides documentation changes too, because its map
@@ -314,7 +314,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--fast-args", default="", metavar="ARGS", help='arguments of the quick run, shell-quoted, e.g. \'-m "not slow"\'; needs --slow-paths')
     ap.add_argument("--command", default=DEFAULT_COMMAND, help=f"test command (default `{DEFAULT_COMMAND}`; a leading `python` is this interpreter)")
     ap.add_argument("--remote-ref", default=os.environ.get("PRE_COMMIT_REMOTE_BRANCH", ""), help="the ref being pushed to (default $PRE_COMMIT_REMOTE_BRANCH)")
-    ap.add_argument("--full-refs", action="append", default=[], metavar="GLOB", help="a push to a ref matching this glob (refs/heads/main, refs/tags/**) runs the whole suite; repeatable")
+    ap.add_argument("--full-refs", action="append", default=[], metavar="GLOB", help="a push to a ref matching this glob (refs/heads/main) runs the whole suite; repeatable")
     ap.add_argument("--select-command", default="", metavar="CMD", help="project test selection, shell-quoted, `{from}` and `{to}` replaced; prints one test path per line, `ALL` for everything (see the head of this file)")
     ap.add_argument("--after-full-pass", default="", metavar="CMD", help="run after a `full` run exits 0, shell-quoted, `{from}` and `{to}` replaced (for example the selector's --record-full-run)")
     ap.add_argument("--select-timeout", type=float, default=SELECT_TIMEOUT, metavar="SECONDS", help=f"give the selection command this long, then run everything (default {SELECT_TIMEOUT:g})")

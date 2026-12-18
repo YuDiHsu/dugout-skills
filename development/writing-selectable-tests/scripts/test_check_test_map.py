@@ -59,7 +59,7 @@ class MapChecks(CheckCase):
 
     def test_globs_that_match_nothing_are_findings(self):
         cfg = {
-            **CFG, "always_all": ["uv.lock", "nothing.lock"], "groups": {"slow": ["tests/nope.py"]},
+            **CFG, "always_all": ["uv.lock", "nothing.lock", "**/conftest.py"], "groups": {"slow": ["tests/nope.py"]},
             "external_reads": {"docker": ["Dockerfile"]},
             "untraced": [{"tests": ["tests/test_a.py"], "sources": ["jvm/**"]}],
         }
@@ -78,6 +78,23 @@ class MapChecks(CheckCase):
         code, out, err = run(root)
         self.assertEqual(code, 1)
         self.assertIn("test_roots: 'missing' is not a folder", out)
+
+    def test_always_all_must_cover_conftest_files_but_the_glob_may_match_none_yet(self):
+        root = self.project(cfg={**CFG, "always_all": ["uv.lock"]})
+        code, out, err = run(root)
+        self.assertEqual(code, 1)
+        self.assertIn("always_all does not cover conftest.py files", out)
+        self.assertIn('"**/conftest.py"', out)
+        code, out, err = run(self.project(cfg={**CFG, "always_all": ["uv.lock", "**/conftest.py"]}))
+        self.assertEqual(code, 0, out)  # there is no conftest.py in the project: the guard glob is exempt from "matches nothing"
+
+    def test_a_test_file_with_no_record_is_a_finding_once_there_is_a_store(self):
+        root = self.project(extra={"tests/test_new.py": "def test_n():\n    pass\n"})
+        code, out, err = run(root)
+        self.assertEqual(code, 1)
+        self.assertIn("tests/test_new.py has no record in the store", out)
+        (root / ".select-tests" / "store.json").unlink()
+        self.assertEqual(run(root)[0], 0)  # a fresh clone or CI has no store: nothing to compare with
 
     def test_a_bad_map_is_a_usage_error(self):
         root = self.project()
@@ -125,23 +142,23 @@ class RatchetTests(CheckCase):
         self.assertEqual(self.baseline(root)[0], 0)
         root = self.project(tests=WIDE)
         self.assertEqual(self.baseline(root, "--update-baseline")[0], 0)
-        self.assertEqual(self.stored(root)["wide"], [{"test": "tests/test_a.py", "cause": "docker"}])
+        self.assertEqual(self.stored(root)["wide"], [{"test": "tests/test_a.py", "cause": "docker", "count": 1}])
         self.assertEqual(self.baseline(root)[0], 0)
         record_untraced = self.project(tests=UNTRACED)
-        write(record_untraced, self.BASELINE, json.dumps({"version": 2, "wide": [], "untraced_rules": []}))
+        write(record_untraced, self.BASELINE, json.dumps({"version": 3, "wide": [], "untraced_rules": [], "empty_reads": ["git"]}))
         code, out, err = self.baseline(record_untraced)
         self.assertEqual(code, 1, out)
         self.assertIn("tests/test_b.py is selected on almost every change because of an untraced process", out)
         self.assertIn("untraced rule", out.replace("`untraced` rule", "untraced rule"))
         self.assertIn("--update-baseline", out)
-        write(record_untraced, self.BASELINE, json.dumps({"version": 2, "wide": [], "untraced_rules": []}))
+        write(record_untraced, self.BASELINE, json.dumps({"version": 3, "wide": [], "untraced_rules": [], "empty_reads": ["git"]}))
         code, out, err = run(self.project(tests=WIDE), "--opaque-baseline", self.BASELINE)  # no baseline file in this project
         self.assertEqual(code, 2)
         self.assertIn("--update-baseline", err)
 
     def test_the_fix_for_a_program_names_the_program(self):
         root = self.project(tests=WIDE)
-        write(root, self.BASELINE, json.dumps({"version": 2, "wide": [], "untraced_rules": []}))
+        write(root, self.BASELINE, json.dumps({"version": 3, "wide": [], "untraced_rules": [], "empty_reads": ["git"]}))
         code, out, err = self.baseline(root)
         self.assertEqual(code, 1)
         self.assertIn('external_reads ({"docker": [globs it may read]}', out)
@@ -150,7 +167,7 @@ class RatchetTests(CheckCase):
         root = self.project(tests=WIDE)
         self.baseline(root, "--update-baseline")
         self.assertEqual(len(self.stored(root)["wide"]), 1)
-        fixed = self.project(cfg={**CFG, "external_reads": {"git": [], "docker": []}}, tests=WIDE)
+        fixed = self.project(cfg={**CFG, "external_reads": {"git": [], "docker": ["Dockerfile"]}}, tests=WIDE, extra={"Dockerfile": "FROM scratch\n"})
         write(fixed, self.BASELINE, json.dumps(self.stored(root)))
         code, out, err = self.baseline(fixed)
         self.assertEqual(code, 0, out)
@@ -161,17 +178,47 @@ class RatchetTests(CheckCase):
 
     def test_growing_the_baseline_takes_the_flag_and_says_so(self):
         root = self.project(tests=WIDE)
-        write(root, self.BASELINE, json.dumps({"version": 2, "wide": [], "untraced_rules": []}))
+        write(root, self.BASELINE, json.dumps({"version": 3, "wide": [], "untraced_rules": [], "empty_reads": ["git"]}))
         self.assertEqual(self.baseline(root)[0], 1)
         code, out, err = self.baseline(root, "--update-baseline")
         self.assertEqual(code, 0, out)
         self.assertIn("1 entry added: review them", out)
         self.assertEqual(self.baseline(root)[0], 0)
 
+    def test_an_untraced_process_counts_per_test_even_when_a_rule_covers_the_file(self):
+        cfg = {**CFG, "untraced": [{"tests": ["tests/test_b.py"], "sources": ["lib/**"]}]}
+        incomplete = {
+            **STORE,
+            "tests/test_b.py::test_b": {**STORE["tests/test_b.py::test_b"], "incomplete": "a Python process was not traced",
+                                        "watches": [{"globs": ["lib/**"], "why": "untraced rule 0"}]},
+        }
+        root = self.project(cfg=cfg, tests=incomplete)
+        write(root, self.BASELINE, json.dumps({"version": 3, "wide": [], "untraced_rules": [{"tests": ["tests/test_b.py"], "sources": ["lib/**"]}], "empty_reads": ["git"]}))
+        code, out, err = self.baseline(root)  # the rule covers the file, yet the untraced process has to be accepted on its own
+        self.assertEqual(code, 1, out)
+        self.assertIn("tests/test_b.py is selected on almost every change because of an untraced process (1 test(s))", out)
+        self.assertEqual(self.baseline(root, "--update-baseline")[0], 0)
+        self.assertEqual(self.stored(root)["wide"], [{"test": "tests/test_b.py", "cause": "untraced process", "count": 1}])
+        self.assertEqual(self.baseline(root)[0], 0)
+
+    def test_a_new_claim_that_a_program_reads_nothing_needs_the_baseline_flag(self):
+        root = self.project()
+        self.assertEqual(self.baseline(root, "--update-baseline")[0], 0)
+        self.assertEqual(self.stored(root)["empty_reads"], ["git"])
+        wider = self.project(cfg={**CFG, "external_reads": {"git": [], "docker": []}})
+        write(wider, self.BASELINE, json.dumps(self.stored(root)))
+        code, out, err = self.baseline(wider)
+        self.assertEqual(code, 1)
+        self.assertIn("external_reads says docker reads nothing in the repository", out)
+        self.assertIn("verify the claim", out)
+        self.assertEqual(self.baseline(wider, "--update-baseline")[0], 0)
+        self.assertEqual(self.stored(wider)["empty_reads"], ["docker", "git"])
+        self.assertEqual(self.baseline(wider)[0], 0)
+
     def test_a_new_untraced_rule_must_be_accepted_like_a_wide_test(self):
         cfg = {**CFG, "untraced": [{"tests": ["tests/test_a.py"], "sources": ["lib/**"]}]}
         root = self.project(cfg=cfg)
-        write(root, self.BASELINE, json.dumps({"version": 2, "wide": [], "untraced_rules": []}))
+        write(root, self.BASELINE, json.dumps({"version": 3, "wide": [], "untraced_rules": [], "empty_reads": ["git"]}))
         code, out, err = self.baseline(root)
         self.assertEqual(code, 1)
         self.assertIn("untraced rule ['tests/test_a.py'] -> ['lib/**'] is not in the baseline", out)

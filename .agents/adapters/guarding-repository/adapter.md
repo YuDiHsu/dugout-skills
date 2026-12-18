@@ -11,7 +11,7 @@
 - Licences permitted: not applicable; the approver for any future exception is the owner.
 - Server-side protection on `main` (set 2026-12-18, owner asked for everything in the review to be done): the three CI checks `checks (ubuntu-latest, Python 3.13)`, `checks (windows-latest, Python 3.13)` and `checks (ubuntu-24.04, Python 3.9)` are required before a merge; force-push and deletion of `main` are refused; admins are not enforced. Renaming a CI job means updating the required checks (`gh api repos/YuDiHsu/package-skills/branches/main/protection`).
 - Snapshot hooks: not used; each agent commits in its own worktree (`AGENTS.md`).
-- Pre-push tests: `python scripts/run_checks.py --jobs 4 --selected` runs every check and, of the tests, the files the `writing-selectable-tests` selector picks from the recorded run (the first run, an `always_all` change or a stale stamp runs all of them); CI is the full run. No documentation or slow-path selection.
+- Pre-push tests: `python scripts/run_checks.py --jobs 4 --selected` runs every check and, of the tests, the files the `writing-selectable-tests` selector picks from the recorded run (the first run, an `always_all` change or a stale stamp with a code change runs all of them); CI is the full run. No documentation or slow-path selection.
 
 ## Checks
 - `uvx pre-commit run --all-files` (fast hooks); everything CI runs: `python scripts/run_checks.py`; hook script tests: `scripts/run_checks.py` runs `development/guarding-repository/scripts/test_*.py`.

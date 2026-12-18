@@ -16,6 +16,7 @@
   "always_all": [
     "scripts/run_checks.py",
     "scripts/validate.py",
+    "**/conftest.py",
     ".agents/adapters/writing-selectable-tests/test-map.json",
     "development/writing-selectable-tests/assets/select_tests_recorder.py",
     "development/writing-selectable-tests/scripts/select_tests.py"
@@ -28,6 +29,7 @@
     "git": [],
     "pre-commit": [],
     "sh": [],
+    "cat": [],
     "docker": [],
     "node": [
       "development/reviewing-dangerous-commands/**"
