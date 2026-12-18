@@ -234,12 +234,13 @@ def _under(a: str) -> Optional[str]:
 _ORIGIN: Dict[str, Optional[str]] = {}
 
 
-def _origin() -> Optional[str]:
-    """The repository .py file whose code is running (the innermost repository frame), or None."""
+def _origins() -> List[str]:
+    """Every repository .py file with a frame on the call stack, innermost first: each of them did the work, directly or by calling."""
+    out: List[str] = []
     try:
         f = sys._getframe(1)
     except ValueError:
-        return None
+        return out
     while f is not None:
         name = f.f_code.co_filename
         if name in _ORIGIN:
@@ -251,10 +252,10 @@ def _origin() -> Optional[str]:
             if rel is not None and rel.rsplit("/", 1)[-1] in ("select_tests_recorder.py", "_st_rec_boot.py", "conftest.py"):
                 rel = None
             _ORIGIN[name] = rel
-        if rel is not None:
-            return rel
+        if rel is not None and rel not in out:
+            out.append(rel)
         f = f.f_back
-    return None
+    return out
 
 
 _REPO_FILE: Dict[str, bool] = {}
@@ -287,12 +288,15 @@ def _scopes() -> List[Events]:
     return Rec.stack
 
 
-def _record(add) -> None:
-    """Apply `add(events)` to every open scope and to the events of the repository file whose code caused it."""
-    for ev in _scopes():
+def _record(add, any_caller: bool = False) -> None:
+    """Apply `add(events)` to every open scope and to the events of each repository file on the call stack.
+
+    A read of a repository file counts whoever made it (`any_caller`): a plugin outside the repository that reads a file between
+    tests changes what the tests do. Listings and programs started by the runner and its plugins do not (they have their own).
+    """
+    for ev in (Rec.stack if any_caller else _scopes()):
         add(ev)
-    origin = _origin()
-    if origin:
+    for origin in _origins():
         add(Rec.file_events.setdefault(origin, Events()))
 
 
@@ -347,9 +351,9 @@ def _on_open(a: tuple) -> None:
         for ev in Rec.stack:
             ev.loads.add(rel)
     elif write:
-        _record(lambda ev: ev.writes.add(rel))
+        _record(lambda ev: ev.writes.add(rel), True)
     else:
-        _record(lambda ev: ev.opens.add(rel))
+        _record(lambda ev: ev.opens.add(rel), True)
 
 
 def _on_list(a: tuple) -> None:
@@ -403,7 +407,7 @@ def _on_tree(a: tuple) -> None:
         _record(lambda ev: ev.trees.add(rel))
     else:
         note_first(rel)
-        _record(lambda ev: ev.opens.add(rel))
+        _record(lambda ev: ev.opens.add(rel), True)
 
 
 def _on_archive(a: tuple) -> None:  # shutil.make_archive(base_name, format, root_dir, base_dir)
@@ -415,7 +419,7 @@ def _on_unpack(a: tuple) -> None:  # shutil.unpack_archive(filename, extract_dir
     rel = rel_of(a[0]) if a else None
     if rel:
         note_first(rel)
-        _record(lambda ev: ev.opens.add(rel))
+        _record(lambda ev: ev.opens.add(rel), True)
 
 
 def _spawn(argv: List[str], cwd: Optional[str], internal: bool = False) -> None:
@@ -431,12 +435,12 @@ def _spawn(argv: List[str], cwd: Optional[str], internal: bool = False) -> None:
     rec = {"id": rid, "argv": argv, "cwd": folder}
     if internal:
         rec["internal"] = True
-    origin = _origin()
-    if origin:
-        rec["origin"] = origin
+    origins = _origins()
+    if origins:
+        rec["origins"] = origins
     for ev in _scopes():
         ev.spawns.append(rec)
-    if origin:
+    for origin in origins:
         Rec.file_events.setdefault(origin, Events()).spawns.append(rec)
 
 
@@ -552,7 +556,7 @@ def _on_sqlite(a: tuple) -> None:
     rel = rel_of(a[0])
     if rel:
         note_first(rel)
-        _record(lambda ev: ev.opens.add(rel))
+        _record(lambda ev: ev.opens.add(rel), True)
 
 
 HANDLERS = {
@@ -599,6 +603,11 @@ def _traced(call, importer_file: object, absname: Optional[str], fromlist: Itera
     except ImportError as exc:
         _missing_import(getattr(exc, "name", None) or absname)
         raise
+    if absname and fromlist:  # `from app import local_settings`: `app` imports, the name is no attribute and no submodule (a file added later)
+        members = getattr(result, "__dict__", {})
+        for n in fromlist:
+            if isinstance(n, str) and n != "*" and n not in members and f"{absname}.{n}" not in sys.modules:
+                _missing_import(f"{absname}.{n}")
     try:
         imported: List[str] = []
         for n in names:
@@ -627,6 +636,14 @@ def _missing_import(name: Optional[str]) -> None:
         return
     rels = name.replace(".", "/")
     found: Set[str] = set()
+    parent = sys.modules.get(name.rpartition(".")[0]) if "." in name else None
+    leaf = name.rpartition(".")[2]
+    for entry in (list(getattr(parent, "__path__", ())) if parent is not None else []):  # the folders of the package it would join
+        for cand in (f"{leaf}.py", f"{leaf}/__init__.py"):
+            path = os.path.join(str(entry), *cand.split("/"))
+            r = rel_of(path)
+            if r and not os.path.exists(path):
+                found.add(r)
     for entry in list(sys.path):
         base = os.getcwd() if entry == "" else entry
         for cand in (f"{rels}.py", f"{rels}/__init__.py"):
@@ -679,7 +696,7 @@ def _copy2(src, dst, *, follow_symlinks=True):  # type: ignore[no-untyped-def]
             rel = rel_of(src)
             if rel:
                 note_first(rel)
-                _record(lambda ev: ev.opens.add(rel))
+                _record(lambda ev: ev.opens.add(rel), True)
         except Exception:
             pass
     return _orig_copy2(src, dst, follow_symlinks=follow_symlinks)
@@ -1065,6 +1082,8 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
             self.collect: Dict[str, Events] = {}
             self.fixtures: Dict[int, Events] = {}
             self.dynamic: Dict[str, list] = {}
+            self.modules: Dict[str, tuple] = {}
+            self.xdist_controller = False
             self.partials: Dict[str, tuple] = {}
             self.outcomes: Dict[str, str] = {}
             self.seen: Set[str] = set()  # every test id collected, before -k, -m and --deselect took some out
@@ -1122,7 +1141,10 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
             direct = {s["id"]: s for s in ev.spawns if s["id"].startswith(PROCESS_TAG + ":")}
             for parent, part in parts.items():
                 rec = direct.get(parent)
-                origins = {rec["origin"]} if rec is not None and rec.get("origin") else {s["origin"] for s in direct.values() if s.get("origin")}
+                if rec is not None and rec.get("origins"):
+                    origins = set(rec["origins"])
+                else:
+                    origins = {o for s in direct.values() for o in s.get("origins", ())}
                 for origin in origins:
                     Rec.file_events.setdefault(origin, Events()).merge(part)
             self._scope.pop()
@@ -1163,8 +1185,13 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                 self.results_dir = tempfile.mkdtemp(prefix="st-res-")
                 os.environ[ENV_RESULTS] = self.results_dir
                 self.owns_results = True
-            if self.is_worker or not config.pluginmanager.has_plugin("dsession"):  # an xdist controller runs no test: its workers must not inherit a traced environment
+            if self.is_worker or not config.pluginmanager.has_plugin("dsession"):
                 self._open_idle()
+            else:  # an xdist controller runs no test and its workers must not inherit a traced environment, but what its hooks read counts
+                self.xdist_controller = True
+                Rec.stack.append(self.idle)
+                self.idle_on = True
+                Rec.idle = self.idle
             if self.is_worker:
                 return
             Rec.muted += 1
@@ -1191,11 +1218,18 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
         def pytest_make_collect_report(self, collector):  # type: ignore[no-untyped-def]
             key = _key("c_", collector.nodeid)
             ev = self._push(key)
+            failed = False
             try:
-                yield
+                outcome = yield
+                try:
+                    failed = bool(outcome.get_result().failed)
+                except BaseException:  # the collector raised: the module is broken until it collects again
+                    failed = True
             finally:
                 self._pop(ev, key)
                 self.collect.setdefault(collector.nodeid, Events()).merge(ev)
+                if isinstance(collector, pytest.Module):  # a module that collects no test (importorskip, an error) still has dependencies
+                    self.modules[collector.nodeid] = (self._item_rel(collector), [n.nodeid for n in collector.listchain()], failed)
 
         @hookimpl(tryfirst=True, hookwrapper=True)
         def pytest_collection_modifyitems(self, session, config, items):  # type: ignore[no-untyped-def]
@@ -1332,7 +1366,8 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                 h = hash_file(p)
                 first = Rec.first.get(p)
                 if first is not None and first != h:
-                    h = first  # the file was rewritten during the run: the test saw the older content
+                    deps.append([p, first, h])  # rewritten during the run: the test saw the first content; the store picks one
+                    continue
                 if h is None:
                     h = total.child_files.get(p)
                 if h is None and p not in attempted:
@@ -1366,6 +1401,23 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                         records[nodeid] = self._assemble(test_rel, total)
                     except Exception as exc:
                         sys.stderr.write(f"select_tests_recorder: cannot record {nodeid}: {exc!r}\n")
+                files_with_items = {self._nodeid_file(n) for n in self.seen} | {rel for rel, _ in self.partials.values()}
+                for nodeid, (rel, chain, failed) in self.modules.items():
+                    if rel and rel not in files_with_items:  # collected, no item: its collection decides, so it needs a record
+                        total = Events()
+                        total.merge(self.startup)
+                        for node in chain:
+                            total.merge(self.collect.get(node, Events()))
+                        try:
+                            records[nodeid] = self._assemble(rel, total)
+                            records[nodeid]["outcome"] = "failed" if failed else "passed"
+                        except Exception as exc:
+                            sys.stderr.write(f"select_tests_recorder: cannot record {nodeid}: {exc!r}\n")
+                controller_record = None
+                if self.xdist_controller:
+                    first = Events()
+                    first.merge(self.startup)
+                    controller_record = self._assemble(None, first)
                 if self.is_worker:
                     name = os.environ.get("PYTEST_XDIST_WORKER", "worker")
                     if self.results_dir:
@@ -1374,7 +1426,7 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                             json.dump({"records": records, "seen": sorted(self.seen)}, fh)
                         os.replace(path + ".tmp", path)
                 elif not getattr(self.config.option, "collectonly", False):
-                    self._write_store(records)
+                    self._write_store(records, controller_record)
             except Exception as exc:
                 sys.stderr.write(f"select_tests_recorder: cannot write the store: {exc!r}\n")
             finally:
@@ -1397,7 +1449,7 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                         out.add(r)
             return out
 
-        def _write_store(self, local: Dict[str, dict]) -> None:
+        def _write_store(self, local: Dict[str, dict], controller_record: Optional[dict] = None) -> None:
             st = self.st
             records = dict(local)
             seen = set(self.seen)
@@ -1408,6 +1460,13 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                             data = json.load(fh)
                         records.update(data["records"])
                         seen.update(data.get("seen", ()))
+            if controller_record is not None:  # what the xdist controller read at start-up and between tests belongs to every test
+                for rec in records.values():
+                    have = {d[0] for d in rec["deps"]}
+                    rec["deps"] = rec["deps"] + [d for d in controller_record["deps"] if d[0] not in have]
+                    for key in ("dirs", "programs", "folders"):
+                        rec[key] = sorted(set(rec[key]) | set(controller_record[key]))
+                    rec["incomplete"] = rec["incomplete"] or controller_record["incomplete"]
             for nodeid, outcome in self.outcomes.items():  # a test whose process died has a report but no record
                 if nodeid not in records:
                     f = self._nodeid_file(nodeid)
@@ -1439,10 +1498,13 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                     continue
                 file = canon(file) or file
                 deps = []
-                for p, h in rec["deps"]:
+                for entry in rec["deps"]:
+                    p, h = entry[0], entry[1]
                     c = canon(p) or p
                     if self.cfg["exclude"] and st.matches(c, self.cfg["exclude"]):
                         continue
+                    if len(entry) > 2 and c not in fileset:  # rewritten during the run and not part of the repository (ignored, generated): the next run starts from what this one left
+                        h = entry[2]
                     deps.append([c, h])
                 watches = []
                 ext = self.cfg["external_reads"]
@@ -1469,7 +1531,7 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                     seen_globs.add(k)
                     final_watches.append({"globs": w["globs"], "why": w["why"], "hash": watch(w["globs"])})
                 new[nodeid] = {
-                    "file": file, "outcome": self.outcomes.get(nodeid, "passed"), "deps": deps,
+                    "file": file, "outcome": rec.get("outcome") or self.outcomes.get(nodeid, "passed"), "deps": deps,
                     "dirs": [[d, listing.hash(d)] for d in rec["dirs"]], "watches": final_watches, "programs": rec["programs"],
                     "incomplete": rec["incomplete"],
                 }
@@ -1479,6 +1541,8 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
             if old is not None and old["fingerprint"] == self.fingerprint:
                 collected = {self._nodeid_file(n) for n in seen}
                 partial = self._partial_files()
+                if getattr(self.config.option, "lf", False):  # --lf filters at collection and reports nothing deselected
+                    partial = partial | collected
                 for k, v in old["tests"].items():
                     f = v.get("file")
                     if f not in fileset or k in new:

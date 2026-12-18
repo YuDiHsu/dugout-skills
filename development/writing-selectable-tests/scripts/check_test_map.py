@@ -20,7 +20,8 @@ keeps new tests from silently selecting more than they need:
      cause), the current `untraced` rules and the programs the map claims read nothing (`external_reads` `[]`: a claim
      nobody verifies, and the cheapest way to make a wide test pass). The check fails (exit 1) when a pair, an `untraced`
      rule or an empty-reads claim is not in the baseline, prints the fix, and passes when entries disappear (it notes
-     them). `--update-baseline` rewrites the file: shrinking is always allowed, growing needs the flag, so the growth shows
+     them). The count of tests per entry is compared too: a further test that starts an untraced process, or one more test
+     in a file that already has one, needs the flag. `--update-baseline` rewrites the file: shrinking is always allowed, growing needs the flag, so the growth shows
      in review. Without a store (a fresh clone, CI) there is nothing to measure: the check says so and passes.
 
 Exit status: 0 nothing to fix, 1 findings or a ratchet violation, 2 usage error or bad map.
@@ -194,7 +195,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     pass
                 baseline_path.parent.mkdir(parents=True, exist_ok=True)
                 baseline_path.write_bytes((json.dumps(baseline_state(pairs, cfg), indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
-                grew = sum(1 for k in pairs if k not in old_wide)
+                grew = sum(1 for k, n in pairs.items() if n > old_wide.get(k, 0))
                 notes.append(
                     f"baseline {args.opaque_baseline} written: {len(pairs)} wide test/cause pair(s), {len(cfg['untraced'])} untraced rule(s)"
                     + (f"; {grew} entr{'y' if grew == 1 else 'ies'} added: review them" if grew else "")
@@ -212,13 +213,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         "in the map instead when it does); only then rerun with --update-baseline and let the claim be reviewed",
                     ))
                 for (t, cause), n in sorted(pairs.items()):
-                    if (t, cause) in wide:
+                    allowed = wide.get((t, cause), 0)
+                    if n <= allowed:
                         continue
                     fix = FIX_UNTRACED if cause == UNTRACED_CAUSE else FIX_PROGRAM % cause
                     what = "an untraced process" if cause == UNTRACED_CAUSE else "the program " + cause
                     violations.append(Finding(
                         "new-wide-test",
-                        f"{t} is selected on almost every change because of {what} ({n} test(s)), and is not in the baseline",
+                        f"{t} has {n} test(s) selected on almost every change because of {what}, and the baseline allows {allowed}",
                         fix + "; only when the cost is accepted, rerun with --update-baseline and let the growth be reviewed",
                     ))
                 known = [json.dumps(r, sort_keys=True) for r in rules]
@@ -228,7 +230,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                             "new-untraced-rule", f"untraced rule {r['tests']} -> {r['sources']} is not in the baseline",
                             "narrow the rule to the sources the test really runs, or accept it with --update-baseline so the growth is reviewed",
                         ))
-                gone = sum(1 for k in wide if k not in pairs)
+                gone = sum(1 for k, n in wide.items() if pairs.get(k, 0) < n)
                 if gone:
                     notes.append(f"the baseline lists {gone} entr{'y' if gone == 1 else 'ies'} that no longer apply: rerun with --update-baseline to shrink it (shrinking is always allowed)")
         elif pairs:

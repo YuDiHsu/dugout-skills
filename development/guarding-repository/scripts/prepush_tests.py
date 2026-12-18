@@ -16,11 +16,10 @@ Run by pre-commit at the pre-push stage (PRE_COMMIT_FROM_REF / PRE_COMMIT_TO_REF
           selection command is the hook point for a project's own test selection (for example the
           `select_tests.py` of the writing-selectable-tests skill, copied into the project): it is run in the
           repository folder with `{from}` and `{to}` replaced by the pushed range. Write it as a shell-like
-          line (on Windows the backslashes of paths are kept; a leading `python` is this interpreter) or as a
-          JSON list of arguments. Contract, anything else is `full`: stdout is UTF-8 and holds either the
-          first line `ALL` (run everything), no output (no test needs to run), or one existing test path per
-          line (a `path::node` id is accepted), exit status 0, within --select-timeout (the whole process
-          tree is killed after it). It comes after `passed` and before `fast`.
+          line (a leading `python` is this interpreter) or as a JSON list of arguments. What the command may print
+          and when the hook falls back to `full` (any other answer, a failure, --select-timeout) is written once,
+          in the writing-selectable-tests skill, references/map-and-selector.md, "Hook contract". It comes after
+          `passed` and before `fast`.
   fast    --fast-args is given and no changed file matches a --slow-paths glob: run the command with them.
   full    anything else, and every case where the range cannot be computed (git error, missing or all-zero
           ref, new branch): run the whole command. After a `full` run that exits 0, --after-full-pass runs a

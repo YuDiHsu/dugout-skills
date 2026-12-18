@@ -14,12 +14,12 @@
     {
       "test": "development/writing-selectable-tests/scripts/test_select_tests_recorder.py",
       "cause": "untraced process",
-      "count": 53
+      "count": 54
     },
     {
       "test": "scripts/test_check_triggers.py",
       "cause": "untraced process",
-      "count": 23
+      "count": 3
     }
   ],
   "untraced_rules": [

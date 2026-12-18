@@ -11,7 +11,7 @@
 - A whole-suite run that also records the stamp: `python tools/select_tests.py --map tests/test-map.json --stamp git:full-run.json --full-run -- python -m pytest`.
 - Markers combine with the selection (`-m "not slow"` applies to the selected files); `--group NAME` and `--skip-group NAME` filter the selected files by the map's groups. Use markers for what a test needs to run and groups when the file is the unit of cost.
 - Parallel runs: `-n auto` (pytest-xdist) distributes the tests, and the recorder works with it (workers record, the controller writes the store); `--dist loadfile` keeps a file on one worker. Tests must be order-free and independent.
-- A run with `-k`, `-m`, explicit test ids, `-x` or a deselected test records only the tests that ran; the others keep their entries (one leaves the store only when its file was collected whole and the test is gone).
+- A run with `-k`, `-m`, explicit test ids, `-x`, `--lf` or a deselected test records only the tests that ran; the others keep their entries (one leaves the store only when its file was collected whole by a run without `--lf` and the test is gone).
 - A test that passes alone and fails in the full run exposes a hidden dependency between tests; fix the test.
 
 ## Other ecosystems

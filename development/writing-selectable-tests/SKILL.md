@@ -16,7 +16,7 @@ Needs from the adapter (template: `assets/adapter-template.md`): the map and sto
 
 ## How it works
 1. The recorder (`assets/select_tests_recorder.py`, a pytest plugin that needs `coverage`) records for every test, in the test process and in each Python process the test starts, the repository files that ran, were imported, opened for reading or listed, and every program started with its arguments. Run it on every test run; a full run rewrites the store, a selected run updates the tests it ran.
-2. The selector (`scripts/select_tests.py`, standard library) compares the recorded content hashes with the files now (disk, `--staged` index or `--rev` commit) and prints the test files whose record no longer matches, plus failed, new and unrecorded ones. It prints `ALL` with no store, a changed environment fingerprint (Python version, files the map lists in `always_all`, the map) or a stale stamp.
+2. The selector (`scripts/select_tests.py`, standard library) compares the recorded content hashes with the files now (disk, `--staged` index or `--rev` commit) and prints the test files whose record no longer matches, plus failed, new and unrecorded ones. It prints `ALL` with no store, a changed environment fingerprint (Python version, operating system, files the map lists in `always_all`, the map) or a stale stamp when the change touches a file outside `docs_only`.
 3. What the recorder cannot see (a non-Python program reading files without naming them, a JVM, a container, existence checks, network) is declared in the map: `external_reads` per program, `untraced` rules per test. Details, limits and costs: [references/model.md](references/model.md); map and CLI: [references/map-and-selector.md](references/map-and-selector.md).
 
 ## The layers
@@ -58,7 +58,7 @@ Python 3.9+, standard library only except the recorder (`coverage`, `pytest`); t
 
 ## Rules
 - Do not edit the map to make a failing selection pass; fix the declaration that was wrong.
-- Only the whole-suite command records a stamp (`--full-run`, or `--record-full-run` with its exit status); a partial or failed run never does.
+- Only the whole-suite command records a stamp (`--full-run`, or `--record-full-run` with its exit status); a partial or failed run never does. The selector cannot check that the command after `--full-run` runs the whole suite: it trusts it, so keep that command the same one CI runs.
 - Never remove a test to shorten a run; split by marker or group.
 
 ## Report back

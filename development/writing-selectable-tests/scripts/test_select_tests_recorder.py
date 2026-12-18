@@ -21,7 +21,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Sequence, Set
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -147,8 +147,8 @@ def project(files: Optional[Dict[str, str]] = None, cfg: Optional[dict] = None, 
     return root
 
 
-def run_pytest(root: Path, *args: str, record: bool = True) -> subprocess.CompletedProcess:
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(root), str(root / "tools")]), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
+def run_pytest(root: Path, *args: str, record: bool = True, extra_path: Sequence[str] = ()) -> subprocess.CompletedProcess:
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(root), str(root / "tools"), *extra_path]), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
     for name in ("SELECT_TESTS_RECORD", "PYTHONWARNDEFAULTENCODING", "PYTHONWARNINGS"):  # third-party code is not held to our encoding rule
         env.pop(name, None)
     return subprocess.run(
@@ -519,6 +519,53 @@ class GapTests(unittest.TestCase):
         self.assertEqual([k for k, v in tests.items() if v["incomplete"]], [])
         self.assertEqual(self.selected_after(root, "pkg/worker.py", "print(1)  # edited\n"), ["tests/test_a.py"])
 
+    def test_a_result_cached_through_a_callback_counts_for_every_test_that_reaches_the_cache(self):
+        files = {
+            "pkg/cache.py": "_C = {}\n\ndef get(key, loader):\n    if key not in _C:\n        _C[key] = loader()\n    return _C[key]\n",
+            "data/cfg.json": '{"a": 1}\n',
+        }
+        for name in ("a", "b"):
+            files[f"tests/test_{name}.py"] = (
+                f"from pkg import cache\n\ndef test_{name}():\n    cache.get('cfg', lambda: open('data/cfg.json', encoding='utf-8').read())\n"
+            )
+        root = self.recorded(files)
+        self.assertEqual(self.selected_after(root, "data/cfg.json", '{"a": 2}\n'), ["tests/test_a.py", "tests/test_b.py"])
+
+    def test_a_file_the_run_generates_and_rewrites_does_not_select_its_readers_forever(self):
+        if not has_git():
+            self.skipTest("needs git")
+        files = {
+            "build/gen.txt": "0\n",
+            "tests/test_a_reads.py": "def test_reads():\n    open('build/gen.txt', encoding='utf-8').read()\n",
+            "tests/test_b_writes.py": (
+                "import time\n\ndef test_writes():\n    open('build/gen.txt', 'w', encoding='utf-8').write(str(time.time_ns()))\n"
+            ),
+            "tests/test_c_reads.py": "def test_reads_again():\n    open('build/gen.txt', encoding='utf-8').read()\n",
+            ".gitignore": "build/\n.select-tests/\n__pycache__/\n",
+        }
+        root = self.mini(files)
+        git(root, "init", "-q")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "base")
+        for _ in range(2):
+            self.assertEqual(run_pytest(root).returncode, 0)
+            self.assertEqual(select(root), [])  # the generated file is an output of the run, not an input that changed
+
+    def test_a_file_tracked_by_git_that_a_test_rewrites_is_still_selected_afterwards(self):
+        if not has_git():
+            self.skipTest("needs git")
+        root = self.mini({
+            "pkg/lib.py": "V = 1\n",
+            "tests/test_a_lib.py": "from pkg import lib\n\ndef test_lib():\n    assert lib.V == 1\n",
+            "tests/test_z_rewrites.py": "def test_rewrite():\n    open('pkg/lib.py', 'w', encoding='utf-8').write('V = 2\\n')\n",
+            ".gitignore": ".select-tests/\n__pycache__/\n",
+        })
+        git(root, "init", "-q")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "base")
+        self.assertEqual(run_pytest(root).returncode, 0)
+        self.assertIn("tests/test_a_lib.py", select(root))
+
     def test_a_dependency_rewritten_later_in_the_run_is_selected_afterwards(self):
         root = self.mini({
             "pkg/lib.py": "V = 1\n",
@@ -562,6 +609,19 @@ class GapTests(unittest.TestCase):
             self.assertEqual(run_pytest(root, *args).returncode, 0, args)
             self.assertIn("tests/test_pair.py::test_two", store_of(root)["tests"], args)
             self.assertEqual(self.selected_after(root, "pkg/b.py", "B = 2\n"), ["tests/test_pair.py"], args)
+
+    def test_a_last_failed_run_keeps_the_records_of_the_tests_it_did_not_collect(self):
+        pair = "from pkg import a, b\n\ndef test_one():\n    assert a.A == 1\n\ndef test_two():\n    assert b.B\n"
+        root = self.recorded({
+            "pytest.ini": MINI_INI.replace(" -p no:cacheprovider", ""), "pkg/a.py": "A = 1\n", "pkg/b.py": "B = 1\n", "tests/test_pair.py": pair,
+        })
+        write(root, "pkg/a.py", "A = 2\n")
+        self.assertEqual(run_pytest(root).returncode, 1)
+        write(root, "pkg/a.py", "A = 1\n")
+        done = run_pytest(root, "--lf")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("tests/test_pair.py::test_two", store_of(root)["tests"])  # --lf collects only the failed test and reports no deselection
+        self.assertEqual(self.selected_after(root, "pkg/b.py", "B = 2\n"), ["tests/test_pair.py"])
 
     def test_a_test_that_is_gone_from_a_file_collected_whole_leaves_the_store(self):
         pair = "def test_one():\n    pass\n\ndef test_two():\n    pass\n"
@@ -609,6 +669,55 @@ class GapTests(unittest.TestCase):
         self.assertEqual(self.selected_after(root, "local.json", "{}\n"), ["tests/test_open.py"])
         self.assertEqual(self.selected_after(root, "local_settings.py", "X = 1\n"), ["tests/test_import.py"])
         self.assertEqual(self.selected_after(root, "unrelated.json", "{}\n"), [])
+
+    def test_a_submodule_that_a_from_import_did_not_find_selects_the_test_when_it_is_created(self):
+        root = self.recorded({
+            "app/__init__.py": "",
+            "app/mod.py": "try:\n    from . import local2\nexcept ImportError:\n    local2 = None\n",
+            "tests/test_absolute.py": "def test_absolute():\n    try:\n        from app import local_settings  # noqa: F401\n    except ImportError:\n        pass\n",
+            "tests/test_relative.py": "def test_relative():\n    from app import mod  # noqa: F401\n",
+        })
+        self.assertEqual(self.selected_after(root, "app/local_settings.py", "X = 1\n"), ["tests/test_absolute.py"])
+        self.assertEqual(self.selected_after(root, "app/local2/__init__.py", "X = 1\n"), ["tests/test_relative.py"])
+
+    def test_a_plugin_outside_the_repository_that_reads_a_file_between_tests_counts(self):
+        plugins = new_temp("select-tests-plugin-")
+        self.addCleanup(rmtree, plugins)
+        write(plugins, "extplug.py", "def pytest_collection_modifyitems(items):\n    open('quarantine.txt', encoding='utf-8').read()\n")
+        ini = MINI_INI.replace("-p select_tests_recorder", "-p extplug -p select_tests_recorder")
+        root = self.mini({
+            "pytest.ini": ini, "quarantine.txt": "q\n",
+            "tests/test_a.py": "def test_a():\n    pass\n", "tests/test_b.py": "def test_b():\n    pass\n",
+        })
+        done = run_pytest(root, extra_path=[str(plugins)])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.selected_after(root, "quarantine.txt", "changed\n"), ["tests/test_a.py", "tests/test_b.py"])
+
+    def test_a_module_that_collects_no_test_still_has_a_record_and_its_dependencies(self):
+        root = self.recorded({
+            "tests/test_skipped.py": "import pytest\n\npytest.importorskip('no_such_package_xyz')\n\ndef test_x():\n    pass\n",
+            "tests/test_other.py": "def test_other():\n    pass\n",
+        })
+        self.assertIn("tests/test_skipped.py", {r["file"] for r in store_of(root)["tests"].values()})
+        self.assertEqual(select(root), [])
+        out = subprocess.run(
+            [sys.executable, str(HERE / "check_test_map.py"), "--root", str(root), "--map", "tests/test-map.json"], capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertEqual(self.selected_after(root, "no_such_package_xyz.py", "X = 1\n"), ["tests/test_skipped.py"])
+
+    @unittest.skipUnless(HAVE_XDIST, "needs pytest-xdist")
+    def test_what_the_xdist_controller_reads_at_start_up_counts_for_every_test(self):
+        root = self.recorded({
+            "tests/conftest.py": (
+                "def pytest_configure(config):\n    if not hasattr(config, 'workerinput'):\n        open('session.txt', encoding='utf-8').read()\n\n"
+                "def pytest_configure_node(node):\n    open('node.txt', encoding='utf-8').read()\n"
+            ),
+            "session.txt": "s\n", "node.txt": "n\n",
+            "tests/test_a.py": "def test_a():\n    pass\n", "tests/test_b.py": "def test_b():\n    pass\n",
+        }, None, "-n", "2")
+        for rel in ("session.txt", "node.txt"):
+            self.assertEqual(self.selected_after(root, rel, "changed\n"), ["tests/test_a.py", "tests/test_b.py"], rel)
 
     def test_a_folder_or_file_copied_with_shutil_counts_as_read(self):
         root = self.recorded({

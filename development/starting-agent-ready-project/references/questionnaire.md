@@ -1,6 +1,6 @@
 # The questionnaire
 
-One form, the eight questions below (fewer when the repository answers some), asked after exploration. A question whose answer the repository already shows is not asked: it becomes the preselected default of its own row, or is dropped when the fact is certain (a lock file proves the package manager). Every question has the same three kinds of answer: a recommended default (preselected), another choice or free text, and "Not decided yet".
+One form, the eight questions below (fewer when the repository answers some; one more only for a blocking fact that cannot be read, see below), asked after exploration. A question whose answer the repository already shows is not asked: it becomes the preselected default of its own row, or is dropped when the fact is certain (a lock file proves the package manager). Every question has the same three kinds of answer: a recommended default (preselected), another choice or free text, and "Not decided yet".
 
 | # | Question | Recommended default | Other choices | The answer feeds |
 | :-- | :--- | :--- | :--- | :--- |

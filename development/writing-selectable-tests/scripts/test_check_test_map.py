@@ -148,7 +148,7 @@ class RatchetTests(CheckCase):
         write(record_untraced, self.BASELINE, json.dumps({"version": 3, "wide": [], "untraced_rules": [], "empty_reads": ["git"]}))
         code, out, err = self.baseline(record_untraced)
         self.assertEqual(code, 1, out)
-        self.assertIn("tests/test_b.py is selected on almost every change because of an untraced process", out)
+        self.assertIn("tests/test_b.py has 1 test(s) selected on almost every change because of an untraced process", out)
         self.assertIn("untraced rule", out.replace("`untraced` rule", "untraced rule"))
         self.assertIn("--update-baseline", out)
         write(record_untraced, self.BASELINE, json.dumps({"version": 3, "wide": [], "untraced_rules": [], "empty_reads": ["git"]}))
@@ -196,10 +196,18 @@ class RatchetTests(CheckCase):
         write(root, self.BASELINE, json.dumps({"version": 3, "wide": [], "untraced_rules": [{"tests": ["tests/test_b.py"], "sources": ["lib/**"]}], "empty_reads": ["git"]}))
         code, out, err = self.baseline(root)  # the rule covers the file, yet the untraced process has to be accepted on its own
         self.assertEqual(code, 1, out)
-        self.assertIn("tests/test_b.py is selected on almost every change because of an untraced process (1 test(s))", out)
+        self.assertIn("tests/test_b.py has 1 test(s) selected on almost every change because of an untraced process, and the baseline allows 0", out)
         self.assertEqual(self.baseline(root, "--update-baseline")[0], 0)
         self.assertEqual(self.stored(root)["wide"], [{"test": "tests/test_b.py", "cause": "untraced process", "count": 1}])
         self.assertEqual(self.baseline(root)[0], 0)
+        second = {**incomplete, "tests/test_b.py::test_b2": {**incomplete["tests/test_b.py::test_b"], "incomplete": "-S -I child"}}
+        grown = self.project(cfg=cfg, tests=second)
+        write(grown, self.BASELINE, json.dumps(self.stored(root)))
+        code, out, err = self.baseline(grown)  # one more test in a file that already has an entry
+        self.assertEqual(code, 1, out)
+        self.assertIn("tests/test_b.py has 2 test(s) selected on almost every change because of an untraced process, and the baseline allows 1", out)
+        self.assertEqual(self.baseline(grown, "--update-baseline")[0], 0)
+        self.assertEqual(self.baseline(grown)[0], 0)
 
     def test_a_new_claim_that_a_program_reads_nothing_needs_the_baseline_flag(self):
         root = self.project()
