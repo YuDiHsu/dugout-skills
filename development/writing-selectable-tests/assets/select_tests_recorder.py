@@ -111,10 +111,11 @@ class Events:
         self.child_files: Dict[str, str] = {}  # files traced in child processes, with the hash the child saw
         self.markers: Set[str] = set()  # child processes that started under this scope (one name each)
 
-    def merge(self, other: "Events") -> None:
+    def merge(self, other: "Events", writes: bool = True) -> None:
         self.opens |= other.opens
         self.loads |= other.loads
-        self.writes |= other.writes
+        if writes:
+            self.writes |= other.writes
         self.dirs |= other.dirs
         self.trees |= other.trees
         self.absent |= other.absent
@@ -1153,8 +1154,8 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                     origins = set(rec["origins"])
                 else:
                     origins = {o for s in direct.values() for o in s.get("origins", ())}
-                for origin in origins:
-                    Rec.file_events.setdefault(origin, Events()).merge(part)
+                for origin in origins:  # no writes: another test that reaches this code must keep its reads of what the child wrote
+                    Rec.file_events.setdefault(origin, Events()).merge(part, writes=False)
             self._scope.pop()
             if self._scope:
                 os.environ[ENV_KEY] = self._scope[-1]

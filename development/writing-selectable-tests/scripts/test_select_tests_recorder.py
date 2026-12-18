@@ -655,6 +655,31 @@ class GapTests(unittest.TestCase):
         got = self.selected_after(root, "data/cfg.json", '{"limit": 2}\n')
         self.assertIn("tests/test_b_reader.py", got)
 
+    def test_a_write_by_a_child_never_takes_a_read_away_from_other_tests_that_reach_its_starter(self):
+        tool = (
+            "import json\nd = json.load(open('data/cfg.json', encoding='utf-8'))\n"
+            "with open('data/cfg.json', 'w', encoding='utf-8', newline='\\n') as fh:\n    fh.write(json.dumps(d) + '\\n')\n"
+        )
+        data = '{"limit": 1}\n'
+        root = self.recorded({  # the starter is the test file itself
+            "data/cfg.json": data, "tool_rw.py": tool,
+            "tests/test_cfg.py": (
+                "import json, subprocess, sys\n\ndef test_limit():\n    assert json.load(open('data/cfg.json', encoding='utf-8'))['limit'] == 1\n\n"
+                "def test_roundtrip():\n    subprocess.run([sys.executable, 'tool_rw.py'], check=True)\n"
+            ),
+        })
+        self.assertEqual(self.selected_after(root, "data/cfg.json", '{"limit": 2}\n'), ["tests/test_cfg.py"])
+        root = self.recorded({  # the starter is a helper module imported by a reader
+            "data/cfg.json": data, "tool_rw.py": tool,
+            "helpers.py": (
+                "import json, subprocess, sys\n\ndef load():\n    return json.load(open('data/cfg.json', encoding='utf-8'))\n\n"
+                "def normalize():\n    subprocess.run([sys.executable, 'tool_rw.py'], check=True)\n"
+            ),
+            "tests/test_r.py": "import helpers\n\ndef test_limit():\n    assert helpers.load()['limit'] == 1\n",
+            "tests/test_w.py": "import helpers\n\ndef test_norm():\n    helpers.normalize()\n",
+        })
+        self.assertIn("tests/test_r.py", self.selected_after(root, "data/cfg.json", '{"limit": 2}\n'))
+
     @unittest.skipUnless(HAVE_XDIST, "needs pytest-xdist")
     def test_the_tests_of_a_file_share_an_incomplete_process_wherever_they_ran(self):
         body = "".join(f"def test_{i}():\n    pass\n\n" for i in range(7)) + (

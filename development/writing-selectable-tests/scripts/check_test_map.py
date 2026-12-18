@@ -19,8 +19,8 @@ keeps new tests from silently selecting more than they need:
   3. `--opaque-baseline FILE` makes (2) a ratchet. The baseline records the current pairs (test or test file, program or
      cause), the current `untraced` rules and the programs the map claims read nothing (`external_reads` `[]`: a claim
      nobody verifies, and the cheapest way to make a wide test pass). The check fails (exit 1) when a pair, an `untraced`
-     rule or an empty-reads claim is not in the baseline, prints the fix, and passes when entries disappear (it notes
-     them). The count of tests per entry is compared too: a further test that starts an untraced process, or one more test
+     rule or an empty-reads claim is not in the baseline, prints the fix, and passes when entries disappear (a partial
+     run records fewer tests, so it says nothing about shrinking). The count of tests per entry is compared too: a further test that starts an untraced process, or one more test
      in a file that already has one, needs the flag. `--update-baseline` rewrites the file: shrinking is always allowed, growing needs the flag, so the growth shows
      in review. Without a store (a fresh clone, CI) there is nothing to measure: the check says so and passes.
 
@@ -230,9 +230,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                             "new-untraced-rule", f"untraced rule {r['tests']} -> {r['sources']} is not in the baseline",
                             "narrow the rule to the sources the test really runs, or accept it with --update-baseline so the growth is reviewed",
                         ))
-                gone = sum(1 for k, n in wide.items() if pairs.get(k, 0) < n)
-                if gone:
-                    notes.append(f"the baseline lists {gone} entr{'y' if gone == 1 else 'ies'} that no longer apply: rerun with --update-baseline to shrink it (shrinking is always allowed)")
         elif pairs:
             notes.append(f"{len(pairs)} test/cause pair(s) select on almost every change (see --json); record them with --opaque-baseline to stop new ones")
     failed = bool(findings) or bool(violations)

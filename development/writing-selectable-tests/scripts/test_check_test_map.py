@@ -171,7 +171,7 @@ class RatchetTests(CheckCase):
         write(fixed, self.BASELINE, json.dumps(self.stored(root)))
         code, out, err = self.baseline(fixed)
         self.assertEqual(code, 0, out)
-        self.assertIn("no longer apply", out)
+        self.assertNotIn("no longer apply", out)  # a partial run records fewer tests: no hint to shrink
         self.assertEqual(len(self.stored(fixed)["wide"]), 1)  # only the flag rewrites the file
         self.assertEqual(self.baseline(fixed, "--update-baseline")[0], 0)
         self.assertEqual(self.stored(fixed)["wide"], [])
