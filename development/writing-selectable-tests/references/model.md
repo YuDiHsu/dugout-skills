@@ -1,0 +1,39 @@
+# The model: record what tests do, select from the record
+
+Why not read the code: what a test runs is decided at run time (a variable module name, a script written to a temp folder and run, a program that starts Python, a fixture that opens a file). A static reader has to guess or give up, and every guess it gets wrong skips a test it should have run. A recorder watches the run, so what it sees is what happened.
+
+## What is recorded, per test (file level)
+All paths are relative to the repository root; files outside it, and `.git`, virtual environments, caches and the map's `exclude`, are ignored.
+- **Executed**: repository `.py` files with an executed line, measured by coverage.py between the start of the test (setup) and the end of teardown. One measurement per test; the data is read and erased between tests.
+- **Imported**: every `import` statement and every `importlib.import_module` call is wrapped, so a module loaded earlier and cached still counts. The recorder keeps the graph "file imports file" and adds the transitive closure from the test file, its conftests and the modules a plugin loader imported (plugins from `-p` or `pytest_plugins` count for every test). This covers code that runs only at import time (a constant, a registry), which coverage inside the test window cannot see.
+- **Opened**: files opened for reading (audit event `open`). A file opened for writing is the test's own output and is not a dependency. Python source read by the import system is not an "open": the import edge covers it.
+- **Listed**: repository folders listed (`os.listdir`, `os.scandir`, `os.walk`, `glob`, `Path.glob`), recorded with the hash of their listing. A file added or removed there selects the test. Listings made by the import system and by pytest itself are left out.
+- **Programs**: every program started (`subprocess`, `os.system`, `os.exec*`, `os.spawn*`, `os.posix_spawn`, `pty.spawn`) with its arguments. A repository file named in the arguments is a dependency, a folder named there makes the test depend on that folder. A shell `-c` string is split into its commands.
+- **Processes**: a Python process started by the test is traced like the test (see below) and its files are added to the test.
+Scopes: the work done while pytest collects a test module (imports, parametrize reading a file) counts for every test of the module; the setup of a session or module fixture counts for every test that uses the fixture; the import-time work of a module counts for every test that reaches the module; conftest and plugin loading counts for every test.
+
+## Python subprocesses
+Before each test the plugin puts a folder with a `sitecustomize.py` first on `PYTHONPATH` (also into an explicit `env=` of `subprocess.Popen`, by a wrapper active only while a test runs) and sets the variables that name the test and the work folder. The child starts coverage and the same audit hook at interpreter start and writes a fragment at exit, plus a start marker at the beginning. The parent merges the fragments of the test. A child that wrote a marker but no fragment, a fork, or more Python programs started than markers found (`python -S -I`, an explicit env passed to `os.spawnve`) makes the test **incomplete**: it then depends on the whole repository except `docs_only`, until the map says where the untraced code lives (`untraced` rule) or the test is changed.
+Why not coverage's `patch = subprocess`: the documentation describes it as configuration for one measurement with `parallel` data and a `coverage combine` afterwards (managing processes, https://coverage.readthedocs.io/en/latest/subprocess.html). The recorder needs per-test attribution, the audit events (opens, listings, programs) and a start marker per child, which that setting does not provide, so the bootstrap starts coverage itself and writes one fragment per process. It survives Windows (no shell, no `.pth`), pytest-xdist (each worker writes results, the controller writes the store) and an explicit `env=`.
+
+## The store and the selector
+One JSON file (map key `store`, default `.select-tests/store.json`, git-ignored) holds the environment fingerprint and, per test id: its test file, outcome, dependencies with content hashes, listed folders with listing hashes, and watches (below). Hashes are of file content with CRLF read as LF, taken when the test ended. The selector never uses `git diff`: a file is changed when its current hash differs from the recorded one, so a store recorded at an older commit stays correct, and `--staged` and `--rev` hash the index or a commit's blobs.
+The fingerprint holds the Python version, the recorder version and the hashes of the files matched by `always_all` (and the map). If any differs the answer is `ALL`, and a recording run under another fingerprint starts a new store.
+Selected: a test file with a test whose dependency hash differs or which is deleted, whose listed folder differs, whose watch differs, whose last outcome failed, or which has no record. A selected file runs whole. A deleted test file runs nothing.
+
+## Watches: programs the recorder cannot look into
+A program that is not Python (git, docker, node, a shell) may read files without naming them. The map's `external_reads` says which: `{"docker": ["Dockerfile", "docker/**"], "git": []}`; `[]` reads nothing from the repository; a program with no entry falls back to `"*"` and, without one, to the whole repository except the map's `docs_only`. The recorder stores a hash of the files each watch covers; a change under it selects the test. `untraced` rules (`{"tests": [...], "sources": [...]}`) do the same for Python the recorder cannot see (a JVM or container runs the code, a remote host, `-I`): the listed tests depend on the sources. `check_test_map.py` lists the tests that are wide because a program has no entry, and its baseline ratchet stops new ones.
+
+## What is not seen (and what to do)
+- Existence checks and metadata (`os.path.exists`, `stat`, `Path.is_file`): no audit event exists. Open or list instead.
+- A non-Python program reading files it was not given (declare it in `external_reads`), code in a JVM, a container or a remote host (`untraced`), network and database state, the clock, random numbers, environment variables, installed package versions (the lock file is in `always_all`).
+- A child that outlives its test, a process killed before it writes (the test is marked incomplete), `os._exit`.
+- A test run without the recorder updates nothing: tests that ran are selected again next time.
+- The recorder and pytest-cov both use coverage.py in one process; use one at a time.
+The full run is where anything missed is found: a failure there is a map or recorder defect, fixed in the declaration.
+
+## Cost
+Recording a run costs coverage tracing on every test plus a few audit events: measured on this repository's own 30 test files (560 tests, 4 workers) it makes a full run about 2.3 times slower than the same files run as plain scripts (see the report of the change that introduced it). Selection itself reads one JSON file and hashes the files it names, cached by size and time stamp: well under a second on a few hundred files. The saving is that a selected run is a few files instead of all of them; recording is paid on the files that run.
+
+## Compared with pytest-testmon
+testmon tracks the code of the project, the Python version and chosen environment variables, and the versions of installed packages; it does not track static files (txt, xml, other assets) or services reached through the network (https://www.testmon.org/local/#what-testmon-tracks). The recorder adds what testmon's page says it leaves out for files: opened files and listed folders, external programs (watches) and traced Python children, and keeps the store in a plain JSON file. The environment variables it ignores are covered by the full run, and installed package versions by the lock file in `always_all`.

@@ -36,6 +36,13 @@ repos:
         stages: [commit-msg]
       # Pre-push test selection: docs-only pushes and content that already passed the whole suite skip the tests,
       # --fast-args runs only when no changed file matches --slow-paths, everything else runs the full command.
+      # Optional --select-command "python <tools>/select_tests.py --map <map> --rev {to} --stamp git:full-run.json" asks
+      # the project's own selector (see the writing-selectable-tests skill) which tests the push needs; it decides
+      # documentation changes too. A JSON list of arguments works as well. The --command then carries the selector's
+      # recorder (`python -m pytest -p select_tests_recorder --select-map <map>`), so a selected push updates its store.
+      # Optional --full-refs "refs/heads/main": a push there runs the whole suite; --after-full-pass "python <tools>/
+      # select_tests.py --stamp git:full-run.json --record-full-run 0 --stamp-rev {to}" records that pass. Which of these a
+      # project needs (CI, this hook, a stamp gate, a scheduled run) is decided in the writing-selectable-tests skill.
       # Needs the recorder from assets/conftest-record-passed.py in the project's conftest.py for the "passed" path.
       - id: prepush-tests
         name: tests the pushed content needs

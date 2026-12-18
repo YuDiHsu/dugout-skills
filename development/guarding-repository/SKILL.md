@@ -17,7 +17,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 - Commit message types, summary language and length.
 - The protected test folder and allowed absolute paths.
 - Requirement files, the permitted licence pattern and the exceptions file with its approver.
-- Pre-push test selection: the test command, the documentation globs, the slow-path globs and the quick-run arguments (the last two optional).
+- Pre-push test selection: the test command, the documentation globs, the slow-path globs and the quick-run arguments (the last two optional), and optionally a selection command that names the tests a push needs (the project's own selector; `writing-selectable-tests` ships one and says where the whole suite runs), `--full-refs` refs and an `--after-full-pass` command.
 - Snapshot hooks (only when several agents share one working tree): the environment the hooks need in the snapshot, for example `UV_PROJECT_ENVIRONMENT={root}/.venv`, because ignored files are not in it.
 - Whether server-side branch protection exists.
 
@@ -28,7 +28,7 @@ All in `scripts/` (Python 3.9+, standard library only, `--help`); behaviour deta
 - `scripts/check_guardrails.py`: new `noqa`/`type: ignore`, removed test functions, deleted test files, workstation paths.
 - `scripts/check_licenses.py`: licences of installed dependencies against an allow-list and a JSON exceptions file.
 - `scripts/check_skills_lock.py`: offline check that pinned skills under `.agents/skills/` still match `.agents/skills.lock.json`.
-- `scripts/prepush_tests.py`: pre-push test selection, path `none`, `passed`, `fast` or `full`; any uncertainty is `full`.
+- `scripts/prepush_tests.py`: pre-push test selection, path `none`, `passed`, `selected`, `fast` or `full`; any uncertainty is `full`, and `--full-refs` makes a push to a listed ref run the whole suite and `--after-full-pass` runs a command after a passed `full` run (the selector's stamp). `--select-command` is the hook point for the project's own selector; where the whole suite runs without CI is decided in `writing-selectable-tests`, not here.
 - `scripts/precommit_snapshot.py`: `install [--env NAME=VALUE ...]`, `uninstall`, `run`; runs pre-commit on a snapshot of the staged content so a shared tree is never stashed.
 - Tests, to copy with their script: `scripts/test_check_commit_msg.py`, `scripts/test_check_secrets.py`, `scripts/test_check_guardrails.py`, `scripts/test_check_licenses.py`, `scripts/test_check_skills_lock.py`, `scripts/test_prepush_tests.py`, `scripts/test_precommit_snapshot.py` (`python scripts/test_<name>.py`).
 
@@ -38,7 +38,7 @@ Copy the scripts into the project's hook folder (hooks must work on machines wit
 1. Read the adapter; list which hooks the project already has.
 2. Copy the needed scripts; add the pre-commit entries with the adapter's flags.
 3. Add the crafted-input tests described in [references/testing-hooks.md](references/testing-hooks.md) to the project's test suite.
-4. Optional pre-push tests: copy `prepush_tests.py` and its tests, add the `prepush-tests` entry from the example config with the adapter's globs and arguments, and paste the hooks from `assets/conftest-record-passed.py` into the project's conftest (set its `HOOK` path). Test the selection as in the testing reference; success is `PREPUSH path=...` printed for each of the four paths and a full run recording a tree that a later push of the same content then skips.
+4. Optional pre-push tests: copy `prepush_tests.py` and its tests, add the `prepush-tests` entry from the example config with the adapter's globs and arguments, and paste the hooks from `assets/conftest-record-passed.py` into the project's conftest (set its `HOOK` path). Test the selection as in the testing reference; success is `PREPUSH path=...` printed for each reachable path (`none`, `passed`, `fast`, `full` without a selector; `passed`, `selected`, `full` with one, which decides documentation changes too) and a full run recording a tree that a later push of the same content then skips. With a project selector (the `writing-selectable-tests` skill, copied into the project; this skill never calls another skill's files), add `--select-command "python <tools>/select_tests.py --map <map> --rev {to} --stamp git:full-run.json"`; success is `path=selected` with the tests it printed, and `path=full` when it prints `ALL`. The recorder conftest loads `prepush_tests.py` by path and that script starts the test command from a list built at run time, so the project's selector map lists it in `dynamic_ok` (the example map of that skill does); otherwise every test is opaque and always runs.
 5. Optional, working tree shared by several agents: copy `precommit_snapshot.py` and its tests and run `precommit_snapshot.py install --env <adapter environment>` after `pre-commit install` (re-run it after every `pre-commit install -f`, which overwrites the hook). Test as in the testing reference; success is a concurrent edit to an unstaged file surviving a commit byte for byte while the hooks saw the staged content.
 6. Run `pre-commit run --all-files`; fix real findings in the code, not in the hook.
 7. Optional agent rule: copy `assets/omp-rules/git-safety.md` into the agent's rules folder and test one blocked and one allowed command. For review of every kind of risky command (reads versus writes, owned scope, a judge model), use `reviewing-dangerous-commands` instead of growing this rule.
@@ -47,7 +47,7 @@ Copy the scripts into the project's hook folder (hooks must work on machines wit
 ## Rules
 - In a working tree shared by several agents, install `precommit_snapshot.py` so the hooks run on a snapshot of the index; commit through the harness as usual. Why: [references/scripts.md](references/scripts.md), Why the snapshot hook exists.
 - A hook that blocks a correct change is fixed or its exception recorded with the owner's approval; never bypassed with `--no-verify`.
-- A push never runs less than the content needs: docs-only and already-passed unchanged content skip, anything uncertain (git error, missing ref, new branch) runs the full suite. A shared worktree records only content unchanged from the start to the end of the run, and only after a whole-suite run with nothing skipped or deselected.
+- A push never runs less than the content needs: docs-only and already-passed unchanged content skip, anything uncertain (git error, missing ref, new branch) runs the full suite. A selection command is trusted only for a clean answer (UTF-8, `ALL`, nothing, or existing test paths, exit 0, in time): anything else runs the full suite, and so does a slow-path change. With a selection command the selector decides documentation changes too, since its map can name tests that read documents; only content that already passed skips it. A shared worktree records only content unchanged from the start to the end of the run, and only after a whole-suite run with nothing skipped or deselected.
 - New licence exceptions need the owner's approval and a reason in the exceptions file.
 - Removing a failing test is never the fix.
 

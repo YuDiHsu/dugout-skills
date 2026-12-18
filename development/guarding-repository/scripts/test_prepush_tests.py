@@ -11,13 +11,17 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -31,6 +35,21 @@ GIT_ENV = {
     "GIT_COMMITTER_NAME": "t",
     "GIT_COMMITTER_EMAIL": "t@example.invalid",
 }
+
+
+
+def _clear_readonly(func, path, _exc):
+    """rmtree error handler: git objects are read-only on Windows; clear the bit and retry."""
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def rmtree(path) -> None:
+    """Remove a temporary folder, read-only git objects included."""
+    if not Path(path).exists():
+        return
+    options = {"onexc": _clear_readonly} if sys.version_info >= (3, 12) else {"onerror": _clear_readonly}
+    shutil.rmtree(str(path), **options)
 
 
 def git(root: Path, *args: str) -> str:
@@ -51,7 +70,7 @@ class RepoCase(unittest.TestCase):
 
     def setUp(self) -> None:
         self._tmp = tempfile.mkdtemp(prefix="prepush-test-")
-        self.addCleanup(shutil.rmtree, self._tmp, True)
+        self.addCleanup(rmtree, self._tmp)
         self.root = Path(self._tmp).resolve()
         git(self.root, "init", "-q")
         write(self.root, "src/app.py", "x = 1\n")
@@ -197,6 +216,177 @@ class RecordTests(RepoCase):
             self.assertEqual(pp.passed_trees(Path(d)), set())
 
 
+class SelectionCommandTests(RepoCase):
+    """The hook point for a project's own test selection (--select-command)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.aux = Path(tempfile.mkdtemp(prefix="prepush-select-"))
+        self.addCleanup(rmtree, self.aux)
+        self.calls = self.aux / "calls.txt"
+        for name in ("test_a.py", "test_b.py", "test b.py"):  # the files a selector may name
+            write(self.root, f"tests/{name}", "def test_x():\n    pass\n")
+
+    def selector(self, code: str) -> str:
+        """A selection command: a python snippet that logs its arguments, then runs `code`."""
+        script = self.aux / "sel.py"
+        script.write_text(
+            "import sys\n"
+            f"open({str(self.calls)!r}, 'a', encoding='utf-8').write(' '.join(sys.argv[1:]) + '\\n')\n" + code + "\n",
+            encoding="utf-8",
+        )
+        return f'python "{script}" {{from}} {{to}}'
+
+    def decide(self, head: str, command: str, **kw):
+        return pp.decide(self.root, self.base, head, select_command=command, **kw)
+
+    def test_the_answer_becomes_the_test_arguments_and_the_range_is_substituted(self):
+        head = self.push("src/app.py")
+        path, reason, files, args = self.decide(head, self.selector("print('tests/test_a.py')\nprint('tests/test b.py')"))
+        self.assertEqual((path, args), ("selected", ["tests/test_a.py", "tests/test b.py"]))
+        self.assertEqual(self.calls.read_text(encoding="utf-8").split(), [self.base, head])
+
+    def test_ALL_means_full_even_when_a_quick_run_would_apply(self):
+        head = self.push("src/app.py")
+        path, reason, _, args = self.decide(head, self.selector("print('ALL')"), slow_paths=["infra/*"], fast_args=["-q"])
+        self.assertEqual((path, args), ("full", []))
+        self.assertIn("ALL", reason)
+
+    def test_selection_beats_the_quick_run(self):
+        head = self.push("src/app.py")
+        path, _, _, args = self.decide(head, self.selector("print('tests/test_a.py')"), slow_paths=["infra/*"], fast_args=["-q"])
+        self.assertEqual((path, args), ("selected", ["tests/test_a.py"]))
+
+    def test_an_empty_answer_selects_nothing_and_the_command_does_not_run(self):
+        head = self.push("src/app.py")
+        path, _, _, args = self.decide(head, self.selector("pass"))
+        self.assertEqual((path, args), ("selected", []))
+        marker = self.aux / "ran.txt"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = pp.main([
+                "--root", str(self.root), "--from", self.base, "--to", head, "--select-command", self.selector("pass"),
+                "--command", f'python -c "open(r\'{marker}\', \'w\', encoding=\'utf-8\').close()"',
+            ])
+        self.assertEqual(code, 0)
+        self.assertIn("path=selected", out.getvalue())
+        self.assertFalse(marker.exists())
+
+    def test_a_failing_slow_or_missing_selector_runs_everything(self):
+        head = self.push("src/app.py")
+        self.assertEqual(self.decide(head, self.selector("sys.exit(3)"))[0], "full")
+        self.assertEqual(self.decide(head, "no-such-selector-xyz")[0], "full")
+        path, reason, _, _ = self.decide(head, self.selector("import time\ntime.sleep(5)"), select_timeout=0.5)
+        self.assertEqual(path, "full")
+        self.assertIn("did not answer", reason)
+
+    def test_the_selector_decides_documentation_changes_too(self):
+        # the selector's map can say that a test reads a document; docs globs no longer short-circuit
+        head = self.push("README.md")
+        path, _, _, args = self.decide(head, self.selector("print('tests/test_a.py')"))
+        self.assertEqual((path, args), ("selected", ["tests/test_a.py"]))
+        self.assertTrue(self.calls.exists())
+        path, _, _, args = self.decide(head, self.selector("pass"))
+        self.assertEqual((path, args), ("selected", []))
+
+    def test_a_push_to_a_full_ref_runs_everything_unless_the_content_passed(self):
+        head = self.push("src/app.py")
+        refs = ["refs/heads/main", "refs/tags/**"]
+        selector = self.selector("print('tests/test_a.py')")
+        for ref, expected in [("refs/heads/main", "full"), ("refs/tags/v1.0", "full"), ("refs/heads/feature", "selected"), ("", "selected")]:
+            path, reason, _, args = self.decide(head, selector, remote_ref=ref, full_refs=refs)
+            self.assertEqual(path, expected, ref)
+            if path == "full":
+                self.assertEqual(args, [])
+                self.assertIn(ref, reason)
+        pp.record_passed(pp.tree_of(self.root, head), self.root)
+        self.assertEqual(self.decide(head, selector, remote_ref="refs/heads/main", full_refs=refs)[0], "passed")
+
+    def test_a_full_ref_beats_a_documentation_only_push_and_the_quick_run(self):
+        start = self.push("docs/start.md")  # also commits the files the fixture wrote
+        head = self.push("README.md")
+        refs = ["refs/tags/**"]
+        self.assertEqual(pp.decide(self.root, start, head, remote_ref="refs/tags/v1", full_refs=refs)[0], "full")
+        self.assertEqual(pp.decide(self.root, start, head, remote_ref="refs/heads/x", full_refs=refs)[0], "none")
+        head = self.push("src/app.py")
+        got = pp.decide(self.root, start, head, slow_paths=["infra/*"], fast_args=["-q"], remote_ref="refs/tags/v2", full_refs=refs)
+        self.assertEqual((got[0], got[3]), ("full", []))
+        got = pp.decide(self.root, start, head, slow_paths=["infra/*"], fast_args=["-q"], remote_ref="refs/heads/x", full_refs=refs)
+        self.assertEqual((got[0], got[3]), ("fast", ["-q"]))
+
+    def test_passed_content_never_asks_the_selector(self):
+        head = self.push("src/app.py")
+        pp.record_passed(pp.tree_of(self.root, head), self.root)
+        self.assertEqual(self.decide(head, self.selector("print('tests/test_a.py')"))[0], "passed")
+        self.assertFalse(self.calls.exists())
+
+    def test_output_that_is_not_a_clean_list_of_existing_tests_runs_everything(self):
+        head = self.push("src/app.py")
+        junk = {
+            "warning line": "print('WARNING something')\nprint('tests/test_a.py')",
+            "ALL then more": "print('ALL')\nprint('tests/test_a.py')",
+            "unknown path": "print('tests/test_nope.py')",
+            "option": "print('--co')",
+            "not utf-8": "sys.stdout.buffer.write('tests/test_\u6e2c.py\\n'.encode('cp950'))",
+        }
+        for label, code in junk.items():
+            path, reason, _, args = self.decide(head, self.selector(code))
+            self.assertEqual((path, args), ("full", []), (label, reason))
+        # node ids are accepted when the file exists
+        self.assertEqual(self.decide(head, self.selector("print('tests/test_a.py::test_x')"))[3], ["tests/test_a.py::test_x"])
+
+    def test_a_timeout_kills_the_whole_process_tree(self):
+        head = self.push("src/app.py")
+        code = (
+            "import subprocess, sys, time\n"
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "time.sleep(60)"
+        )
+        started = time.time()
+        path, reason, _, _ = self.decide(head, self.selector(code), select_timeout=1.0)
+        self.assertEqual(path, "full")
+        self.assertIn("did not answer", reason)
+        self.assertLess(time.time() - started, 20)  # a grandchild holding the pipes must not keep the hook waiting
+
+    def test_the_command_may_be_a_json_argument_list_and_keeps_windows_backslashes(self):
+        head = self.push("src/app.py")
+        script = self.aux / "sel.py"
+        self.selector("print('tests/test_a.py')")
+        argv = json.dumps([sys.executable, str(script), "{from}", "{to}"])
+        self.assertEqual(self.decide(head, argv)[3], ["tests/test_a.py"])
+        with mock.patch.object(pp.os, "name", "nt"):
+            parsed = pp.parse_command(r'python "C:\tools dir\select_tests.py" --rev {to}', "A", "B")
+            plain = pp.parse_command(r"python tools\select_tests.py --rev {to}", "A", "B")
+        self.assertEqual(parsed[1:], [r"C:\tools dir\select_tests.py", "--rev", "B"])
+        self.assertEqual(plain[1], r"tools\select_tests.py")
+        with self.assertRaises(ValueError):
+            pp.parse_command("[1, 2]", "A", "B")
+
+    def test_a_slow_path_change_still_runs_everything(self):
+        head = self.push("infra/x.cfg")
+        path, _, _, args = self.decide(head, self.selector("print('tests/test_a.py')"), slow_paths=["infra/*"])
+        self.assertEqual((path, args), ("full", []))
+        self.assertFalse(self.calls.exists())
+
+    def test_an_unknown_range_runs_everything_without_asking(self):
+        path, _, files, _ = pp.decide(self.root, "0" * 40, "0" * 40, select_command=self.selector("print('x')"))
+        self.assertEqual((path, files), ("full", None))
+        self.assertFalse(self.calls.exists())
+
+    def test_the_test_command_receives_the_selected_paths(self):
+        head = self.push("src/app.py")
+        probe = self.aux / "args.txt"
+        cmd = f"python -c \"import sys; open(r'{probe}', 'w', encoding='utf-8').write(' '.join(sys.argv[1:]))\""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = pp.main([
+                "--root", str(self.root), "--from", self.base, "--to", head, "--command", cmd,
+                "--select-command", self.selector("print('tests/test_a.py')\nprint('tests/test_b.py')"),
+            ])
+        self.assertEqual((code, probe.read_text(encoding="utf-8")), (0, "tests/test_a.py tests/test_b.py"))
+        self.assertIn("PREPUSH path=selected", out.getvalue())
+
+
 class CommandLineTests(RepoCase):
     def run_cli(self, *args: str, head: str):
         out = io.StringIO()
@@ -224,6 +414,23 @@ class CommandLineTests(RepoCase):
         code, out = self.run_cli("--command", "python -c \"raise SystemExit(7)\"", head=head)
         self.assertEqual(code, 7)
         self.assertTrue(out.startswith("PREPUSH path=full"), out)
+
+    def test_after_full_pass_runs_only_after_a_passed_full_run_and_never_blocks_the_push(self):
+        marker = self.root / "after.txt"
+        after = f"python -c \"import sys; open(r'{marker}', 'w', encoding='utf-8').write(' '.join(sys.argv[1:]))\" {{to}}"
+        head = self.push("src/app.py")
+        code, out = self.run_cli("--command", "python -c \"pass\"", "--after-full-pass", after, head=head)
+        self.assertEqual(code, 0)
+        self.assertEqual(marker.read_text(encoding="utf-8"), head)
+        marker.unlink()
+        code, out = self.run_cli("--command", "python -c \"raise SystemExit(5)\"", "--after-full-pass", after, head=head)
+        self.assertEqual((code, marker.exists()), (5, False))  # the suite failed: nothing is recorded
+        code, out = self.run_cli("--command", "python -c \"pass\"", "--after-full-pass", "no-such-recorder-xyz", head=head)
+        self.assertEqual(code, 0)  # a record that cannot be written does not block the push
+        docs = self.push("README.md")
+        self.base = head
+        code, out = self.run_cli("--command", "python -c \"pass\"", "--after-full-pass", after, head=docs)
+        self.assertEqual((code, marker.exists()), (0, False))  # no full run, no record
 
     def test_fast_passes_the_fast_arguments_and_full_does_not(self):
         probe = self.root / "args.txt"

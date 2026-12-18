@@ -1,0 +1,38 @@
+{
+  "version": 2,
+  "wide": [],
+  "untraced_rules": [
+    {
+      "tests": [
+        "development/reviewing-dangerous-commands/scripts/tests/test_dc_cli.py"
+      ],
+      "sources": [
+        "development/reviewing-dangerous-commands/**"
+      ]
+    },
+    {
+      "tests": [
+        "development/writing-selectable-tests/scripts/test_select_tests_recorder.py"
+      ],
+      "sources": [
+        "development/writing-selectable-tests/**"
+      ]
+    },
+    {
+      "tests": [
+        "scripts/test_check_triggers.py"
+      ],
+      "sources": [
+        "scripts/check_triggers.py"
+      ]
+    },
+    {
+      "tests": [
+        "development/guarding-repository/scripts/test_prepush_tests.py"
+      ],
+      "sources": [
+        "development/guarding-repository/**"
+      ]
+    }
+  ]
+}

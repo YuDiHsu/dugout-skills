@@ -8,3 +8,4 @@ Thumbs.db
 .vscode/
 # local forbidden-token list (project names of whoever maintains skills here); template: scripts/denylist.example.txt
 scripts/denylist.txt
+.select-tests/

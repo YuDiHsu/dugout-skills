@@ -8,7 +8,7 @@
 - `PRINCIPLES.md`：全 repo 共用的原則，設計與開發皆適用（安裝時複製到各 skill 的 `references/PRINCIPLES.md`）
 - `design/`：一般設計工作 — `maintaining-changelog-roadmap`、`recording-decisions`、`keeping-docs-consistent`、`structuring-docs`
 - `design/game/`：遊戲設計 — `tuning-balance-with-simulation`、`designing-data-driven-content`、`writing-game-copy`
-- `development/`：軟體開發 — `guarding-repository`、`writing-engineering-records`、`working-on-windows`、`writing-agents-md`、`writing-skills`、`setting-up-project-env`、`posting-issues-and-prs`、`reviewing-dangerous-commands`, `writing-session-handoffs`, `starting-agent-ready-project`, `writing-weekly-reports`
+- `development/`：軟體開發 — `guarding-repository`、`writing-engineering-records`、`working-on-windows`、`writing-agents-md`、`writing-skills`、`setting-up-project-env`、`posting-issues-and-prs`、`reviewing-dangerous-commands`, `writing-session-handoffs`, `starting-agent-ready-project`, `writing-weekly-reports`, `writing-selectable-tests`
 
 安裝、驗證、更新、移除：請代理依 [INSTALL.md](INSTALL.md) 執行（也可直接用 `python scripts/install.py`）。撰寫規則見 [AGENTS.md](AGENTS.md)；檢查：`python scripts/validate.py`。
 
@@ -34,7 +34,7 @@ Portable, generic skills for coding agents (Agent Skills specification), grouped
 - `PRINCIPLES.md`: repository-wide principles for design and development work (the installer copies it into each skill as `references/PRINCIPLES.md`)
 - `design/`: general design work: `maintaining-changelog-roadmap`, `recording-decisions`, `keeping-docs-consistent`, `structuring-docs`
 - `design/game/`: game design: `tuning-balance-with-simulation`, `designing-data-driven-content`, `writing-game-copy`
-- `development/`: software development: `guarding-repository`, `writing-engineering-records`, `working-on-windows`, `writing-agents-md`, `writing-skills`, `setting-up-project-env`, `posting-issues-and-prs`, `reviewing-dangerous-commands`, `writing-session-handoffs`, `starting-agent-ready-project`, `writing-weekly-reports`
+- `development/`: software development: `guarding-repository`, `writing-engineering-records`, `working-on-windows`, `writing-agents-md`, `writing-skills`, `setting-up-project-env`, `posting-issues-and-prs`, `reviewing-dangerous-commands`, `writing-session-handoffs`, `starting-agent-ready-project`, `writing-weekly-reports`, `writing-selectable-tests`
 
 Install, verify, update and uninstall: an agent follows [INSTALL.md](INSTALL.md) (or runs `python scripts/install.py`). Authoring rules: [AGENTS.md](AGENTS.md); check with `python scripts/validate.py`.
 

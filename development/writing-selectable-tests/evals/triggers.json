@@ -1,0 +1,22 @@
+{
+  "should_trigger": [
+    "Pre-commit runs the whole test suite; run only the tests affected by my staged changes.",
+    "Which tests should I run for this diff against main?",
+    "Our test selection skipped a test that reads a JSON config, and a bug got through; why was it missed?",
+    "Set up affected-test selection for our pytest suite: record what each test touches and pick tests from that.",
+    "My tests start Python subprocesses and import modules by a variable name; will selection still see what they depend on?",
+    "A docs-only change ran forty tests; explain why the selector picked them.",
+    "We have no CI: where should the full test suite run so test selection is never the only gate?",
+    "Make our slow test suite quicker on every commit by running only the tests a change can affect.",
+    "CI passes but my pre-push hook takes twenty minutes; only test what changed.",
+    "Pre-push runs the whole test suite even when I only changed docs; make it smarter."
+  ],
+  "should_not_trigger": [
+    "Install commit hooks that block secrets and force-push, and tell me why my commit was blocked.",
+    "Add a pre-push hook that refuses a push when the commit message is not Conventional Commits.",
+    "Pin the Python version, the lock file and the formatter for a new project.",
+    "Set up the test runner configuration and one command that runs lint and types for a new project.",
+    "Write a new skill for our release procedure with a trigger eval file.",
+    "Review this skill: its description fires on unrelated requests; make it trigger correctly."
+  ]
+}
