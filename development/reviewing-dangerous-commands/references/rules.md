@@ -14,6 +14,8 @@ Template: `assets/adapter-template.md`; worked example: `assets/adapter-example.
 
 Scripts in `scripts/` (Python 3.9+, standard library only, `--help`): `danger_classify.py` is the classifier and has the commands `classify`, `grant`, `explain`, `check-adapter`, `patterns`, `judge-rule`, `log`; `test_danger_classify.py` tests the classifier, adapter loading, the CLI and the regexes the judge rule uses, and must be run after changing either script.
 
+The log (`.omp/logs/danger-review.jsonl` by default, `--log` overrides it) redacts secret-looking values in reasons and details before writing; that is a backstop, not permission: credentials never go into the adapter, which is committed.
+
 Decision vocabulary: `allow` runs with no judge call; `judge` goes to the harness's judge model; `ask` goes to the owner; `block` is refused. Reading a command, wrappers, verb position and Python code cells are described in the sections below ("Tools the classifier does not model", "Python code", "Reading a command"); the most severe decision found anywhere in a command wins.
 
 ## Kubernetes (`kubectl`, `oc`)
