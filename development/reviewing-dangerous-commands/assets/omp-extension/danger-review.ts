@@ -60,7 +60,7 @@ const LAUNCHERS: string[][] = process.env.DANGER_REVIEW_PYTHON
 		? [["py", "-3"], ["uv", "run", "--no-project", "python"], ["python"]]
 		: [["python3"], ["python"]];
 
-// Must equal APPROVED in scripts/danger_classify.py; the judge rule skips text that starts with `# ` or `// ` and it
+// Must equal APPROVED in scripts/dc_rules/core.py; the judge rule skips text that starts with `# ` or `// ` and it
 // (or `danger-review: reviewed`, which the classifier's `mark` carries).
 const APPROVED = "danger-review: owner-approved";
 const GRANTS_FILE = "danger-review-grants.json";

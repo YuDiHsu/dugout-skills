@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Danger reviewer: classify one shell command or code cell before an agent runs it.
 
-Python 3.9+, standard library only. The generic rules live in this file; every project fact (owned
+Python 3.9+, standard library only. The generic rules live in the `dc_rules` package next to this file; every project fact (owned
 namespaces, buckets, topics and collections, protected objects, project rules, the unknown-tool allow and
 deny lists) comes from the project's adapter, `.agents/adapters/reviewing-dangerous-commands/adapter.md`
 (its first ```json block). Without an adapter nothing is owned, so every write that leaves the project

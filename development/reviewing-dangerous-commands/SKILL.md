@@ -25,7 +25,7 @@ Needs from the adapter (template `assets/adapter-template.md`, worked example `a
 The most severe decision found anywhere in a command wins. Redirections and wrappers (`timeout`, `nice`, `env`, ...) are not the tool: the command they run is reviewed; a delete word counts in verb position only; Python code and quoted JSON are read as code and data; `--dry-run` is a read. Full rules and word lists: [references/rules.md](references/rules.md); read it when a decision surprises you or a rule needs adding.
 
 ## Steps (omp; other harnesses are future work)
-Commands: `python <skill folder>/scripts/danger_classify.py` (`--help` lists them; `scripts/test_danger_classify.py` must pass after any change to the scripts).
+Commands: `python <skill folder>/scripts/danger_classify.py` (`--help` lists them); the rules are in `scripts/dc_rules/`, copied with it. `scripts/test_danger_classify.py` runs all tests and must pass after any change under `scripts/`.
 1. Read the adapter. If it is missing, copy `assets/adapter-template.md` to the adapter path and fill it from the project. Success: `danger_classify.py check-adapter` exits 0.
 2. Install the pinned skill in the project, then copy `assets/omp-extension/danger-review.ts` to `.omp/extensions/danger-review.ts`. Success: omp lists the extension on the next start.
 3. Run `danger_classify.py judge-rule` and merge its `toolInterceptor` block into the project's `.omp/config.yml`. This replaces omp's built-in judge rules for the project. Success: `danger_classify.py --check .omp/config.yml judge-rule` exits 0.
