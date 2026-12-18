@@ -30,12 +30,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 7. Add the changelog entry if the project keeps one.
 
 ## Docs impact
-A map (`.agents/docs-impact.json`, owned by the project) says which changed paths make which documents due: rule id, `when` path globs and optional commit types, the documents it `require`s, why, and the `skill` whose procedure updates them. The map only routes; the procedures stay in skills (changelog entry, decision record, routing-table row), so a rule names a skill instead of repeating its steps. Two enforcement points use `scripts/docs_impact.py`:
-- Gate: a `commit-msg` hook (and `range` in pre-push or CI) refuses a commit whose staged paths trigger a rule while none of the required documents changed.
-- Reminder: the omp extension `assets/omp-extension/docs-impact.ts` runs `session` mode at `session_stop`, before the agent reports done, and asks it to continue with the unmet list once per distinct list. It never blocks and fails open.
-When the output names a rule: load its `skill`, update the document, run the commit again. If the change really affects no reader-facing document, waive it in the commit message with a reason of at least 10 characters: `Docs-impact: none (<reason>)` for all rules or `Docs-impact: <rule-id> n/a (<reason>)` for one; in the final reply, say which rule you judged not to apply and why.
-Install: copy the example map and edit it, run `check-map`, add the `commit-msg` hook entry, copy the extension and edit its two constants; the exact entries are in [references/docs-impact.md](references/docs-impact.md).
-Update the map in the same change that adds a document mirroring code, moves or retires one, or retires a skill; narrow a rule that is always waived.
+A project map (`.agents/docs-impact.json`) routes changed paths to the documents that must follow and the skill that updates them; `scripts/docs_impact.py` enforces it in a `commit-msg` hook and as an omp reminder before you report done. When the output names a rule: load its `skill`, update the document, run the commit again. If the change really affects no reader-facing document, waive it in the commit message with a reason of at least 10 characters: `Docs-impact: none (<reason>)` for all rules or `Docs-impact: <rule-id> n/a (<reason>)` for one; in the final reply, say which rule you judged not to apply and why. Update the map in the same change that adds a document mirroring code, moves or retires one, or retires a skill. Map schema, modes, install, the extension and the AGENTS.md rule: [references/docs-impact.md](references/docs-impact.md), read it when installing, changing the map or a waiver is rejected.
 
 ## Authority
 Higher wins on conflict; the adapter gives the real order. A typical order: the owner's latest decision, rule documents, data and code, derived documents, generated files. Generated files are never an authority: fix the source and regenerate.
@@ -58,10 +53,8 @@ Higher wins on conflict; the adapter gives the real order. A typical order: the 
 - Fix a generated file by hand, or add a banner to a hand-written one.
 - Silence a lint hit by widening the allow-list; fix the text or retire the term properly.
 
-## Script
-`scripts/lint_docs.py` (Python 3.9+, standard library only; `--help`; tests in `scripts/test_lint_docs.py`) reads a JSON rules file and fails on retired terms and patterns, mentions of moved paths, dead relative links, naming rule violations and missing or misplaced generated banners; an optional size threshold and stale allow-list rows are reported. The rules file schema and an example are in [references/lint-docs.md](references/lint-docs.md); `assets/lint-rules.example.json` is a starting point.
-
-`scripts/docs_impact.py` (same constraints, `--help`; tests in `scripts/test_docs_impact.py`) implements the docs-impact modes `commit-msg`, `range`, `session` and `check-map`; map schema, glob rules, hook and extension details are in [references/docs-impact.md](references/docs-impact.md).
+## Scripts
+Python 3.9+, standard library only, `--help`. `scripts/lint_docs.py` (tests: `scripts/test_lint_docs.py`) fails on retired terms, moved paths, dead relative links, naming and generated-banner violations; rules file schema: [references/lint-docs.md](references/lint-docs.md), starting point `assets/lint-rules.example.json`. `scripts/docs_impact.py` (tests: `scripts/test_docs_impact.py`) has the modes `commit-msg`, `range`, `session` and `check-map`.
 
 ## Report back
 Files changed (owner, followers, generated), references swept (search terms used), lint and check commands with exit status, and anything the owner still has to decide.

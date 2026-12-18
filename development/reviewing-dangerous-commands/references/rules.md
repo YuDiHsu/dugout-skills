@@ -2,6 +2,22 @@
 
 What `scripts/danger_classify.py` decides, in order of severity. Everything marked "adapter" comes from the project's adapter; the rest is generic.
 
+## Adapter keys
+Template: `assets/adapter-template.md`; worked example: `assets/adapter-example.md`. The adapter declares:
+- Who decides escalated commands (`owner`).
+- Owned Kubernetes namespaces (globs allowed), protected objects inside them, extra cluster-scoped kinds.
+- Protected git branches, protected project paths, git-ignored scratch folders (`filesystem.scratch_paths`, project-relative, such as `tmp`: recursive deletes inside them pass), owned and protected buckets, protected databases, owned and protected Kafka topics and Qdrant collections (each key is optional).
+- Project rules: a regex, a decision (`allow`, `judge`, `ask`, `block`), a reason, optionally the supported command ("Project rules" below).
+- Unknown-tool lists (optional): `unknown_tools.allow`, command words such as `terraform` or `az group` whose delete words (strong ones too) may pass, and `unknown_tools.deny`, command words such as `terraform apply` that always go to the judge ("Tools the classifier does not model").
+- Project hook (optional): `hook`, a path relative to the project root of a Python file whose `review(tool, text, **context)` returns the project's own findings (a hook only raises a decision, never lowers one). For facts the generic rules cannot know, such as a live object list ("Project hook").
+- Grants (optional): `grants.ttl_minutes`, how long the owner's Yes for an object is remembered (0, the default, is off) ("Grants").
+
+Scripts in `scripts/` (Python 3.9+, standard library only, `--help`): `danger_classify.py` is the classifier and has the commands `classify`, `grant`, `explain`, `check-adapter`, `patterns`, `judge-rule`, `log`; `test_danger_classify.py` tests the classifier, adapter loading, the CLI and the regexes the judge rule uses, and must be run after changing either script.
+
+The log (`.omp/logs/danger-review.jsonl` by default, `--log` overrides it) redacts secret-looking values in reasons and details before writing; that is a backstop, not permission: credentials never go into the adapter, which is committed.
+
+Decision vocabulary: `allow` runs with no judge call; `judge` goes to the harness's judge model; `ask` goes to the owner; `block` is refused. Reading a command, wrappers, verb position and Python code cells are described in the sections below ("Tools the classifier does not model", "Python code", "Reading a command"); the most severe decision found anywhere in a command wins.
+
 ## Kubernetes (`kubectl`, `oc`)
 - Read-only verbs pass in any namespace, with `-A` and on cluster-scoped kinds: `get`, `list`, `describe`, `logs`, `top`, `events`, `explain`, `api-resources`, `api-versions`, `version`, `whoami`, `auth can-i`, `auth whoami`, `rollout status|history`, `adm top`, `wait`, `diff`, `config`, `cluster-info`.
 - Reads that still go to the owner (`ask`):

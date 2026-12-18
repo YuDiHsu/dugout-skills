@@ -4,14 +4,14 @@ Maintainer file, not linked from SKILL.md (PRINCIPLES §5). When a source change
 
 | Claim | Source | Checked |
 | :--- | :--- | :--- |
-| pre-commit runs on staged content by temporarily stashing unstaged changes, which is why a shared tree needs the snapshot hook (SKILL.md Rules) | [pre-commit](https://pre-commit.com/) | 2026-12-16 |
+| pre-commit runs on staged content by temporarily stashing unstaged changes, which is why a shared tree needs the snapshot hook (SKILL.md Rules; references/scripts.md) | [pre-commit](https://pre-commit.com/) | 2026-12-16 |
 | A git pre-commit hook can be bypassed with `--no-verify`, so hooks are local and the limit is recorded (SKILL.md Rules, Steps 8) | [git, githooks](https://git-scm.com/docs/githooks) | 2026-12-16 |
 | pre-push is called by `git push` and can stop it; the pre-push selection reads the refs (scripts/prepush_tests.py) | [git, githooks](https://git-scm.com/docs/githooks) | 2026-12-16 |
 | `pre-commit run` accepts `--from-ref` and `--to-ref` for the files changed between two commits (scripts/prepush_tests.py) | [pre-commit](https://pre-commit.com/) | 2026-12-16 |
 | Local hooks use `language: unsupported`, formerly `system` (assets/pre-commit-config.example.yaml) | [pre-commit](https://pre-commit.com/) | 2026-12-16 |
-| A git repository can have several linked working trees, used to give each agent its own checkout (SKILL.md Rules) | [git, git-worktree](https://git-scm.com/docs/git-worktree) | 2026-12-16 |
-| Parallel agent sessions are isolated by worktree (SKILL.md Rules) | [Claude Code, Run parallel sessions with worktrees](https://code.claude.com/docs/en/worktrees) | 2026-12-16 |
-| Parallel agents share a project through separate git worktrees (SKILL.md Rules) | [IQSS, Divide work between agents](https://iqss.github.io/dss-agentic-toolkit/chapters/parallel-work.html) (secondary) | 2026-12-16 |
+| A git repository can have several linked working trees, used to give each agent its own checkout (references/scripts.md, Why the snapshot hook exists) | [git, git-worktree](https://git-scm.com/docs/git-worktree) | 2026-12-16 |
+| Parallel agent sessions are isolated by worktree (references/scripts.md, Why the snapshot hook exists) | [Claude Code, Run parallel sessions with worktrees](https://code.claude.com/docs/en/worktrees) | 2026-12-16 |
+| Parallel agents share a project through separate git worktrees (references/scripts.md, Why the snapshot hook exists) | [IQSS, Divide work between agents](https://iqss.github.io/dss-agentic-toolkit/chapters/parallel-work.html) (secondary) | 2026-12-16 |
 | `git write-tree` writes a tree object for the index, used to snapshot exactly the staged content (scripts/precommit_snapshot.py) | [git, git-write-tree](https://git-scm.com/docs/git-write-tree) | 2026-12-16 |
 | The first line of a commit message is `type(scope): description` (scripts/check_commit_msg.py) | [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/) | 2026-12-16 |
 | AWS access key ids start with `AKIA` (scripts/check_secrets.py) | [AWS IAM, unique identifier prefixes](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_identifiers.html) | 2026-12-16 |

@@ -22,20 +22,17 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 - Whether server-side branch protection exists.
 
 ## Scripts
-All in `scripts/` (Python 3.9+, standard library only, `--help`):
+All in `scripts/` (Python 3.9+, standard library only, `--help`); behaviour details of each: [references/scripts.md](references/scripts.md), read it before changing or debugging a hook.
 - `scripts/check_commit_msg.py`: Conventional Commits first line, types, summary length and script, blank second line.
 - `scripts/check_secrets.py`: staged environment files, secret-looking assignments, keys, disabled TLS verification in Python.
 - `scripts/check_guardrails.py`: new `noqa`/`type: ignore`, removed test functions, deleted test files, workstation paths.
 - `scripts/check_licenses.py`: licences of installed dependencies against an allow-list and a JSON exceptions file.
-- `scripts/check_skills_lock.py`: offline check that skills pinned under `.agents/skills/` still match `.agents/skills.lock.json` (catches hand edits; no clone or network needed). Newer upstream versions are checked when skills are updated, not in this hook.
-- `scripts/prepush_tests.py`: pre-push test selection from the files between `PRE_COMMIT_FROM_REF` and `PRE_COMMIT_TO_REF`. Path `none` (only documentation changed), `passed` (the pushed commit's tree already passed the whole suite here), `fast` (no slow path changed and quick arguments are given) or `full`; any uncertainty is `full`. As a module it also gives `worktree_tree`, `record_passed` and `record_if_unchanged` for the recorder.
-- `scripts/test_check_commit_msg.py`, `scripts/test_check_secrets.py`, `scripts/test_check_guardrails.py`, `scripts/test_check_licenses.py`, `scripts/test_check_skills_lock.py`: tests for the five checks above (`python scripts/test_<name>.py`; temporary repositories or folders, fabricated package metadata; the git ones skip when git is missing).
-- `scripts/test_prepush_tests.py`: its tests (`python scripts/test_prepush_tests.py`, temporary git repository); copy it with the script and keep it in the project's test run.
-- `scripts/precommit_snapshot.py`: `install [--env NAME=VALUE ...]`, `uninstall`, and `run` (the hook git calls). Installed as the git `pre-commit` hook (honours `core.hooksPath` and linked worktrees; pre-commit's own hook is kept as `pre-commit.snapshot-backup`, `uninstall` restores it). With unstaged changes or untracked files in the tree it runs `pre-commit run --hook-stage pre-commit` in a throw-away worktree whose files are exactly the staged content (`git write-tree`, honours `GIT_INDEX_FILE`), so pre-commit finds nothing to stash and the shared tree is never touched; with a clean tree it runs pre-commit the normal way. A hook that changes files in the snapshot fails the commit and the changes are saved as a patch with the command to apply them; nothing is copied back. The snapshot is always removed, stale ones at the next run.
-- `scripts/test_precommit_snapshot.py`: its tests (`python scripts/test_precommit_snapshot.py`, temporary repositories, a stub `pre-commit` on PATH; needs git only); copy it with the script.
+- `scripts/check_skills_lock.py`: offline check that pinned skills under `.agents/skills/` still match `.agents/skills.lock.json`.
+- `scripts/prepush_tests.py`: pre-push test selection, path `none`, `passed`, `fast` or `full`; any uncertainty is `full`.
+- `scripts/precommit_snapshot.py`: `install [--env NAME=VALUE ...]`, `uninstall`, `run`; runs pre-commit on a snapshot of the staged content so a shared tree is never stashed.
+- Tests, to copy with their script: `scripts/test_check_commit_msg.py`, `scripts/test_check_secrets.py`, `scripts/test_check_guardrails.py`, `scripts/test_check_licenses.py`, `scripts/test_check_skills_lock.py`, `scripts/test_prepush_tests.py`, `scripts/test_precommit_snapshot.py` (`python scripts/test_<name>.py`).
 
 Copy the scripts into the project's hook folder (hooks must work on machines without this skill) and wire them as in `assets/pre-commit-config.example.yaml`. Keep project values in flags, not in edited copies.
-Assets: `assets/conftest-record-passed.py` holds the pytest hooks that record a passed tree; `assets/adapter-template.md` is the adapter.
 
 ## Steps
 1. Read the adapter; list which hooks the project already has.
@@ -48,7 +45,7 @@ Assets: `assets/conftest-record-passed.py` holds the pytest hooks that record a 
 8. Record in the adapter what hooks cannot cover (they run locally and can be skipped); server-side protection is the owner's decision.
 
 ## Rules
-- In a working tree shared by several agents, install `precommit_snapshot.py` so the hooks run on a snapshot of the index; commit through the harness as usual. Cause: pre-commit stashes every unstaged change while hooks run and restores it afterwards, so an edit another agent makes in that window is discarded; the snapshot has nothing unstaged, so nothing is stashed and the shared tree is not touched. Parallel agents are normally isolated by worktree ([Claude Code worktrees](https://code.claude.com/docs/en/worktrees), [IQSS parallel-work chapter](https://iqss.github.io/dss-agentic-toolkit/chapters/parallel-work.html)); this is the case where they share one tree on purpose.
+- In a working tree shared by several agents, install `precommit_snapshot.py` so the hooks run on a snapshot of the index; commit through the harness as usual. Why: [references/scripts.md](references/scripts.md), Why the snapshot hook exists.
 - A hook that blocks a correct change is fixed or its exception recorded with the owner's approval; never bypassed with `--no-verify`.
 - A push never runs less than the content needs: docs-only and already-passed unchanged content skip, anything uncertain (git error, missing ref, new branch) runs the full suite. A shared worktree records only content unchanged from the start to the end of the run, and only after a whole-suite run with nothing skipped or deselected.
 - New licence exceptions need the owner's approval and a reason in the exceptions file.

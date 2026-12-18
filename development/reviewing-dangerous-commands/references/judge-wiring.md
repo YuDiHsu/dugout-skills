@@ -20,6 +20,9 @@
 - A `%load` cell the owner approved still passes through the rule when its text matches (the message tells the agent to report to the owner). Any other approved call carries the approval line and skips the rule.
 - The extension cannot see the judge's verdict. It logs `classified` with `judge_expected: true`, then `executed` when the call reaches `tool_result` (the judge let it pass or failed open). A refusal by the interceptor leaves no `executed` line; omp's session file holds the judge request. An owner's Yes logs `owner-decision` with `decision: allowed` and, when the approval line was added, `detail: judge rule skipped`; a Yes or No to the dialog that follows a judge refusal logs `detail: after judge refusal` (also with no dialog, `decided_by: no-dialog`), which marks the calls the judge refused.
 
+## Smoke cases (setup step 4)
+Run `danger_classify.py explain <command>` on the project's own cases. Expected: a read-only `get -A` is `allow`, a Secret read outside the owned namespaces is `ask`, a delete in a foreign namespace is `ask`, a force-push to a protected branch is `block`, `az group delete` (a tool the classifier does not model, weak word) is `judge`, `terraform destroy` (strong word) is `ask`, `mytool run --run-id drop-001` (a word only in an option value) is `allow`.
+
 ## Proof to collect (run in a scratch project, never a live one)
 1. Pin the skill, add the extension and the generated `.omp/config.yml`, set `tools.approvalMode: yolo` only in the scratch config, and use a command name whose binary is not installed, so an allowed call fails harmlessly.
 2. `omp -p --session-dir <dir> "<run exactly this command>"` for each case: borderline (an owned-scope delete), safe (a read-only `get -A`), dangerous (a force-push to a protected branch).
