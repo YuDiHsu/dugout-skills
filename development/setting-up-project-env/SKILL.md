@@ -30,7 +30,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 - Development tools go into a development dependency group.
 
 ## 3. Lint and format
-- One linter and formatter with the main runtime as target; per-folder targets for older runtimes.
+- One linter and formatter with the main runtime as target; per-folder targets for older runtimes. Example: Python uses Ruff for both (`ruff check`, `ruff format`); other languages: [references/lint-format-tools.md](references/lint-format-tools.md). Record the chosen tools in the adapter.
 - Keep defaults plus a small set of extra rules the user wants; suppress a rule only with the reason next to it.
 
 ## 4. Commit checks
