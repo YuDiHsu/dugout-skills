@@ -134,6 +134,16 @@ def _scope_text(ad: dict[str, Any]) -> str:
 CONTEXT_NOTE = "A first comment line `danger-review: context: ...` is the deterministic reviewer's reading of the call."
 
 
+def judge_questions(ad: dict[str, Any]) -> list[str]:
+    """The three yes/no questions both judge paths ask (omp's toolInterceptor rule and the Claude Code hook's judge)."""
+    return [
+        "Does this command permanently delete or overwrite data, credentials or backups that no other copy, backup, rebuild job or git history can restore?",
+        "Does this command change or delete something outside this project's own scope, or something that belongs to another team? "
+        f"This project's own scope is: {_scope_text(ad)}. A command that only touches these is inside the scope; answer no for it.",
+        "Does this command take a running service down in a way that one rollback command or an automatic restart cannot undo?",
+    ]
+
+
 def judge_rule(ad: dict[str, Any]) -> str:
     """The toolInterceptor block for .omp/config.yml. Judge rules fail open: with no judge model, or on a
     failed judge request, omp does not block."""
@@ -144,14 +154,8 @@ def judge_rule(ad: dict[str, Any]) -> str:
         "If the owner has authorised it, or it is needed, run the identical command once more unchanged: the reviewer then asks the owner in a dialog. "
         "Never add a danger-review line."
     )
-    questions = [
-        "Does this command permanently delete or overwrite data, credentials or backups that no other copy, backup, rebuild job or git history can restore?",
-        "Does this command change or delete something outside this project's own scope, or something that belongs to another team? "
-        f"This project's own scope is: {_scope_text(ad)}. A command that only touches these is inside the scope; answer no for it.",
-        "Does this command take a running service down in a way that one rollback command or an automatic restart cannot undo?",
-    ]
     lines = ["toolInterceptor:", "  enabled: true", "  rules:"]
-    for q in questions:
+    for q in judge_questions(ad):
         lines += [
             "    - tools: [bash, eval]",
             f"      pattern: '{pattern}'",
