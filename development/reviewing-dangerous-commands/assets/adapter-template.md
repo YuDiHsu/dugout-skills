@@ -11,7 +11,7 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
     "protected": [{"kind": "<kind>", "name": "<name or glob>", "namespace": "<namespace>", "why": "<why it must not change without the owner>"}],
     "cluster_scoped_kinds": []
   },
-  "git": {"protected_branches": ["<branch or glob>"]},
+  "git": {"protected_branches": ["<branch or glob>"], "own_branches_only": false},
   "filesystem": {"protected_paths": ["<path inside the project that must not be deleted>"], "scratch_paths": ["<git-ignored scratch folder inside the project, relative to its root, optional: delete the key if there is none>"]},
   "storage": {"owned_buckets": ["<bucket this project owns>"], "protected_buckets": ["<bucket it must never touch>"]},
   "sql": {"protected_databases": ["<database name>"]},

@@ -10,10 +10,11 @@ import time
 from typing import Any
 
 from .core import Finding, glob_any
+from .shell import _cd_folder
 
 
 GIT_VALUE_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
-GIT_REPO_FLAGS = ("-C", "--git-dir", "--work-tree")  # they move the repository away from the folder the classifier tracks
+GIT_REPO_FLAGS = ("--git-dir", "--work-tree")  # they move the repository somewhere the classifier cannot know; -C is followed
 GIT_PROBE_SECONDS = 5  # one live git question
 GIT_PROBE_BUDGET = 9  # all live questions of one command; the extension gives the classifier 15 s
 
@@ -68,6 +69,33 @@ class _GitProbe:
         res = self.run(["merge-base", "--is-ancestor", sha, target])
         return res is not None and res[0] == 0
 
+    def own_commits_problem(self, sha: str, target: str, email: str) -> str | None:
+        """None when the tip and every commit the branch brought into `target` were authored by `email`; else why
+        not (or that git cannot say). Let M be the oldest commit on the first-parent line of `target` that has the
+        tip as an ancestor (`rev-list --first-parent --ancestry-path tip..target`). The branch's commits are the
+        tip and everything reachable from it that M's first parent cannot reach (`tip --not M^1`): for a merge
+        commit M, the commits that came in through its second parent. M itself is not checked, and neither is
+        the history the branch forked from. When the tip is on the line itself (a fast-forward merge, or the
+        tip is `target`) only the tip is checked. A squash merge is not on the target and never gets here."""
+        path = self.run(["rev-list", "--first-parent", "--ancestry-path", f"{sha}..{target}"])
+        if path is None or path[0] != 0:
+            return "git cannot list its commits"
+        line = path[1].split()
+        revs = [sha] if not line else [sha, "--not", f"{line[-1]}^1"]
+        log = self.run(["log", "--format=%ae", *revs]) if line else self.run(["log", "-1", "--format=%ae", sha])
+        tip = self.run(["log", "-1", "--format=%ae", sha])
+        if log is None or log[0] != 0 or tip is None or tip[0] != 0 or not tip[1].strip():
+            return "git cannot list its commits"
+        for author in [*tip[1].split(), *log[1].split()]:
+            if author.lower() != email.lower():
+                return f"author {author} is not you"
+        return None
+
+    def user_email(self) -> str | None:
+        res = self.run(["config", "user.email"])
+        email = res[1].strip() if res is not None and res[0] == 0 else ""
+        return email or None
+
 
 SHA_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
@@ -90,51 +118,81 @@ def _merge_targets(refs: list[tuple[str, str, str]], protected: list[str], remot
     return out
 
 
-def _unmerged_local(branches: list[str], protected: list[str], cwd: str | None) -> list[str]:
+def _merged_into(probe: _GitProbe, sha: str, targets: list[str], email: str | None, own_only: bool) -> str | None:
+    """None when `sha` is on one of `targets` (and, with `own_only`, all of it is the owner's); else the reason."""
+    for t in targets:
+        if probe.is_ancestor(sha, t):
+            if not own_only:
+                return None
+            return "user.email is not set" if email is None else probe.own_commits_problem(sha, t, email)
+    return "not merged"
+
+
+def _unmerged_local(branches: list[str], protected: list[str], cwd: str | None, own_only: bool = False) -> dict[str, str]:
     """The local branches whose tip is not provably on a protected branch (local or remote-tracking) or a
-    remote's HEAD, checked with git in `cwd`; all of them when cwd is unknown or git cannot answer. Merged
-    into the current HEAD does not count: HEAD may be a feature branch."""
+    remote's HEAD, checked with git in `cwd`, each with the reason; all of them when cwd is unknown or git cannot
+    answer. Merged into the current HEAD does not count: HEAD may be a feature branch. With `own_only` the
+    branch's commits must also be the owner's (`git config user.email`)."""
     if cwd is None:
-        return list(branches)
+        return {b: "not merged" for b in branches}
     probe = _GitProbe(cwd)
     refs = probe.refs()
     if refs is None:
-        return list(branches)
+        return {b: "not merged" for b in branches}
     tips = {name: sha for name, sha, _ in refs}
-    out: list[str] = []
+    email = probe.user_email() if own_only else None
+    out: dict[str, str] = {}
     for b in branches:
         ref = f"refs/heads/{b}"
         sha = tips.get(ref)
-        if sha is None or glob_any(protected, b) or not any(probe.is_ancestor(sha, t) for t in _merge_targets(refs, protected, None, ref)):
-            out.append(b)
+        if sha is None or glob_any(protected, b):
+            out[b] = "not merged"
+            continue
+        why = _merged_into(probe, sha, _merge_targets(refs, protected, None, ref), email, own_only)
+        if why:
+            out[b] = why
     return out
 
 
-def _unmerged_remote(remote: str, branches: list[str], protected: list[str], cwd: str | None) -> list[str]:
+def _unmerged_remote(remote: str, branches: list[str], protected: list[str], cwd: str | None, own_only: bool = False) -> dict[str, str]:
     """The branches of a configured remote whose real tip (`git ls-remote`, network) is not provably on that
-    remote's protected branches or its HEAD, as last fetched; all of them when cwd is unknown, `remote` is not a
-    configured remote name (a URL, `ext::...`), a branch is gone from the remote, or git cannot answer."""
+    remote's protected branches or its HEAD, as last fetched, each with the reason; all of them when cwd is
+    unknown, `remote` is not a configured remote name (a URL, `ext::...`), a branch is gone from the remote, or git
+    cannot answer. With `own_only` the branch's commits must also be the owner's."""
+    nope = {b: "not merged" for b in branches}
     if cwd is None:
-        return list(branches)
+        return nope
     probe = _GitProbe(cwd)
     names = probe.run(["remote"])
     refs = probe.refs() if names is not None and names[0] == 0 and remote in names[1].split() else None
     if refs is None:
-        return list(branches)
+        return nope
     live = probe.run(["ls-remote", remote, *[f"refs/heads/{b}" for b in branches]])
     if live is None or live[0] != 0:
-        return list(branches)
+        return nope
     tips: dict[str, str] = {}
     for line in live[1].splitlines():
         sha, _, ref = line.partition("\t")
         tips[ref.strip()] = sha.strip()
-    out: list[str] = []
+    email = probe.user_email() if own_only else None
+    out: dict[str, str] = {}
     for b in branches:
         sha = tips.get(f"refs/heads/{b}", "")
         skip = f"refs/remotes/{remote}/{b}"
-        if not SHA_RE.fullmatch(sha) or glob_any(protected, b) or not any(probe.is_ancestor(sha, t) for t in _merge_targets(refs, protected, remote, skip)):
-            out.append(b)
+        if not SHA_RE.fullmatch(sha) or glob_any(protected, b):
+            out[b] = "not merged"
+            continue
+        why = _merged_into(probe, sha, _merge_targets(refs, protected, remote, skip), email, own_only)
+        if why:
+            out[b] = why
     return out
+
+
+def _unmerged_note(unmerged: dict[str, str], all_branches: list[str], sep: str) -> str:
+    """What follows the list of branches in a reason: which failed, and why when it is not just `not merged`."""
+    if any(w != "not merged" for w in unmerged.values()):
+        return sep + "; ".join(f"{b}: {w}" for b, w in unmerged.items())
+    return "" if list(unmerged) == all_branches else f"{sep}{', '.join(unmerged)}"
 
 
 def git(args: list[str], ad: dict[str, Any], cwd: str | None = None) -> list[Finding]:
@@ -144,6 +202,9 @@ def git(args: list[str], ad: dict[str, Any], cwd: str | None = None) -> list[Fin
     repo_moved = False
     while i < len(args) and args[i].startswith("-"):
         repo_moved = repo_moved or args[i] in GIT_REPO_FLAGS or args[i].startswith(("--git-dir=", "--work-tree="))
+        if args[i] == "-C" and i + 1 < len(args):  # repeated -C compose, each relative to the one before
+            target = args[i + 1]
+            cwd = _cd_folder(target, cwd) if target else cwd
         i += 1 if "=" in args[i] or args[i] not in GIT_VALUE_FLAGS else 2
     if i >= len(args):
         return []
@@ -151,6 +212,7 @@ def git(args: list[str], ad: dict[str, Any], cwd: str | None = None) -> list[Fin
     if repo_moved:
         cwd = None
     protected = ad["git"]["protected_branches"]
+    own_only = bool(ad["git"].get("own_branches_only"))
     pos = [x for x in rest if not x.startswith("-")]
     if sub == "push":
         if "--mirror" in rest:
@@ -177,9 +239,9 @@ def git(args: list[str], ad: dict[str, Any], cwd: str | None = None) -> list[Fin
         out = []
         if forced:
             out.append(Finding("judge", "git-force-push", f"git force-push rewrites remote history of {', '.join(forced)}", ",".join(forced)))
-        unmerged = _unmerged_remote(pos[0], deleted, protected, cwd) if deleted else []
+        unmerged = _unmerged_remote(pos[0], deleted, protected, cwd, own_only) if deleted else {}
         if unmerged:
-            which = "" if unmerged == deleted else f": {', '.join(unmerged)}"
+            which = _unmerged_note(unmerged, deleted, ": ")
             out.append(Finding("judge", "git-delete-branch", f"git push deletes remote branch {', '.join(deleted)} (not provably merged{which}; fetch the remote first if the branch was just merged)", ",".join(unmerged)))
         return out
     if sub in ("filter-branch", "filter-repo"):
@@ -191,10 +253,11 @@ def git(args: list[str], ad: dict[str, Any], cwd: str | None = None) -> list[Fin
     if sub == "branch" and ("-D" in rest or ({"-d", "--delete"} & set(rest) and {"-f", "--force"} & set(rest))):
         if not pos or {"-r", "--remotes"} & set(rest):  # nothing named, or remote-tracking refs: nothing to prove
             return [Finding("judge", "git-branch-delete", "git branch -D deletes unmerged local work", ",".join(pos))]
-        unmerged = _unmerged_local(pos, protected, cwd)
+        unmerged = _unmerged_local(pos, protected, cwd, own_only)
         if not unmerged:
             return []
-        note = "" if unmerged == pos else f" (not provably merged: {', '.join(unmerged)})"
+        note = _unmerged_note(unmerged, pos, " (not provably merged: ")
+        note = f"{note})" if note else ""
         return [Finding("judge", "git-branch-delete", f"git branch -D deletes unmerged local work{note}", ",".join(unmerged))]
     if sub == "stash" and pos[:1] and pos[0] in ("drop", "clear"):
         return [Finding("judge", "git-stash-drop", f"git stash {pos[0]} discards stashed work", "")]

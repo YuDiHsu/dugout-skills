@@ -14,7 +14,7 @@ A filled adapter for an invented project, `demo-app`. Every name below is made u
     ],
     "cluster_scoped_kinds": ["consoleplugin"]
   },
-  "git": {"protected_branches": ["main", "release/*"]},
+  "git": {"protected_branches": ["main", "release/*"], "own_branches_only": false},
   "filesystem": {"protected_paths": ["data/raw", "backups"], "scratch_paths": ["tmp", "build/scratch"]},
   "storage": {"owned_buckets": ["demo-data"], "protected_buckets": ["shared-backups"]},
   "sql": {"protected_databases": ["billing"]},

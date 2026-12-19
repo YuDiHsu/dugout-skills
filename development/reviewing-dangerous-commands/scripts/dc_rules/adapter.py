@@ -15,7 +15,7 @@ from .unknown import _command_lists
 DEFAULTS: dict[str, Any] = {
     "owner": "the user",
     "kubernetes": {"owned_namespaces": [], "protected": [], "cluster_scoped_kinds": []},
-    "git": {"protected_branches": ["main", "master"]},
+    "git": {"protected_branches": ["main", "master"], "own_branches_only": False},
     "filesystem": {"protected_paths": [], "scratch_paths": []},
     "storage": {"owned_buckets": [], "protected_buckets": []},
     "sql": {"protected_databases": []},
@@ -310,6 +310,11 @@ def validate_adapter(data: Any, source: str = "adapter") -> dict[str, Any]:
                 out[section][key] = _protected(val, errors)
             elif key == "scratch_paths" and section == "filesystem":
                 out[section][key] = _scratch_paths(val, errors)
+            elif key == "own_branches_only" and section == "git":
+                if isinstance(val, bool):
+                    out[section][key] = val
+                else:
+                    errors.append("git.own_branches_only must be true or false")
             elif key in DEFAULTS[section]:
                 out[section][key] = _strings(val, f"{section}.{key}", errors)
     out["kubernetes"]["cluster_scoped_kinds"] = [canon_kind(k) for k in out["kubernetes"]["cluster_scoped_kinds"]]
