@@ -5,7 +5,10 @@ name: Release trigger eval
 #
 # Credentials: no API key. The job proves its identity to Anthropic with the GitHub OIDC token (Workload Identity Federation)
 # and gets a short-lived access token. The owner's federation rule (Claude Console, Workload identity) is, exactly:
-#   subject_prefix  repo:YuDiHsu/package-skills:ref:refs/tags/v*      (the trailing * makes it a prefix match; without it the match is exact)
+#   subject_prefix  repo:YuDiHsu@46337820/package-skills@1469611366:ref:refs/tags/v*
+#                   (the trailing * makes it a prefix match; without it the match is exact. GitHub's `sub` carries the owner
+#                   and repository ids after `@`, as the first run's authentication history showed on 2026-12-19, so the
+#                   name-only form `repo:YuDiHsu/package-skills:...` never matches)
 #   audience        https://api.anthropic.com
 #   claims          repository_owner=YuDiHsu, repository=YuDiHsu/package-skills, event_name=push,
 #                   repository_owner_id=46337820, repository_id=1469611366

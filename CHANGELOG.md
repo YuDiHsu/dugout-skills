@@ -4,6 +4,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Fixed
+- Release trigger eval: the documented federation rule subject was the name-only form, which GitHub's OIDC `sub` (owner and repository ids after `@`) never matches; every exchange of the first v0.8.0 run got HTTP 401 `match_subject_prefix`. The workflow header and CONTRIBUTING now give `repo:YuDiHsu@46337820/package-skills@1469611366:ref:refs/tags/v*`.
+
 ## [0.8.0] - 2026-12-19
 
 ### Added
