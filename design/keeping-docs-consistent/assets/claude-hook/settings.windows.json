@@ -1,0 +1,34 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "py",
+            "args": [
+              "-3",
+              "${CLAUDE_PROJECT_DIR}/.claude/skills/keeping-docs-consistent/scripts/docs_impact_claude_hook.py"
+            ]
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "py",
+            "args": [
+              "-3",
+              "${CLAUDE_PROJECT_DIR}/.claude/skills/keeping-docs-consistent/scripts/docs_impact_claude_hook.py"
+            ],
+            "timeout": 30,
+            "statusMessage": "Checking which documents the changes affect"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -189,8 +189,10 @@ python <REPO>/scripts/install.py user --agent both [--claude-target DIR]      # 
 ```
 - The default stays `--agent omp`, so nothing changes for a project that does not use it. Every copy is identical. The one lock `.agents/skills.lock.json` records each copy as `skills.<name>.targets.<agent>` with its `dest` (relative to the project; `~/...` or absolute at user level) and `sha256`; an entry installed for omp only keeps the older form without `targets`. A project that installed `--agent claude` only has no `.agents/skills` folder, and the lock stays at `.agents/skills.lock.json` (next to the omp folder at user level).
 - A copy the lock records is refreshed by every later install of that skill, whatever `--agent` says; `--agent` only adds a target. Vendored files (`--vendor-dest`) are unchanged: they are copied once per project and checked against the pinned skill, whichever copy it is.
-- `verify` (`verify --project <PROJECT>`) checks every recorded copy: name, content hash, a missing or edited copy. Edit a file in `.claude/skills/<name>/` and it fails with that path; restore it with `project <PROJECT> --agent both --force`.
-- `uninstall --project <PROJECT>` removes every copy the lock records when it is unedited, never a folder it did not put there (another skill in `.claude/skills` stays); `--agent claude` removes only the Claude Code copies and puts the lock entry back to the older form.
+- `verify` (`verify --project <PROJECT>`) checks every recorded copy: name, content hash, a missing or edited copy. Edit a file in `.claude/skills/<name>/` and it fails with that path; restore it with `project <PROJECT> --agent both --force`. In `.claude/skills` only the copies the lock records are checked (the project's own skills there, whose `name` is optional, are listed as `unmanaged`).
+- `uninstall --project <PROJECT>` removes every copy the lock records when it is unedited, never a folder it did not put there (another skill in `.claude/skills` stays); `--agent claude` removes only the Claude Code copies and puts the lock entry back to the older form. A recorded copy that is already gone is forgotten with the entry (and the vendored files go with the last copy).
+- A project that already pinned with v0.4.0 keeps working unchanged, also when `.agents/skills` is a link or junction to a shared folder: that folder is taken as written. `.claude/skills` must be a real folder inside the project; the install refuses (exit 2, nothing written) when it, or a recorded destination, leads outside it.
+- User level: the lock records `~/...` or an absolute path, and every command accepts only the default folder or the one named with `--claude-target` (`verify` and `uninstall` take it too, so name it again when you installed with it); a relative, network or other destination in the lock is refused.
 - Commit `.claude/skills/` with the `.agents/` changes, as the folder is the project's shared skills location. `.claude/settings.local.json` is a developer's private file and stays out of git.
 
 **Instructions.** Claude Code reads `AGENTS.md` itself (v2.1.277 or later) only while no `CLAUDE.md` exists on the path; one `CLAUDE.md` (also a developer's private `CLAUDE.local.md`) makes it ignore `AGENTS.md`. When the project declares Claude Code, generate import-only files and keep `AGENTS.md` the one source:
@@ -203,7 +205,7 @@ It writes `CLAUDE.md` (a banner comment and `@AGENTS.md`) next to every `AGENTS.
 
 **Rules.** The omp rule assets have Claude Code forms in `.claude/rules/`: copy `development/working-on-windows/assets/claude-rules/powershell-utf8-bom.md` (the `paths` front matter scopes it to `.ps1` files) and, if wanted, `development/guarding-repository/assets/claude-rules/git-safety.md`. The second is advice loaded every session: Claude Code rules have no command condition, so it cannot fire when `git push --force` is about to run.
 
-**Stop hook for docs impact.** `keeping-docs-consistent` ships `scripts/docs_impact_claude_hook.py`, the Claude Code counterpart of its omp extension: at `Stop` it lists the documents the session's changes leave out of date and lets Claude continue with the list; it never blocks. Merge this into `<PROJECT>/.claude/settings.json` (it is also `design/keeping-docs-consistent/assets/claude-hook/settings.json`; use `.claude/skills` in the path when the skill was installed with `--agent claude` only):
+**Stop hook for docs impact.** `keeping-docs-consistent` ships `scripts/docs_impact_claude_hook.py`, the Claude Code counterpart of its omp extension: at `Stop` it lists the documents the session's changes leave out of date and lets Claude continue with the list; it never blocks. Install the skill for Claude Code (`--agent claude` or `both`), which puts the script at `.claude/skills/keeping-docs-consistent/scripts/`, and merge this into `<PROJECT>/.claude/settings.json` (`design/keeping-docs-consistent/assets/claude-hook/settings.json`, shared with the team; `.claude/settings.local.json` for one developer):
 ```json
 {
   "hooks": {
@@ -213,7 +215,9 @@ It writes `CLAUDE.md` (a banner comment and `@AGENTS.md`) next to every `AGENTS.
           {
             "type": "command",
             "command": "python3",
-            "args": ["${CLAUDE_PROJECT_DIR}/.agents/skills/keeping-docs-consistent/scripts/docs_impact_claude_hook.py"]
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/skills/keeping-docs-consistent/scripts/docs_impact_claude_hook.py"
+            ]
           }
         ]
       }
@@ -224,7 +228,9 @@ It writes `CLAUDE.md` (a banner comment and `@AGENTS.md`) next to every `AGENTS.
           {
             "type": "command",
             "command": "python3",
-            "args": ["${CLAUDE_PROJECT_DIR}/.agents/skills/keeping-docs-consistent/scripts/docs_impact_claude_hook.py"],
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/skills/keeping-docs-consistent/scripts/docs_impact_claude_hook.py"
+            ],
             "timeout": 30,
             "statusMessage": "Checking which documents the changes affect"
           }
@@ -234,7 +240,11 @@ It writes `CLAUDE.md` (a banner comment and `@AGENTS.md`) next to every `AGENTS.
   }
 }
 ```
-On Windows `python3` does not exist: use `"command": "py"` with `"-3"` as the first element of `args`. It needs the project's `.agents/docs-impact.json` (the skill's "Docs impact" section). Success: `echo '{"hook_event_name":"Stop","session_id":"t","cwd":"<PROJECT>"}' | python3 <script> --project-dir <PROJECT>` prints one JSON line with `additionalContext` while a rule is unmet and nothing otherwise.
+Exactly what to edit, and when:
+- **Windows:** `python3` does not exist there. Use `design/keeping-docs-consistent/assets/claude-hook/settings.windows.json` instead, which is the same file with `"command": "py"` and `"-3"` as the first element of each `args` (exec form needs a real executable; `py.exe` is one).
+- **Skill installed with `--agent omp` only (the default):** the script is in `.agents/skills`, so replace `.claude/skills` by `.agents/skills` in both `args` paths. The other `--agent` values need no edit.
+- **Map elsewhere than `.agents/docs-impact.json`:** add `"--map", "<path relative to the project>"` to `args` after the script path.
+The hook needs the project's map (the skill's "Docs impact" section). Success: `echo '{"hook_event_name":"Stop","session_id":"t","cwd":"<PROJECT>"}' | python3 <script> --project-dir <PROJECT>` (`py -3` on Windows) prints one JSON line with `additionalContext` while a rule is unmet and nothing otherwise. The hook keeps its per-session state in the session's own scratch folder, or in a private per-user folder of the temporary folder (details in the script's `--help`).
 
 ## Failure handling
 | Symptom | Cause | Action |

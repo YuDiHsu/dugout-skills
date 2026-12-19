@@ -11,7 +11,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - keeping-docs-consistent: `scripts/docs_impact_claude_hook.py`, a SessionStart and Stop hook for Claude Code that lists the documents a session leaves out of date as non-blocking feedback (`additionalContext`); the settings entry is `assets/claude-hook/settings.json`, see `references/docs-impact.md`.
 
 ### Changed
-- guarding-repository: `check_skills_lock.py` checks every copy a lock entry records under `targets` (a Claude Code only pin needs no `.agents/skills`), and the example hook config also excludes `.claude/skills/` from the secret and guardrail scanners.
+- guarding-repository: `check_skills_lock.py` checks every copy a lock entry records under `targets` (a Claude Code only pin needs no `.agents/skills`), refuses a destination that is rooted, a network path or leaves the project through a link, fails on a skill in a pinned folder that the lock does not list (`--allow-unlocked FOLDER` for the project's own), and `--list-pinned` prints the folders for the scanner excludes; the example hook config excludes only the pinned folders of `.claude/skills/`, never the whole folder.
+- install: a user-level lock destination is accepted only when it is the default folder or the one given with `--claude-target` (also on `verify` and `uninstall`); a Claude Code folder that leads outside the project is refused before anything is written; a recorded copy already gone is forgotten by `uninstall`; v0.4.0 pins whose `.agents/skills` is a link keep working.
+- keeping-docs-consistent: the Claude Code hook keeps its state per project and session in the session's `scratchpad_dir` or a private per-user folder, writes it atomically, and stays silent on a `Stop` that is already continuing when the state cannot be saved; `settings.json` now points at `.claude/skills`, with `settings.windows.json` for `py -3`.
+- writing-agents-md: `compile_claude_md.py` never writes through a link, reports a folder or an unreadable `CLAUDE.md` instead of failing, and accepts `@./AGENTS.md`.
 - README: the automation targets omp and Claude Code; the danger-review extension, the RULES.md compile step and the model trigger evals stay omp. ROADMAP: the Claude Code target is delivered; the danger-review port remains, to be discussed with the owner.
 
 ## [0.4.0] - 2026-12-19

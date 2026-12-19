@@ -497,28 +497,71 @@ def wanted_agents(choice: str | None) -> list[str]:
     return {"claude": ["claude"], "both": ["omp", "claude"]}.get(choice or "omp", ["omp"])
 
 
-def lock_dest(folder: Path, project: Path | None) -> str:
-    """How the lock names a skills folder: relative to the project, or ~/... / absolute at user level."""
-    folder = folder.resolve()
-    if project is not None:
-        return folder.relative_to(project.resolve()).as_posix()
+def user_dest(folder: Path) -> str:
+    """How the user-level lock names a skills folder: `~/...` below the home folder, else the absolute path."""
     try:
-        return "~/" + folder.relative_to(Path.home().resolve()).as_posix()
+        return "~/" + folder.resolve().relative_to(Path.home().resolve()).as_posix()
     except ValueError:
-        return folder.as_posix()
+        return folder.resolve().as_posix()
 
 
-def locked_targets(project: Path | None, entry: object, omp_dir: Path) -> dict[str, tuple[str, Path, str]]:
+def default_dest(agent: str, folder: Path, project: Path | None) -> str:
+    """The lock text of a folder this command chose itself. In a project it is the fixed text of the agent, written
+    without looking at the disk, so a skills folder that is a junction or link to a shared folder (a v0.4.0 layout) is
+    named the way it always was."""
+    return PROJECT_DEST[agent] if project is not None else user_dest(folder)
+
+
+def lexical(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def target_folder(project: Path, agent: str, dest: object, what: str) -> Path:
+    """The folder of a project-level target. The omp default `.agents/skills` is taken as written (a link to a shared
+    folder there has always worked); every other destination, the Claude Code folder included, must stay inside the
+    project once links are resolved (ValueError)."""
+    if agent == "omp" and isinstance(dest, str) and same_path(safe_rel(dest, what), PROJECT_DEST["omp"]):
+        return project / ".agents" / "skills"
+    return project_folder(project, dest, what)
+
+
+def user_target_folder(agent: str, dest: object, expected: Path | None) -> Path:
+    """The folder of a user-level target: written as `~/...` or an absolute local path, never relative, rooted without
+    a drive, a `~user` form or a network path, and equal to the folder this command was told to use (the default or the
+    given --target / --claude-target). ValueError otherwise."""
+    if not isinstance(dest, str) or not dest.strip():
+        raise ValueError(f"lock target {agent!r}: expected a non-empty destination")
+    text = dest.strip()
+    if text.replace("\\", "/").startswith("//"):
+        raise ValueError(f"lock target {agent!r} destination {dest!r} is a network path")
+    if text.startswith("~"):
+        if not text.replace("\\", "/").startswith("~/"):
+            raise ValueError(f"lock target {agent!r} destination {dest!r}: only `~/...` is accepted, not another user's folder")
+        folder = Path(text).expanduser()
+    else:
+        folder = Path(text)
+    if not folder.is_absolute() or ".." in folder.parts:
+        raise ValueError(f"lock target {agent!r} destination {dest!r} must be `~/...` or an absolute local path without `..`")
+    if expected is not None and lexical(folder) != lexical(expected):
+        raise ValueError(
+            f"lock target {agent!r} destination {dest!r} is not the folder this command uses ({expected}); "
+            "pass --target / --claude-target with the folder the skills were installed to, or edit the lock by hand"
+        )
+    return folder
+
+
+def locked_targets(project: Path | None, entry: object, omp_dir: Path, expected: dict[str, Path] | None = None) -> dict[str, tuple[str, Path, str]]:
     """The copies a lock entry records, as {agent: (destination text, folder, sha256)}.
 
     An entry without `targets` is the older form: one omp copy in `omp_dir` hashed by the entry's `sha256`. Raises
-    ValueError for a malformed record or a destination that leaves the project, so a lock edited by hand or by a bad
-    merge cannot make install, verify or uninstall touch anything outside it."""
+    ValueError for a malformed record or a destination that leaves the project (project level) or is not the folder the
+    command was told to use (user level, `expected`), so a lock edited by hand or by a bad merge cannot make install,
+    verify or uninstall touch anything outside it."""
     if not isinstance(entry, dict):
         return {}
     raw = entry.get("targets")
     if raw is None:
-        return {"omp": (lock_dest(omp_dir, project), omp_dir, str(entry.get("sha256") or ""))}
+        return {"omp": (default_dest("omp", omp_dir, project), omp_dir, str(entry.get("sha256") or ""))}
     if not isinstance(raw, dict) or not raw:
         raise ValueError('lock "targets" must be {"omp"|"claude": {"dest": folder, "sha256": hash}}')
     out: dict[str, tuple[str, Path, str]] = {}
@@ -527,11 +570,9 @@ def locked_targets(project: Path | None, entry: object, omp_dir: Path) -> dict[s
             raise ValueError(f'lock target {agent!r}: expected "omp" or "claude" with {{"dest": folder, "sha256": hash}}')
         dest = rec.get("dest")
         if project is not None:
-            folder = project_folder(project, dest, "lock target destination")
-        elif isinstance(dest, str) and dest.strip():
-            folder = Path(dest).expanduser()
+            folder = target_folder(project, agent, dest, "lock target destination")
         else:
-            raise ValueError(f"lock target {agent!r}: expected a non-empty destination")
+            folder = user_target_folder(agent, dest, (expected or {}).get(agent))
         out[agent] = (str(dest), folder, str(rec.get("sha256") or ""))
     return out
 
@@ -554,6 +595,7 @@ class SkillPlan:
         self.skill = skill
         self.digest = digest
         self.acts: list[tuple[str, Path, str]] = []  # (agent, skills folder, install|replace|unchanged|conflict)
+        self.dests: dict[str, str] = {}  # agent -> the destination text the lock will record, known before anything is copied
         self.vendor: VendorPlan | None = None
         self.problems: list[str] = []
 
@@ -591,6 +633,12 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
     adopt = bool(getattr(args, "adopt", False))
     requested = wanted_agents(getattr(args, "agent", None))
     folders = {"omp": dest_dir, "claude": claude_dir(args)}
+    if project is not None:  # every folder this command will write is checked before anything is planned or written
+        for agent in requested:
+            try:
+                target_folder(project, agent, PROJECT_DEST[agent], f"{agent} skills folder")
+            except ValueError as exc:
+                fail(f"{exc}; nothing was written. Replace the link with a real folder inside the project, or install with --agent omp")
     claimed: dict[str, str] = {}  # vendored file (case folded where the system folds it) -> the skill that owns it
     for name, entry in lock.get("skills", {}).items():
         try:
@@ -606,7 +654,7 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
         entry = lock.get("skills", {}).get(s.name)
         recorded: dict[str, tuple[str, Path, str]] = {}
         try:
-            recorded = locked_targets(project, entry, dest_dir)
+            recorded = locked_targets(project, entry, dest_dir, folders)
         except ValueError as exc:
             fail(f"{s.name}: lock target entry: {exc}")
         for agent in AGENTS:  # an agent already recorded for this skill is refreshed whatever --agent says
@@ -615,8 +663,9 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
             folder = folders[agent]
             if agent in recorded and not same_folder(recorded[agent][1], folder):
                 if agent in requested:
-                    sp.problems.append(f"{s.name} has its {agent} copy in {recorded[agent][0]!r}, not {lock_dest(folder, project)!r}; run `uninstall --agent {agent}` for it first to move it")
+                    sp.problems.append(f"{s.name} has its {agent} copy in {recorded[agent][0]!r}, not {default_dest(agent, folder, project)!r}; run `uninstall --agent {agent}` for it first to move it")
                 folder = recorded[agent][1]
+            sp.dests[agent] = recorded[agent][0] if agent in recorded else default_dest(agent, folder, project)
             target = folder / s.name
             if target.is_symlink() or target.exists():
                 same = not target.is_symlink() and target.is_dir() and tree_hash(target) == sp.digest
@@ -680,7 +729,7 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
             vendor = sp.vendor.entry() if sp.vendor is not None else None
             if vendor:
                 entries[sp.skill.name]["vendor"] = vendor
-            copies = {agent: (lock_dest(folder, project), folder, sp.digest) for agent, folder, _ in sp.acts}
+            copies = {agent: (sp.dests[agent], folder, sp.digest) for agent, folder, _ in sp.acts}
             records = target_records(copies)
             if records:
                 entries[sp.skill.name]["targets"] = records
@@ -772,7 +821,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     copies: dict[str, dict[str, tuple[str, Path, str]]] = {}  # skill -> agent -> (destination text, folder, sha256)
     for name, entry in sorted(locked.items()):
         try:
-            copies[name] = locked_targets(project, entry, dest_dir)
+            copies[name] = locked_targets(project, entry, dest_dir, {"omp": dest_dir, "claude": claude_dir(args)})
         except ValueError as exc:
             errors.append(f"{name}: lock target entry: {exc}")
     # every skills folder to list: the omp folder when it exists, and each folder a lock entry records a copy in
@@ -796,11 +845,15 @@ def cmd_verify(args: argparse.Namespace) -> int:
                 continue
             name = front_matter_name(skill_md)
             status = "ok"
+            h = tree_hash(child.resolve()) if child.exists() else "-"
+            record = next((rec for a, rec in copies.get(child.name, {}).items() if folder_key(rec[1]) == key), None)
+            if agent != "omp" and not record:
+                # a Claude Code folder also holds the project's own skills, whose `name` is optional there
+                print(f"{'ok':<14} {child.name:<40} {h[:12]}  unmanaged ({agent})")
+                continue
             if name != child.name:
                 status = "NAME MISMATCH"
                 errors.append(f"{child}: front-matter name {name!r} does not equal the folder name {child.name!r}")
-            h = tree_hash(child.resolve()) if child.exists() else "-"
-            record = next((rec for a, rec in copies.get(child.name, {}).items() if folder_key(rec[1]) == key), None)
             if record:
                 if record[2] and record[2] != h and not child.is_symlink():
                     status = "MODIFIED"
@@ -863,7 +916,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
         if record:
             vendored[name] = record
         try:
-            copies[name] = locked_targets(scope, locked.get(name), dest_dir)
+            copies[name] = locked_targets(scope, locked.get(name), dest_dir, defaults)
         except ValueError as exc:
             fail(f"{name}: lock target entry: {exc}. Nothing was removed; repair that record in the lock by hand (`dest` is a folder inside the project) and repeat")
     for name in names:
@@ -877,7 +930,9 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
             folders = {a: defaults[a] for a in agents}
             digests = {a: "" for a in agents}
         present = [a for a in agents if (folders[a] / name).is_symlink() or (folders[a] / name).exists()]
-        if not present:
+        # a recorded copy that is already gone (deleted by hand) is forgotten with the entry, whichever agents were asked for
+        missing = [a for a in recs if name in locked and not ((recs[a][1] / name).is_symlink() or (recs[a][1] / name).exists())]
+        if not present and not missing:
             continue
         refuse = False
         for a in present:
@@ -887,7 +942,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
             if not ours and not args.force:
                 say("skip", f"{target}: modified or not installed by this repository; pass --force to remove it")
                 refuse = True
-        final = name in locked and bool(recs) and set(recs) <= set(present)  # no recorded copy remains afterwards
+        final = name in locked and bool(recs) and set(recs) <= set(present) | set(missing)  # no recorded copy remains afterwards
         if not refuse and final and name in vendored:
             dest, folder, files = vendored[name]
             edited = [f"{dest}/{n}" for n, h in sorted(files.items()) if (folder / n).is_file() and file_hash(folder / n) != h]
@@ -905,12 +960,14 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
                     (folder / fname).unlink()
             if not args.dry_run:
                 remove_empty(folder)
+        for a in missing:
+            say("dry-run forget" if args.dry_run else "forget", f"{recs[a][1] / name}  (already gone)")
         for a in present:
             target = folders[a] / name
             say("dry-run remove" if args.dry_run else "remove", str(target))
             if not args.dry_run:
                 remove(target)
-        removed[name] = set(present)
+        removed[name] = set(present) | set(missing)
     if not args.dry_run and locked and removed:
         for name, gone in removed.items():
             if name not in locked:
@@ -987,6 +1044,7 @@ def build_parser() -> argparse.ArgumentParser:
     v = sub.add_parser("verify", help="list installed skills; check name == folder and lock hashes")
     v.add_argument("--project", metavar="PATH", help="verify PATH/.agents/skills instead of the user level")
     v.add_argument("--target", metavar="DIR", help="skills folder to verify (default ~/.agents/skills)")
+    v.add_argument("--claude-target", metavar="DIR", help="Claude Code skills folder the user-level skills were installed to (default ~/.claude/skills)")
     v.add_argument("--select", nargs="+", metavar="SEL", default=None, help="skills that must be installed (default: no presence requirement beyond the lock)")
     v.add_argument("--against-source", action="store_true", help="warn when an installed skill differs from this repository's current copy")
     v.set_defaults(func=cmd_verify)

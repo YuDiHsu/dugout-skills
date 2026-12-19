@@ -1,19 +1,22 @@
 # Example local hooks; copy into the project's .pre-commit-config.yaml and adjust paths and flags from the adapter.
 # `language: unsupported` needs pre-commit 4.4.0 or later; older versions call it `system`.
-# Pinned skill copies under .agents/skills/ (and .claude/skills/ when the project pins for Claude Code too) are excluded from the scanners (they contain the patterns the scanners detect); check_skills_lock.py guards those copies.
+# Pinned skill copies under .agents/skills/ are excluded from the scanners (they contain the patterns the scanners detect); check_skills_lock.py guards those copies.
+# A project that also pins for Claude Code excludes only the pinned folders of .claude/skills/, one pattern per line of
+# `python <hooks>/check_skills_lock.py --list-pinned` that starts with .claude/skills/ (never the whole folder: the project's own
+# Claude Code skills live there too and stay scanned; add --allow-unlocked .claude/skills to the skills-lock entry for them).
 default_install_hook_types: [pre-commit, commit-msg, pre-push]
 repos:
   - repo: local
     hooks:
       - id: secrets
         name: block environment files and secrets
-        entry: python <hooks>/check_secrets.py --exclude "<hooks>/*" --exclude ".agents/skills/*" --exclude ".claude/skills/*"
+        entry: python <hooks>/check_secrets.py --exclude "<hooks>/*" --exclude ".agents/skills/*" --exclude ".claude/skills/<pinned skill>/*"
         language: unsupported
         pass_filenames: false
         always_run: true
       - id: guardrails
         name: block new suppressions, deleted tests, workstation paths
-        entry: python <hooks>/check_guardrails.py --skip <hooks>/ --skip .agents/skills/ --skip .claude/skills/
+        entry: python <hooks>/check_guardrails.py --skip <hooks>/ --skip .agents/skills/ --skip .claude/skills/<pinned skill>/
         language: unsupported
         pass_filenames: false
         always_run: true

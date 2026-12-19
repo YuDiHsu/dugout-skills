@@ -6,7 +6,9 @@
           {
             "type": "command",
             "command": "python3",
-            "args": ["${CLAUDE_PROJECT_DIR}/.agents/skills/keeping-docs-consistent/scripts/docs_impact_claude_hook.py"]
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/skills/keeping-docs-consistent/scripts/docs_impact_claude_hook.py"
+            ]
           }
         ]
       }
@@ -17,7 +19,9 @@
           {
             "type": "command",
             "command": "python3",
-            "args": ["${CLAUDE_PROJECT_DIR}/.agents/skills/keeping-docs-consistent/scripts/docs_impact_claude_hook.py"],
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/skills/keeping-docs-consistent/scripts/docs_impact_claude_hook.py"
+            ],
             "timeout": 30,
             "statusMessage": "Checking which documents the changes affect"
           }

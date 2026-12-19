@@ -19,6 +19,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -32,6 +33,20 @@ MAP = {
         {"id": "api-docs", "when": {"paths": ["api/**"]}, "require": ["docs/api.md"], "why": "the API reference describes the endpoints", "skill": "keeping-docs-consistent"},
     ],
 }
+
+
+def make_link(link: Path, target: Path) -> None:
+    """A directory junction (`mklink /J` through cmd) on Windows, a symbolic link elsewhere; skip where neither works."""
+    target.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        res = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if res.returncode != 0:
+            raise unittest.SkipTest(f"mklink /J is not available here: {res.stdout.strip()} {res.stderr.strip()}")
+        return
+    try:
+        os.symlink(str(target), str(link), target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        raise unittest.SkipTest(f"symbolic links cannot be created here: {exc}")
 
 
 def clean_env() -> dict:
@@ -72,18 +87,25 @@ class HookCase(unittest.TestCase):
         data.update(extra)
         return json.dumps(data).encode("utf-8")
 
-    def feed(self, payload: bytes, *extra: str):
-        argv = ["--project-dir", str(self.repo), "--state-dir", str(self.state), *extra]
+    def feed(self, payload: bytes, *extra: str, state=True):
+        argv = ["--project-dir", str(self.repo), *(["--state-dir", str(self.state)] if state else []), *extra]
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = hook.main(argv, stdin=payload)
         return code, out.getvalue(), err.getvalue()
 
-    def start(self, source: str = "startup"):
-        return self.feed(self.event("SessionStart", source=source, model="claude-opus-5"))
+    def start(self, source: str = "startup", **kw):
+        return self.feed(self.event("SessionStart", source=source, model="claude-opus-5"), **kw)
 
-    def stop(self, active: bool = False):
-        return self.feed(self.event("Stop", stop_hook_active=active, last_assistant_message="Done.", background_tasks=[], session_crons=[]))
+    def stop(self, active: bool = False, **kw):
+        return self.feed(self.event("Stop", stop_hook_active=active, last_assistant_message="Done.", background_tasks=[], session_crons=[]), **kw)
+
+    def states(self, folder=None):
+        return sorted((folder or self.state).glob("*.json"))
+
+    def only_state(self, folder=None):
+        (path,) = self.states(folder)
+        return json.loads(path.read_text(encoding="utf-8"))
 
 
 class StopTests(HookCase):
@@ -139,15 +161,15 @@ class StopTests(HookCase):
 
     def test_resume_keeps_the_remembered_head_and_clear_replaces_it(self):
         self.start()
-        first = json.loads((self.state / "abc123.json").read_text(encoding="utf-8"))["base"]
+        first = self.only_state()["base"]
         self.write("api/new.py")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "feat: api")
         self.start("resume")
-        self.assertEqual(json.loads((self.state / "abc123.json").read_text(encoding="utf-8"))["base"], first)
+        self.assertEqual(self.only_state()["base"], first)
         self.assertIn("api-docs", self.stop()[1])
         self.start("clear")
-        self.assertEqual(json.loads((self.state / "abc123.json").read_text(encoding="utf-8"))["base"], self.git("rev-parse", "HEAD"))
+        self.assertEqual(self.only_state()["base"], self.git("rev-parse", "HEAD"))
 
     def test_it_fails_open_and_says_why_on_stderr(self):
         self.start()
@@ -169,7 +191,100 @@ class StopTests(HookCase):
         other["session_id"] = "other/../session"
         code, out, err = self.feed(json.dumps(other).encode("utf-8"))
         self.assertIn("api-docs", out)  # not deduplicated against the first session
-        self.assertEqual(sorted(p.suffix for p in self.state.iterdir()), [".json", ".json"])
+        self.assertEqual(len(self.states()), 2)
+        self.assertEqual(sorted(p.suffix for p in self.state.iterdir()), [".json", ".json"])  # no temporary file is left behind
+
+
+class StateTests(HookCase):
+    def test_an_unsaveable_state_cannot_make_the_same_list_come_back_on_every_stop(self):
+        blocked = self.tmp / "not-a-folder"
+        blocked.write_text("a file where the state folder should be\n", encoding="utf-8")
+        self.write("api/new.py")
+        args = ("--state-dir", str(blocked))
+        first = self.feed(self.event("Stop", stop_hook_active=False), *args, state=False)
+        self.assertIn("api-docs", first[1])  # not yet continuing: the reminder is still given
+        for _ in range(2):
+            code, out, err = self.feed(self.event("Stop", stop_hook_active=True), *args, state=False)
+            self.assertEqual((code, out), (0, ""))
+            self.assertIn("state", err)
+
+    def test_a_state_that_cannot_be_written_but_is_not_a_repeat_still_reminds_once_when_not_continuing(self):
+        # a read-only target name: replacing it fails, the first Stop (not continuing) still reminds
+        self.start()
+        self.write("api/new.py")
+        with mock.patch.object(hook.os, "replace", side_effect=OSError("denied")):
+            code, out, err = self.stop()
+            self.assertIn("api-docs", out)
+            self.assertIn("could not save", err)
+            code, out, err = self.stop(active=True)
+        self.assertEqual(out, "")
+        self.assertEqual([p.name for p in self.state.iterdir() if p.name.startswith(".state-")], [])  # the temporary file is removed
+
+    def test_the_session_scratch_folder_of_the_event_holds_the_state(self):
+        scratch = self.tmp / "scratch"
+        scratch.mkdir()
+        payload = json.loads(self.event("SessionStart", source="startup").decode("utf-8"))
+        payload["scratchpad_dir"] = str(scratch)
+        code, out, err = self.feed(json.dumps(payload).encode("utf-8"), state=False)
+        self.assertEqual((code, out, err), (0, "", ""))
+        self.assertEqual(len(self.states(scratch / "docs-impact")), 1)
+        self.assertFalse(self.state.exists())
+
+    def test_without_a_scratch_folder_the_state_goes_to_a_per_user_folder_of_the_temporary_folder(self):
+        systmp = self.tmp / "systmp"
+        systmp.mkdir()
+        with mock.patch.object(hook.tempfile, "gettempdir", return_value=str(systmp)):
+            self.assertEqual(self.start(state=False)[1:], ("", ""))
+        (folder,) = list(systmp.iterdir())
+        self.assertEqual(folder.name, f"docs-impact-claude-{hook.user_id()}")
+        self.assertEqual(len(self.states(folder)), 1)
+        if hasattr(os, "getuid"):
+            self.assertEqual(os.lstat(str(folder)).st_mode & 0o077, 0)
+
+    def test_the_same_session_id_in_two_projects_keeps_two_states(self):
+        self.start()
+        other = self.tmp / "other-project"
+        argv = ["--project-dir", str(other), "--state-dir", str(self.state)]
+        out_, err_ = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out_), contextlib.redirect_stderr(err_):
+            hook.main(argv, stdin=self.event("SessionStart", source="startup"))
+        self.assertEqual(len(self.states()), 2)
+
+    def test_a_folder_of_another_owner_is_not_used(self):
+        folder = self.tmp / "theirs"
+        folder.mkdir()
+        mine = os.lstat(str(folder)).st_uid
+        with mock.patch.object(os, "getuid", lambda: mine + 1, create=True), contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(hook.private_dir(folder))
+        if hasattr(os, "getuid"):
+            folder.chmod(0o755)  # open to others
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertIsNone(hook.private_dir(folder))
+            folder.chmod(0o700)
+            self.assertEqual(hook.private_dir(folder), folder)
+
+    def test_a_linked_state_folder_is_refused(self):
+        if os.name == "nt" and not hasattr(os.path, "isjunction"):
+            self.skipTest("this Python (before 3.12) cannot tell a junction from a folder on Windows")
+        linked = self.tmp / "linked-folder"
+        make_link(linked, self.tmp / "link-target")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(hook.private_dir(linked))
+
+    def test_a_state_file_that_is_a_link_is_ignored_and_replaced_not_followed(self):
+        victim = self.tmp / "victim.txt"
+        victim.write_text("keep me\n", encoding="utf-8")
+        self.state.mkdir()
+        path = hook.state_file(self.state, str(self.repo), "abc123")
+        try:
+            os.symlink(str(victim), str(path))
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"symbolic links cannot be created here: {exc}")
+        self.assertEqual(hook.load_state(path), {})
+        self.start()
+        self.assertEqual(victim.read_text(encoding="utf-8"), "keep me\n")
+        self.assertFalse(path.is_symlink())
+        self.assertIn("base", self.only_state())
 
 
 class CommandLineTests(HookCase):
@@ -187,15 +302,28 @@ class CommandLineTests(HookCase):
 
 
 class SettingsSnippet(unittest.TestCase):
-    def test_the_snippet_registers_both_events_and_points_at_this_script(self):
-        data = json.loads(SETTINGS.read_text(encoding="utf-8"))
-        for event in ("SessionStart", "Stop"):
-            (handler,) = data["hooks"][event][0]["hooks"]
-            self.assertEqual(handler["type"], "command")
-            (arg,) = handler["args"]
-            prefix = "${CLAUDE_PROJECT_DIR}/.agents/skills/keeping-docs-consistent/"
-            self.assertTrue(arg.startswith(prefix), arg)
-            self.assertTrue((HERE.parent / arg[len(prefix):]).is_file(), arg)
+    PREFIX = "${CLAUDE_PROJECT_DIR}/.claude/skills/keeping-docs-consistent/"
+
+    def handlers(self, name):
+        data = json.loads((SETTINGS.parent / name).read_text(encoding="utf-8"))
+        return {event: data["hooks"][event][0]["hooks"] for event in ("SessionStart", "Stop")}
+
+    def test_the_snippets_register_both_events_and_point_at_this_script_in_the_claude_skills_folder(self):
+        for name, launcher, lead in (("settings.json", "python3", []), ("settings.windows.json", "py", ["-3"])):
+            for event, (handler,) in self.handlers(name).items():
+                self.assertEqual((handler["type"], handler["command"]), ("command", launcher), (name, event))
+                self.assertEqual(handler["args"][: len(lead)], lead, (name, event))
+                (arg,) = handler["args"][len(lead):]
+                self.assertTrue(arg.startswith(self.PREFIX), arg)
+                self.assertTrue((HERE.parent / arg[len(self.PREFIX):]).is_file(), arg)
+
+    def test_the_windows_snippet_differs_from_the_other_only_in_the_launcher(self):
+        posix, windows = self.handlers("settings.json"), self.handlers("settings.windows.json")
+        for event in posix:
+            a, b = dict(posix[event][0]), dict(windows[event][0])
+            a.pop("command"), b.pop("command")
+            a["args"], b["args"] = a["args"], b["args"][1:]
+            self.assertEqual(a, b, event)
 
 
 if __name__ == "__main__":

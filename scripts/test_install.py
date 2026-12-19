@@ -5,6 +5,8 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,6 +17,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import install  # noqa: E402
 
 LOCK = "skills.lock.json"
+
+
+def make_link(link: Path, target: Path) -> None:
+    """A directory junction (`mklink /J` through cmd, no privilege needed) on Windows, a symbolic link elsewhere; the
+    test is skipped where neither can be made."""
+    target.mkdir(parents=True, exist_ok=True)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        res = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if res.returncode != 0:
+            raise unittest.SkipTest(f"mklink /J is not available here: {res.stdout.strip()} {res.stderr.strip()}")
+        return
+    try:
+        os.symlink(str(target), str(link), target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        raise unittest.SkipTest(f"symbolic links cannot be created here: {exc}")
 
 
 def run_install(project: Path, source: str, select, force=False):
@@ -444,9 +462,23 @@ class AgentTargets(unittest.TestCase):
         return self.run_cmd(install.cmd_install, "project", select=list(select), path=str(self.proj), target=None, force=force, dry_run=False,
                             allow_uncommitted=True, scaffold_adapters=False, vendor_dest=list(dest) if dest else None, adopt=False, agent=agent)
 
-    def install_user(self, agent=None, select=("all",), force=False):
-        return self.run_cmd(install.cmd_install, "user", select=list(select), path=None, target=str(self.user / "agents-skills"), claude_target=str(self.user / "claude-skills"),
-                            force=force, dry_run=False, allow_uncommitted=True, scaffold_adapters=False, agent=agent)
+    def install_user(self, agent=None, select=("all",), force=False, dry_run=False, claude_target="default"):
+        if claude_target == "default":
+            claude_target = str(self.user / "claude-skills")
+        return self.run_cmd(install.cmd_install, "user", select=list(select), path=None, target=str(self.user / "agents-skills"), claude_target=claude_target,
+                            force=force, dry_run=dry_run, allow_uncommitted=True, scaffold_adapters=False, agent=agent)
+
+    def verify_user(self, claude_target="default"):
+        if claude_target == "default":
+            claude_target = str(self.user / "claude-skills")
+        return self.run_cmd(install.cmd_verify, project=None, target=str(self.user / "agents-skills"), claude_target=claude_target, select=None, against_source=False)
+
+    def uninstall_user(self, claude_target="default", **kw):
+        if claude_target == "default":
+            claude_target = str(self.user / "claude-skills")
+        opts = dict(project=None, target=str(self.user / "agents-skills"), claude_target=claude_target, select=None, dry_run=False, force=False, agent=None)
+        opts.update(kw)
+        return self.run_cmd(install.cmd_uninstall, **opts)
 
     def verify(self, **kw):
         opts = dict(project=str(self.proj), target=None, select=None, against_source=False)
@@ -578,6 +610,82 @@ class AgentTargets(unittest.TestCase):
             self.assertEqual((victim / "alpha" / "SKILL.md").read_bytes(), b"keep me\n", bad)
         self.assertTrue(self.omp().is_dir())
 
+    def test_a_claude_folder_also_holds_the_projects_own_skills_whose_name_is_optional(self):
+        self.install("claude")
+        own = self.proj / ".claude" / "skills" / "ours"
+        own.mkdir()
+        (own / "SKILL.md").write_bytes(b"---\ndescription: no name field, which Claude Code allows\n---\n")
+        code, out, err = self.verify()
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("unmanaged (claude)", out)
+        (self.claude() / "SKILL.md").write_bytes(b"---\nname: other\ndescription: x\n---\n")  # a pinned copy is still held to its name
+        code, out, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("does not equal the folder name", err)
+
+    def test_a_linked_agents_skills_folder_of_an_older_pin_keeps_working(self):
+        shared = self.proj.parent / "shared-skills"
+        make_link(self.proj / ".agents" / "skills", shared)
+        for agent in (None, "both"):
+            code, out, err = self.install(agent, force=True)
+            self.assertEqual((code, err), (0, ""), out)
+            self.assertTrue((shared / "alpha" / "SKILL.md").is_file())
+            self.assertEqual(self.lock()["skills"]["alpha"].get("targets", {}).get("omp", {"dest": ".agents/skills"})["dest"], ".agents/skills")
+            code, out, err = self.verify()
+            self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(self.uninstall()[0], 0)
+        self.assertFalse((shared / "alpha").exists())
+        self.assertFalse((self.claude()).exists())
+
+    def test_a_claude_folder_that_leads_outside_the_project_is_refused_before_anything_is_written(self):
+        outside = self.proj.parent / "outside"
+        make_link(self.proj / ".claude", outside)
+        for agent in ("claude", "both"):
+            code, out, err = self.install(agent)
+            self.assertEqual(code, 2, agent)
+            self.assertIn("outside the project", err)
+            self.assertEqual(os.listdir(str(outside)), [], agent)
+            self.assertFalse((self.proj / ".agents").exists(), agent)
+            self.assertNotIn("Traceback", err)
+        self.assertEqual(self.install()[0], 0)  # omp alone does not touch it
+
+    def test_a_user_level_destination_other_than_the_one_given_is_refused_everywhere(self):
+        self.assertEqual(self.install_user("both", select=("alpha",))[0], 0)
+        other = self.user / "elsewhere"
+        for bad in ("relative_dir/sk", other.as_posix(), "//127.0.0.1/C$/x", "~root/sk", "~/../x", ""):
+            lock = self.lock("user")
+            lock["skills"]["alpha"]["targets"]["claude"]["dest"] = bad
+            (self.user / LOCK).write_bytes(json.dumps(lock).encode("utf-8"))
+            for run in (self.verify_user, lambda: self.install_user("both", dry_run=True), self.uninstall_user):
+                code, out, err = run()
+                self.assertIn(code, (1, 2), bad)
+                self.assertIn("lock target", err, bad)
+            self.assertTrue((self.user / "claude-skills" / "alpha").is_dir(), bad)
+            self.assertFalse(other.exists() or (self.proj / "relative_dir").exists(), bad)
+        # the folder it was installed to, named again with --claude-target, is accepted; the default is not it
+        lock = self.lock("user")
+        lock["skills"]["alpha"]["targets"]["claude"]["dest"] = (self.user / "claude-skills").as_posix()
+        (self.user / LOCK).write_bytes(json.dumps(lock).encode("utf-8"))
+        self.assertEqual(self.verify_user()[0], 0)
+        self.assertEqual(self.verify_user(claude_target=None)[0], 1)
+
+    def test_a_recorded_copy_deleted_by_hand_is_forgotten_by_uninstall(self):
+        self.install("both")
+        install.remove(self.omp())
+        code, out, err = self.uninstall(select=["alpha"])
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("forget", out)
+        self.assertNotIn("alpha", self.lock()["skills"])
+        self.assertFalse(self.claude().exists())
+        self.assertFalse((self.proj / "tools" / "ts" / "a.py").exists())  # the vendored files went with the last copy
+        self.assertTrue((self.proj / "tools" / "ts" / "c.py").is_file())  # beta's stay
+        self.assertEqual(self.verify()[0], 0)
+        # one agent asked for, the other already gone: both leave the entry
+        self.install("both", select=("alpha",))
+        install.remove(self.omp())
+        self.assertEqual(self.uninstall(select=["alpha"], agent="claude")[0], 0)
+        self.assertNotIn("alpha", self.lock()["skills"])
+
     def test_a_dry_run_writes_nothing_for_either_agent(self):
         code, out, err = self.run_cmd(install.cmd_install, "project", select=["all"], path=str(self.proj), target=None, force=False, dry_run=True,
                                       allow_uncommitted=True, scaffold_adapters=False, vendor_dest=None, adopt=False, agent="both")
@@ -591,10 +699,10 @@ class AgentTargets(unittest.TestCase):
         self.assertTrue((self.user / "claude-skills" / "alpha" / "SKILL.md").is_file())
         recorded = self.lock("user")["skills"]["alpha"]["targets"]
         self.assertEqual(Path(recorded["claude"]["dest"]).expanduser().resolve(), (self.user / "claude-skills").resolve())
-        code, out, err = self.run_cmd(install.cmd_verify, project=None, target=str(self.user / "agents-skills"), select=None, against_source=False)
+        code, out, err = self.verify_user()
         self.assertEqual(code, 0, err)
         self.assertIn("(claude)", out)
-        code, out, err = self.run_cmd(install.cmd_uninstall, project=None, target=str(self.user / "agents-skills"), claude_target=None, select=None, dry_run=False, force=False, agent=None)
+        code, out, err = self.uninstall_user()
         self.assertEqual((code, err), (0, ""), out)
         self.assertFalse((self.user / "claude-skills" / "alpha").exists())
         self.assertFalse((self.user / "agents-skills" / "alpha").exists())

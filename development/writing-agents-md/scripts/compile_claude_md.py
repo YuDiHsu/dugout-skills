@@ -22,10 +22,13 @@ Commands (PATH is a folder, searched for AGENTS.md files, or one AGENTS.md; defa
 What is already next to an AGENTS.md decides what happens:
   missing or empty                       build writes the generated file
   exactly the generated file             unchanged
-  hand-written and imports AGENTS.md     kept (it may hold Claude-specific lines below the import)
-  anything else (another content, an edited generated file, an import only inside a code block)
-                                         never overwritten: build and check report it and exit 1; add `@AGENTS.md` at the
-                                         top of that file by hand, or delete it and run build again
+  hand-written and imports AGENTS.md     kept (it may hold Claude-specific lines below the import; `@AGENTS.md` and
+                                         `@./AGENTS.md` both count)
+  a link to the AGENTS.md next to it     kept
+  anything else (another content, an edited generated file, an import only inside a code block, another or a
+  dangling link, a folder, an unreadable file)
+                                         never overwritten or written through: build and check report it and exit 1; add
+                                         `@AGENTS.md` at the top of that file by hand, or delete it and run build again
 Folders .git, .agents, .claude, node_modules and virtual environments are not searched.
 
 Exit status: 0 ok, 1 a file is missing or cannot be written by this tool, 2 usage error (no AGENTS.md found).
@@ -48,10 +51,11 @@ SKIP_DIRS = {".git", ".agents", ".claude", "node_modules", ".venv", "venv", "__p
 FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 CODE_SPAN_RE = re.compile(r"`+[^`\n]*`+")
-IMPORT_RE = re.compile(r"(?:^|\s)@AGENTS\.md(?![\w./-])")
+IMPORT_RE = re.compile(r"(?:^|\s)@(?:\./)?AGENTS\.md(?![\w./-])")
 
-CURRENT, OWN, MISSING, EMPTY, EDITED, FOREIGN = "current", "own", "missing", "empty", "edited", "foreign"
-OK_STATES = (CURRENT, OWN)
+CURRENT, OWN, LINKED, MISSING, EMPTY, EDITED, FOREIGN, BADLINK, NOTFILE, UNREADABLE = (
+    "current", "own", "linked", "missing", "empty", "edited", "foreign", "badlink", "notfile", "unreadable")
+OK_STATES = (CURRENT, OWN, LINKED)
 
 
 class UsageError(Exception):
@@ -78,11 +82,21 @@ def imports_agents(text: str) -> bool:
     return bool(IMPORT_RE.search("\n".join(kept)))
 
 
-def classify(path: Path) -> str:
-    """What the CLAUDE.md at `path` is: current, own, missing, empty, edited or foreign (see the module docstring)."""
-    if not path.is_file():
+def classify(path: Path, agents: Optional[Path] = None) -> str:
+    """What the CLAUDE.md at `path` is (see the module docstring): current, own, linked (a link to the AGENTS.md next to
+    it), missing, empty, edited, foreign, badlink (any other link, also a dangling one), notfile (a folder or device) or
+    unreadable. Nothing is ever written through a link."""
+    if path.is_symlink():
+        same = agents is not None and os.path.realpath(str(path)) == os.path.realpath(str(agents)) and path.exists()
+        return LINKED if same else BADLINK
+    if not path.exists():
         return MISSING
-    text = read_text(path)
+    if not path.is_file():
+        return NOTFILE
+    try:
+        text = read_text(path)
+    except OSError:
+        return UNREADABLE
     if text == GENERATED:
         return CURRENT
     if not text.strip():
@@ -113,6 +127,12 @@ def discover(paths: Sequence[Path]) -> List[Path]:
 
 
 def hint(path: Path, state: str) -> str:
+    if state == BADLINK:
+        return f"{path} is a link to something other than the AGENTS.md next to it (or a dangling one); it is never written through. Delete the link and run build, or make it a link to AGENTS.md"
+    if state == NOTFILE:
+        return f"{path} is not a file (a folder?); Claude Code cannot read instructions from it. Rename it and run build"
+    if state == UNREADABLE:
+        return f"{path} cannot be read; fix its permissions or delete it and run build"
     if state == EDITED:
         return f"{path} carries the generated-file banner but was edited; delete it and run build, or delete the banner line to keep it as your own file"
     return f"{path} has its own content and no `@AGENTS.md` import, so Claude Code ignores AGENTS.md here; add `@AGENTS.md` as a line at its top (the rest stays yours), or delete it and run build"
@@ -123,12 +143,17 @@ def run(command: str, paths: Sequence[Path], dry_run: bool) -> Tuple[int, List[s
     bad = 0
     for agents in discover(paths):
         claude = agents.with_name(CLAUDE_NAME)
-        state = classify(claude)
+        state = classify(claude, agents)
         if state in OK_STATES:
-            lines.append(f"ok       {claude}" + ("  (hand-written, imports AGENTS.md)" if state == OWN else ""))
+            lines.append(f"ok       {claude}" + {OWN: "  (hand-written, imports AGENTS.md)", LINKED: "  (a link to AGENTS.md)"}.get(state, ""))
         elif state in (MISSING, EMPTY) and command == "build":
-            if not dry_run:
-                claude.write_bytes(GENERATED.encode("utf-8"))
+            try:
+                if not dry_run:
+                    claude.write_bytes(GENERATED.encode("utf-8"))
+            except OSError as exc:
+                lines.append(f"refused  {claude} cannot be written: {exc}")
+                bad += 1
+                continue
             lines.append(f"{'would write' if dry_run else 'wrote'}  {claude}")
         elif state in (MISSING, EMPTY):
             lines.append(f"missing  {claude}  (run build)")

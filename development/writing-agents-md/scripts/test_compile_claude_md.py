@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import compile_claude_md as cc  # noqa: E402
@@ -106,6 +108,66 @@ class Build(Project):
         self.assertEqual(code, 0)
         self.assertIn("would write", out)
         self.assertFalse((self.root / "CLAUDE.md").exists())
+
+    def test_a_folder_named_claude_md_is_reported_not_a_traceback(self):
+        (self.root / "CLAUDE.md").mkdir()
+        code, out, err = self.build()
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("not a file", out)
+        self.assertTrue((self.root / "CLAUDE.md").is_dir())
+        self.assertEqual((self.root / "api" / "CLAUDE.md").read_bytes(), GENERATED)
+        self.assertEqual(self.check()[0], 1)
+
+    def test_a_file_that_cannot_be_written_is_reported_and_the_rest_is_still_done(self):
+        real = Path.write_bytes
+
+        def deny_root(self_path, data):
+            if self_path == self.root / "CLAUDE.md":
+                raise PermissionError("read-only")
+            return real(self_path, data)
+
+        with mock.patch.object(Path, "write_bytes", deny_root):
+            code, out, err = self.build()
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("cannot be written", out)
+        self.assertFalse((self.root / "CLAUDE.md").exists())
+        self.assertEqual((self.root / "api" / "CLAUDE.md").read_bytes(), GENERATED)
+
+    def test_the_dot_slash_import_counts(self):
+        mine = "@./AGENTS.md\n\n## Claude Code\n\nplan mode for billing\n"
+        self.write("CLAUDE.md", mine)
+        code, out, err = self.build()
+        self.assertEqual(code, 0)  # api/ has none yet and is written; the root file is kept as it is
+        self.assertEqual((self.root / "CLAUDE.md").read_text(encoding="utf-8"), mine)
+        self.assertIn("hand-written", out)
+        self.assertEqual(self.check()[0], 0)
+
+    def test_links_are_never_written_through(self):
+        outside = self.root.parent / (self.root.name + "-outside.txt")
+        self.addCleanup(lambda: outside.exists() and outside.unlink())
+        outside.write_text("not mine\n", encoding="utf-8")
+        try:
+            os.symlink(str(self.root / "no-such-file"), str(self.root / "CLAUDE.md"))  # dangling
+            os.symlink(str(outside), str(self.root / "api" / "CLAUDE.md"))  # to something else
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"symbolic links cannot be created here: {exc}")
+        code, out, err = self.build()
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("never written through", out)
+        self.assertFalse((self.root / "no-such-file").exists())
+        self.assertEqual(outside.read_text(encoding="utf-8"), "not mine\n")
+
+    def test_a_link_to_the_agents_md_next_to_it_is_a_usable_file(self):
+        try:
+            os.symlink("AGENTS.md", str(self.root / "CLAUDE.md"))
+            os.symlink("AGENTS.md", str(self.root / "api" / "CLAUDE.md"))
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"symbolic links cannot be created here: {exc}")
+        code, out, err = self.build()
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("a link to AGENTS.md", out)
+        self.assertEqual((self.root / "AGENTS.md").read_text(encoding="utf-8"), "# rules\n")  # not rewritten through the link
+        self.assertEqual(self.check()[0], 0)
 
 
 class Check(Project):

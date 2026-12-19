@@ -25,6 +25,7 @@ Two consequences. A `CLAUDE.local.md` that one developer adds for private notes 
         files: (^|/)(AGENTS|CLAUDE)\.md$
         pass_filenames: false
   ```
+- Links and other oddities are never written through: a symlink to the `AGENTS.md` next to it counts as usable, any other or a dangling link, a folder named `CLAUDE.md` and an unreadable file are reported (exit 1). `@./AGENTS.md` counts as an import like `@AGENTS.md`.
 - A symlink `CLAUDE.md -> AGENTS.md` also works on POSIX, but Git checks it out as a one-line text file on Windows without `core.symlinks`, so the import file is the portable choice.
 - Size: the Claude Code documentation targets under 200 lines per `CLAUDE.md`, and an import does not reduce the context cost, because the imported file loads with the importer. The import-only file adds no content of its own, so keep holding the cap on `AGENTS.md` with `check_instructions_size.py`; a hand-written `CLAUDE.md` with Claude-specific lines is small by the same rule.
 
