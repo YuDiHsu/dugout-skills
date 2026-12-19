@@ -86,7 +86,7 @@ A change detector (a test that fails when the code is edited, not when behaviour
 Record it, never leave it implicit: one entry in the baseline file (`{"test": "path/test_x.py::test_name", "reason": "the pod can only be inspected through its manifest; no cluster in tests"}`) with the reason in one sentence and what would remove the need. `check_test_value.py` then lets the test pass, fails when the entry has no reason, and fails when the test is deleted or fixed and the entry is still there (the baseline only shrinks). A reason such as "legacy" or "faster" is not a reason.
 
 ## Finding them: `scripts/check_test_value.py`
-Python 3.9+, standard library only; copy it with the other scripts. It parses test files (default `tests/**/test_*.py`, or the paths and globs given; `--exclude GLOB` leaves files out, for example test files that are data for other tests) and prints `path::function: kind: fix hint`.
+Python 3.9+, standard library only; vendor it into the project's tools folder (`vendor.json`; the installer copies it, never edit the copy). It parses test files (default `tests/**/test_*.py`, or the paths and globs given; `--exclude GLOB` leaves files out, for example test files that are data for other tests) and prints `path::function: kind: fix hint`.
 
 The rules come in two groups, because a check that blocks a commit must never block a correct change.
 

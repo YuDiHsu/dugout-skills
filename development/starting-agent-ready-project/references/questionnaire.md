@@ -1,6 +1,6 @@
 # The questionnaire
 
-One form, the eight questions below (fewer when the repository answers some; one more only for a blocking fact that cannot be read, see below), asked after exploration. A question whose answer the repository already shows is not asked: it becomes the preselected default of its own row, or is dropped when the fact is certain (a lock file proves the package manager). Every question has the same three kinds of answer: a recommended default (preselected), another choice or free text, and "Not decided yet".
+One form, the nine questions below (fewer when the repository answers some; one more only for a blocking fact that cannot be read, see below), asked after exploration. A question whose answer the repository already shows is not asked: it becomes the preselected default of its own row, or is dropped when the fact is certain (a lock file proves the package manager). Every question has the same three kinds of answer: a recommended default (preselected), another choice or free text, and "Not decided yet".
 
 | # | Question | Recommended default | Other choices | The answer feeds |
 | :-- | :--- | :--- | :--- | :--- |
@@ -12,8 +12,15 @@ One form, the eight questions below (fewer when the repository answers some; one
 | 6 | Which tests run before a push, and the time you accept? (a commit runs only the fast checks) | Only the tests the changed paths need, within about 1 minute | No pre-push tests; the full suite every push; a different budget | pre-push hook (`guarding-repository`), the test map and selection command (`writing-selectable-tests`), the task entry command |
 | 7 | Where does the full suite run, as the safety net behind the selected tests? (the options a to d are defined once, in `writing-selectable-tests`, The layers) | CI config found: (a) CI. No CI found: (c) the stamp gate, plus (d) a scheduled local run | (b) for a project that works on branches and merges rarely; a named CI job or schedule | the `writing-selectable-tests` adapter, the pre-push hook, the scheduler entry |
 | 8 | Will several agents work in one checkout at the same time? | No: each agent in its own worktree | Yes (shared working tree) | snapshot pre-commit (`guarding-repository`), git rules in AGENTS.md |
+| 9 | How much setup: light or full? Light is the entry command, fast pre-commit checks, AGENTS.md and a pre-push run of the whole suite; no test selection, no docs-impact map. Full adds both | Light when the whole suite runs in under about 5 minutes or there are no tests yet, and the repository is small (see Choosing light or full); full when it takes longer | The other one; "light now, full when the suite grows" | whether `writing-selectable-tests` and the docs-impact part of `keeping-docs-consistent` are applied; answers 6 and 7 become: the whole suite before a push, and where it runs again (CI) |
 
-A ninth question is allowed only for a fact that blocks the plan and cannot be read (for example: "Which environment does the code run in?" when no deployment file exists). Do not add questions for conventions the code shows, tool choices with one obvious option, or anything a skill can discover later.
+A tenth question is allowed only for a fact that blocks the plan and cannot be read (for example: "Which environment does the code run in?" when no deployment file exists). Do not add questions for conventions the code shows, tool choices with one obvious option, or anything a skill can discover later.
+
+## Choosing light or full
+The default for question 9 comes from facts exploration can read, without running anything expensive: the duration of the last full test run (a CI log, a recorded local run, a `--durations` report), the number of test files and the size of the source tree.
+- Light: no tests yet, or the last whole-suite run took under about 5 minutes (feedback under ten minutes is the target, DORA; recording for selection costs about twice a plain run, so selection only pays when a run is much longer than that), or, with no duration known, fewer than about 300 test files and a source tree of fewer than about 50,000 lines.
+- Full: a whole-suite run of 5 minutes or more, or no duration known with more test files or lines than that, or a suite that is not Python with pytest and still needs selection (the recorder covers Python and pytest only; the selector's contract can be fed by hand, see `writing-selectable-tests`).
+- Either choice is reversible: a light project becomes full by applying the skipped skills later; say so in the proposal. The thresholds are defaults the adapter may change.
 
 ## When the answer is "Not decided yet"
 Decide per question, in the proposal, and show the choice to the owner:

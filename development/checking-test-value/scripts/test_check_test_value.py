@@ -11,18 +11,53 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import textwrap
 import unittest
 from pathlib import Path
-from typing import Dict, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import check_test_value as ctv  # noqa: E402
-from test_select_tests import new_temp, rmtree, tearDownModule  # noqa: E402,F401
+
+_ROOTS: List[Path] = []
+
+
+def _clear_readonly(func, path, _exc):
+    """rmtree error handler: git objects are read-only on Windows; clear the bit and retry."""
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def rmtree(path) -> None:
+    """Remove a temporary folder, read-only git objects included."""
+    path = Path(path)
+    if path in _ROOTS:
+        _ROOTS.remove(path)
+    if not path.exists():
+        return
+    options = {"onexc": _clear_readonly} if sys.version_info >= (3, 12) else {"onerror": _clear_readonly}
+    shutil.rmtree(str(path), **options)
+
+
+def new_temp(prefix: str) -> Path:
+    """A temporary folder that rmtree() must remove again; tearDownModule fails on one that is left."""
+    root = Path(tempfile.mkdtemp(prefix=prefix)).resolve()
+    _ROOTS.append(root)
+    return root
+
+
+def tearDownModule() -> None:
+    left = [p for p in _ROOTS if p.exists()]
+    for p in left:
+        rmtree(p)
+    assert not left, f"temporary folders left behind: {left}"
 
 
 def write(root: Path, rel: str, text: str) -> None:
