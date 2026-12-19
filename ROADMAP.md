@@ -16,14 +16,6 @@ What is left to do, in priority order inside each section. No dates. A finished 
 - Depends on: a project that uses the harness; the facts of that harness verified against its documentation.
 - Docs: `PRINCIPLES.md` (§2.3, §2.5).
 
-### Danger review for Claude Code
-- Status: Blocked
-- Goal: the danger-review automation of `reviewing-dangerous-commands`, today an omp extension, also protects projects that use Claude Code.
-- Deliverables: a `PreToolUse` hook for Claude Code that runs the skill's classifier and, for the middle class, the judge model, with the owner dialog and the pending queue mapped to what the hook protocol offers; its tests and an INSTALL.md entry.
-- Done when: a sample Claude Code project blocks a command the classifier refuses, asks for one it escalates, and passes a read, with the same adapter as the omp extension.
-- Depends on: to be discussed with the owner (whether to port it, and what Claude Code's permission system and hook protocol should carry instead).
-- Docs: `development/reviewing-dangerous-commands/SKILL.md`, `INSTALL.md` (section 7).
-
 ### Tools as an installable package
 - Status: Not started
 - Goal: the scripts that projects vendor today (`select_tests.py`, `check_test_map.py`, the recorder, `check_test_value.py`) can also be installed as a normal dependency, once vendoring costs more than it saves.
@@ -45,4 +37,3 @@ What is left to do, in priority order inside each section. No dates. A finished 
 | Decision needed | Default in use | Source |
 | :--- | :--- | :--- |
 | How hard rules are marked in AGENTS.md for generation into always-loaded files. | Lines wrapped in `<!-- hard-rules:start -->` ... `<!-- hard-rules:end -->` (one or more blocks); `development/writing-agents-md/scripts/compile_rules.py` generates `.omp/RULES.md`. | `PRINCIPLES.md` §2.4 |
-| Whether the danger-review automation gets a Claude Code port (a `PreToolUse` hook with the judge model), and who maintains it. | omp only. | `PRINCIPLES.md` §2.7 |

@@ -113,12 +113,13 @@ def pending(path: Path, now: datetime | None = None) -> list[dict[str, Any]]:
 
 
 def enqueue(path: Path, expiry_hours: int, who: dict[str, Any], tool: str, language: str | None, text: str,
-            reasons: list[str], rules: list[str], objects: list[str], now: datetime | None = None) -> dict[str, Any]:
+            reasons: list[str], rules: list[str], objects: list[str], now: datetime | None = None, digest: str | None = None) -> dict[str, Any]:
     """Add a pending entry and return it. The same call that already waits (unexpired) is returned as it is, so a
     call tried again keeps its number. The text is stored redacted (the owner reads it); the hash is of the exact
-    call."""
+    call. `digest` replaces that hash for a harness whose owner approves by it and so binds more than the call
+    (the Claude Code hook adds the rules, the objects and the content of the files the call names)."""
     now = now or _now()
-    digest = call_hash(tool, language, text)
+    digest = digest or call_hash(tool, language, text)
     data = load_queue(path)
     for e in data["entries"]:
         if e.get("hash") == digest and not _expired(e, now):
