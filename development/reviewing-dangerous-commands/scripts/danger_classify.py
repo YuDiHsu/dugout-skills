@@ -158,11 +158,13 @@ def _queue_command(words: list[str], root: Path, adapter_path: Path, log_path: P
         return 1
     path = queue_path(root, ad)
 
-    def log(event: str, entry: dict[str, Any], payload: dict[str, Any] | None = None, **more: Any) -> None:
+    def log(event: str, entry: dict[str, Any], payload: dict[str, Any] | None = None, caller: dict[str, Any] | None = None, **more: Any) -> None:
         """One log line for a queue event. `call_sha256` is the call hash (tool, language, text), in its own field:
-        `sha256` stays the hash of the text alone, as on every other line, so lines can be joined on either."""
+        `sha256` stays the hash of the text alone, as on every other line, so lines can be joined on either. `caller`
+        names who sent this call when that is not who queued the entry (the same call sent again by another agent)."""
         if not no_log:
-            who = {k: entry.get(k) for k in ("tool", "session", "agent", "tool_call_id")}
+            who = {k: (caller or entry).get(k) for k in ("session", "agent", "tool_call_id")}
+            who["tool"] = entry.get("tool")
             append_log(log_path, {**log_entry(event, {**who, **(payload or {})}), "queue_id": entry.get("id"), "call_sha256": entry.get("hash"), **more})
 
     if sub == "list":
@@ -195,8 +197,12 @@ def _queue_command(words: list[str], root: Path, adapter_path: Path, log_path: P
             print('error: queue add needs {"tool": "bash"|"eval", "text": string, optional "language": string}', file=sys.stderr)
             return 2
         strings = {k: [str(x) for x in payload[k]] if isinstance(payload.get(k), list) else [] for k in ("reasons", "rules", "objects")}
+        waiting = {e["id"] for e in pending(path)}
         entry = enqueue(path, ad["queue"]["expiry_hours"], payload, tool, language, text, strings["reasons"], strings["rules"], strings["objects"])
-        log("queue-enqueued", entry, {"text": text}, reasons=entry["reasons"], detail=f"queued #{entry['id']}")
+        caller = {k: payload[k] for k in ("session", "agent", "tool_call_id") if isinstance(payload.get(k), str)}
+        again = entry["id"] in waiting
+        detail = f"already queued as #{entry['id']} by {entry.get('agent') or 'an earlier call'}" if again else f"queued #{entry['id']}"
+        log("queue-enqueued", entry, {"text": text}, caller=caller, reasons=entry["reasons"], detail=detail)
         print(json.dumps({"id": entry["id"], "expires": entry["expires"], "hash": entry["hash"]}))
         return 0
     ids = [i for i in payload["ids"] if isinstance(i, int) and not isinstance(i, bool)] if isinstance(payload.get("ids"), list) else []
