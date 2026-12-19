@@ -9,7 +9,7 @@ Changelog
 - First line is a `# ` title; the intro links Keep a Changelog 1.1.0 and Semantic Versioning 2.0.0 (skip with `--no-intro-links`).
 - Exactly one `## [Unreleased]`, first among the release headings.
 - Other headings match `## [x.y.z] - YYYY-MM-DD` (optional ` [YANKED]`), valid dates, strictly descending versions and non-increasing dates, no duplicates.
-- Change types are among the six standard ones, once each, in standard order, never empty; entries are one-line `- ` bullets.
+- Change types are among the six standard ones, once each, in standard order, never empty; entries are one-line `- ` bullets, optionally at most `--max-entry-chars` long.
 - Every release heading has an https link reference (skip with `--no-link-refs`); link references sit together at the bottom.
 
 Roadmap
@@ -22,6 +22,7 @@ Roadmap
 | `--changelog PATH`, `--roadmap PATH` | `./CHANGELOG.md`, `./ROADMAP.md` when neither is given | Lint only the file(s) named when at least one is given. |
 | `--entry-script none\|cjk\|latin` | `none` | Require entries to contain that script, to keep entries in the project's language. |
 | `--group-prefixes A,B` | off | Each entry starts with one of the prefixes and a colon (ASCII or full-width). |
+| `--max-entry-chars N` | off | An entry (the text after `- `) has at most N characters, so a long account goes to the docs the entry links; 0 is off. |
 | `--no-intro-links` | links required | Skip the specification links check. |
 | `--no-link-refs` | references required | Skip the link-reference requirement, for a repository with no remote to link to. References that exist must still be https. |
 | `--roadmap-sections` | `Now,Next,Later` | Section headings in order. |
