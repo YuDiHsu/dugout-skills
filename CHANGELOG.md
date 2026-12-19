@@ -4,8 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-19
+
 ### Added
-- reviewing-dangerous-commands: a Claude Code hook, `scripts/claude_hook.py` (PreToolUse, PostToolUse, PostToolUseFailure) with `danger_classify.py claude-settings`, which prints the `.claude/settings.json` block and, for managed settings, the admin form. A verdict becomes `deny`, Claude Code's own `ask` prompt, or no opinion; where no prompt can show the call is denied as pending and queued, or deferred for `claude -p --resume`. See `references/claude-code.md`.
+- reviewing-dangerous-commands: a Claude Code hook, `scripts/claude_hook.py` (PreToolUse, PostToolUse, PostToolUseFailure) with `danger_classify.py claude-settings`, which prints the `.claude/settings.json` block (hook path from the skills lock) and, for managed settings, the admin form. A verdict becomes `deny`, Claude Code's own `ask` prompt, or no opinion; where no prompt can show the call is denied as pending and queued, or deferred for `claude -p --resume`. See `references/claude-code.md`.
 - reviewing-dangerous-commands: a judge for the Claude Code hook with adapter keys `judge` (`claude-cli`, `api` or `off`; a refusal asks the owner, an error fails open) and `claude_code` (`ask_in_bypass`, `ask_nested_print`); grants from PostToolUse; guards on the grants, state and queue files, on settings, adapter and skill-folder changes by a file tool or a command, and on nested `claude` sessions.
 - reviewing-dangerous-commands: the Claude Code hook needs Claude Code 2.1.332 or later; it is also registered on PreSkillShellCommand, so a skill's injected commands are reviewed, and the managed block sets `requiredMinimumVersion`. `claude-settings --check` reports `disableAllHooks` and a `DANGER_REVIEW_` variable in `env`.
 
@@ -195,7 +197,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.7.0
 [0.6.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.6.0
 [0.5.1]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.5.1
 [0.5.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.5.0
