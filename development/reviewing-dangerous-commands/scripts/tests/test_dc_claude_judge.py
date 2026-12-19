@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -45,6 +46,7 @@ class CliBackendTests(HookCase):
         self.assertIn("-p", argv)
         self.assertEqual(argv[argv.index("--model") + 1], "haiku")
         self.assertEqual(argv[argv.index("--tools") + 1], "")
+        self.assertEqual(argv[argv.index("--disallowedTools") + 1], "mcp__*")  # no MCP tools either
         self.assertEqual(argv[argv.index("--max-turns") + 1], "1")
         self.assertIn("--no-session-persistence", argv)
         schema = json.loads(argv[argv.index("--json-schema") + 1])
@@ -73,6 +75,13 @@ class CliBackendTests(HookCase):
             self.assertEqual(self.decision(out)[0], None)
             self.assertIn("not judged", out.output["systemMessage"])
         self.assertEqual(len(self.events("judge-error")), 3)
+
+    def test_a_hung_claude_is_ended_at_the_timeout_with_everything_it_started(self) -> None:
+        self.write_adapter({**DEMO, "judge": {"timeout_seconds": 5}})
+        start = time.monotonic()
+        out = self.pre(JUDGE_CMD, {**self.answer(0.9, 0, 0), "FAKE_CLAUDE_SLEEP": "30"})  # on Windows the sleeper is a child of the `.cmd` shim
+        self.assertLess(time.monotonic() - start, 20)
+        self.assertIn("did not answer in 5 seconds", out.output["systemMessage"])
 
     def test_a_command_the_classifier_decides_never_reaches_the_judge(self) -> None:
         self.assertEqual(self.decision(self.pre("oc -n other delete pod x", self.answer()))[0], "ask")

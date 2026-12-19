@@ -26,7 +26,7 @@ DEFAULTS: dict[str, Any] = {
     "owner_dialog": {"timeout_minutes": 60},
     "queue": {"file": QUEUE_REL, "expiry_hours": 24},
     "judge": {"backend": "claude-cli", "model": None, "threshold": 0.7, "timeout_seconds": 60, "max_turns": 1},
-    "claude_code": {"ask_in_bypass": False},
+    "claude_code": {"ask_in_bypass": False, "ask_nested_print": True},
     "hook": None,
     "rules": [],
 }
@@ -248,19 +248,22 @@ def _judge(value: Any, errors: list[str]) -> dict[str, Any]:
 
 def _claude_code(value: Any, errors: list[str]) -> dict[str, Any]:
     """claude_code.ask_in_bypass: true when the owner's check showed that a hook `ask` still prompts in
-    `bypassPermissions` mode; false (default) treats that mode as having no dialog, so an `ask` there is pending."""
+    `bypassPermissions` mode; false (default) treats that mode as having no dialog, so an `ask` there is pending.
+    claude_code.ask_nested_print: true (default) asks the owner before a command starts `claude -p`, because that
+    session may load no hooks (another folder, or bare mode, the announced default of `-p`)."""
     out = dict(DEFAULTS["claude_code"])
     if not isinstance(value, dict):
-        errors.append('claude_code must be an object such as {"ask_in_bypass": false}')
+        errors.append('claude_code must be an object such as {"ask_in_bypass": false, "ask_nested_print": true}')
         return out
     extra = sorted(set(value) - set(out))
     if extra:
         errors.append(f"claude_code: unknown key(s) {', '.join(extra)} (known: {', '.join(out)})")
-    if "ask_in_bypass" in value:
-        if isinstance(value["ask_in_bypass"], bool):
-            out["ask_in_bypass"] = value["ask_in_bypass"]
-        else:
-            errors.append("claude_code.ask_in_bypass must be true or false")
+    for key in out:
+        if key in value:
+            if isinstance(value[key], bool):
+                out[key] = value[key]
+            else:
+                errors.append(f"claude_code.{key} must be true or false")
     return out
 
 

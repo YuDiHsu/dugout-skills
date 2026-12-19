@@ -22,6 +22,7 @@ from dc_testlib import DEMO, SCRIPTS
 from dc_rules import claude as cc
 
 HOOK = SCRIPTS / "claude_hook.py"
+QUEUE_NAME = "danger-review-queue.json"
 ASK_CMD = "oc -n other delete pod x"  # a write outside the owned namespaces: `ask`
 JUDGE_CMD = "oc -n demo-app delete pod x"  # a delete inside the owned scope: `judge`
 BLOCK_CMD = "git push --" + "force origin main"  # force-push to a protected branch: `block` (a test fixture, never run)
@@ -33,6 +34,9 @@ rec = os.environ.get("FAKE_CLAUDE_RECORD")
 if rec:
     with open(rec, "w", encoding="utf-8") as f:
         json.dump({"argv": sys.argv[1:], "nested": os.environ.get("DANGER_REVIEW_NESTED"), "stdin": data}, f)
+if os.environ.get("FAKE_CLAUDE_SLEEP"):
+    import time
+    time.sleep(float(os.environ["FAKE_CLAUDE_SLEEP"]))
 code = int(os.environ.get("FAKE_CLAUDE_EXIT", "0"))
 if code:
     sys.exit(code)
@@ -140,6 +144,11 @@ class HookCase(unittest.TestCase):
                 full.pop(k, None)
         stdin = payload if isinstance(payload, str) else json.dumps(payload)
         return subprocess.run([sys.executable, str(HOOK), event, *args], input=stdin.encode("utf-8"), capture_output=True, env=full, cwd=str(self.root))
+
+    def queued(self) -> list[dict[str, Any]]:
+        """The lines of the queue report, as the owner reads them with `queue list`."""
+        p = self.root / ".omp" / "state" / QUEUE_NAME
+        return json.loads(p.read_text(encoding="utf-8"))["entries"] if p.exists() else []
 
     def log(self) -> list[dict[str, Any]]:
         p = self.root / ".omp" / "logs" / "danger-review.jsonl"

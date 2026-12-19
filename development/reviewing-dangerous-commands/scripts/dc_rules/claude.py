@@ -11,8 +11,12 @@ prints the settings that register it. What it does, in short (references/claude-
            can be shown (`dontAsk` mode, `bypassPermissions` mode unless the adapter says `ask_in_bypass`, a run that sets
            DANGER_REVIEW_HEADLESS) the call is denied as pending (`deny` with the pending text and a line in the queue
            report) or, with DANGER_REVIEW_HEADLESS=defer in `claude -p`, deferred (`defer`, resumed with `--resume`).
+    The hook's own rules add `ask` findings: a command that starts `claude` without this hook or as a nested `-p` session, one
+    that names a variable or setting of the review, and one that may change a settings file, the adapter or the reviewer.
+  PreSkillShellCommand  the same review for a command a skill injects while it loads; nobody can be asked there, so an `ask`
+    is denied as pending.
   PreToolUse on file tools  deny the grants file and the state file, deny writes to the queue file, ask before a file tool
-    changes the settings, the adapter or the reviewer's own files.
+    changes the settings, the adapter or the reviewer's own files (pending deny where no prompt can be shown).
   PostToolUse and PostToolUseFailure  a call the hook asked about that ran was approved by the owner: log it, store the
     grant (adapter `grants.ttl_minutes`), drop its line from the queue report.
 
@@ -20,23 +24,25 @@ Nothing here lowers a decision of Claude Code itself: deny and ask rules and the
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from .adapter import AdapterError, _copy_defaults, load_adapter
 from .classify import adapter_failure, classify, strip_message_values
-from .claude_judge import JudgeError, judge_call
-from .core import ADAPTER_REL, GRANTS_REL, LOG_REL, RANK, SKILL
+from .claude_judge import NESTED_ENV, JudgeError, judge_call
+from .core import ADAPTER_REL, GRANTS_REL, LOG_REL, QUEUE_GIT_READERS, QUEUE_READERS, RANK, SKILL, base
 from .grants import GRANTS_NAME, TIME_FORMAT, store_grants
 from .judge import prefilter_pattern
 from .log import append_log, log_entry
-from .queue import call_hash, enqueue, queue_path, remove
+from .queue import bound_digest, call_hash, enqueue, queue_path, remove
+from .shell import ASSIGN_RE, CD_WORDS, PYTHON_RE, UV_VALUE_FLAGS, WRAPPERS, _heredocs, _tool_name, split_segments, tokenize
 
-NESTED_ENV = "DANGER_REVIEW_NESTED"
 HEADLESS_ENV = "DANGER_REVIEW_HEADLESS"
 APPROVE_ENV = "DANGER_REVIEW_APPROVE"
 STATE_NAME = "danger-review-claude-asked"  # the hook's own record of the calls it asked about; a call may not name it
@@ -47,8 +53,12 @@ EDIT_TOOLS = ("Edit", "Write", "NotebookEdit", "MultiEdit")
 READ_TOOLS = ("Read", "Glob", "Grep")
 FILE_TOOLS = EDIT_TOOLS + READ_TOOLS
 PRE_MATCHER = "|".join(SHELL_TOOLS + FILE_TOOLS)
+SKILL_EVENT = "PreSkillShellCommand"  # a skill's injected command: PreToolUse does not fire for it
 SKILL_FOLDERS = (f".claude/skills/{SKILL}", f".agents/skills/{SKILL}")
 SETTINGS_FILES = (".claude/settings.json", ".claude/settings.local.json")
+# The oldest Claude Code the generated settings work on: `onFailure` needs 2.1.295, a Bash matcher sees Monitor commands from
+# 2.1.314, and PreSkillShellCommand (an older version warns about the unknown event at every start) needs 2.1.332.
+MIN_CLAUDE_VERSION = "2.1.332"
 
 
 class Outcome(NamedTuple):
@@ -63,11 +73,9 @@ NOOP = Outcome()
 
 # ---------------------------------------------------------------------------------------------------------------- output
 
-def answer(decision: str, reason: str, system: str | None = None) -> Outcome:
-    out: dict[str, Any] = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason}}
-    if system:
-        out["systemMessage"] = system
-    return Outcome(out)
+def answer(decision: str, reason: str) -> Outcome:
+    # `hookEventName` stays PreToolUse for PreSkillShellCommand too, as Claude Code documents for a script on both events
+    return Outcome({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason}})
 
 
 def ask_reason(owner: str, reason: str) -> str:
@@ -93,23 +101,39 @@ def pending_reason(owner: str, reason: str, qid: int | None, mode: str) -> str:
     )
 
 
+def owner_answer(mode: str, owner: str, reason: str) -> Outcome:
+    """`ask` where the owner can be asked, a pending `deny` where not: for the hook's own asks that are never queued or deferred
+    (a file tool, a review that failed)."""
+    return answer("ask", ask_reason(owner, reason)) if mode == "dialog" else answer("deny", pending_reason(owner, reason, None, "pending"))
+
+
 # --------------------------------------------------------------------------------------------------------- environment
 
 def approved_prefixes(env: dict[str, str]) -> list[str]:
-    """Call hashes (or prefixes of at least 12 hex digits) the owner approved for this run, from DANGER_REVIEW_APPROVE.
+    """Approval hashes (or prefixes of at least 12 hex digits) the owner approved for this run, from DANGER_REVIEW_APPROVE.
     The variable belongs to the process that starts `claude`; a command the agent runs cannot change it."""
     return [t for t in re.split(r"[\s,;]+", env.get(APPROVE_ENV, "").lower()) if len(t) >= 12 and re.fullmatch(r"[0-9a-f]+", t)]
 
 
+def approval_hash(tool: str, text: str, res: dict[str, Any], root: Path) -> str:
+    """What the owner approves by hash: the tool, the exact text, the classifier's rules and objects and the content of every file
+    the call names. A call sent through another tool, read differently by the classifier or naming a changed file has another hash."""
+    parts = [tool, text, sorted(res["rules"]), sorted(res["objects"]), bound_digest(text, root)]
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
 def dialog_mode(payload: dict[str, Any], env: dict[str, str], ad: dict[str, Any]) -> str:
     """`dialog` when Claude Code can show the owner a prompt, `pending` when it cannot (the call is denied as pending),
-    `defer` when the run asked for deferral (`claude -p`)."""
+    `defer` when the run asked for deferral (`claude -p`). Claude Code sends a `defer` from an interactive session through
+    its normal permission flow, which in `bypassPermissions` mode runs the call: there a deferral is pending instead."""
+    if payload.get("hook_event_name") == SKILL_EVENT:
+        return "pending"  # Claude Code treats `ask` and `defer` for an injected command as a block without a reason
+    mode = payload.get("permission_mode")
     headless = env.get(HEADLESS_ENV, "").strip().lower()
     if headless == "defer":
-        return "defer"
+        return "pending" if mode == "bypassPermissions" else "defer"
     if headless:
         return "pending"
-    mode = payload.get("permission_mode")
     if mode == "dontAsk" or (mode == "bypassPermissions" and not ad["claude_code"]["ask_in_bypass"]):
         return "pending"
     return "dialog"
@@ -125,25 +149,49 @@ def who_of(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# ------------------------------------------------------------------------------------------ guards on `claude` and files
+# ------------------------------------------------------------------------------------------------- guards on `claude`
 
-CLAUDE_WORD_RE = re.compile(r"(?<![\w./\\-])claude(?:\.exe|\.cmd|-code)?(?![\w-])", re.I)
+# `claude` as a command word, with or without a path (`/usr/local/bin/claude`, `C:\x\claude.exe`, `npx @anthropic-ai/claude-code`);
+# not the folder `.claude/...`, a folder named claude (`claude/x`) or a file such as `claude.md`.
+CLAUDE_WORD_RE = re.compile(r"(?<![\w.-])claude(?:\.exe|\.cmd|\.ps1|-code)?(?![\w./\\-])", re.I)
 CLAUDE_BYPASS_RE = re.compile(
     r"(?<![\w-])--(?:bare|safe-mode|settings|setting-sources|restricted|dangerously-skip-permissions|allow-dangerously-skip-permissions)(?![\w-])"
     r"|(?<![\w-])--permission-mode[= ]+[\"']?bypasspermissions\b",
     re.I,
 )
+CLAUDE_PRINT_RE = re.compile(r"(?<![\w-])(?:-p|--print)(?![\w-])")
 CLAUDE_ENV_RE = re.compile(r"DANGER_REVIEW_[A-Z_]+|CLAUDE_CODE_SIMPLE|CLAUDE_CODE_SAFE_MODE|disableAllHooks|CLAUDE_ENV_FILE", re.I)
-BOUNDARY_RE = re.compile(r"[\n;|]|&&")
 
 
-def claude_findings(text: str) -> list[dict[str, str]]:
-    """`ask` findings for a command that starts a Claude Code session without this hook, or that names a variable or setting
-    which switches hooks or approvals. They are asks, not blocks: the owner may have a reason, an agent never does."""
+def _command_tail(text: str, pos: int) -> str:
+    """text from pos to the end of that command: the next `;`, `|`, `&&` or line end outside quotes (a `;` inside a quoted
+    prompt does not end it; a backslash keeps the next character, so a continued line belongs to it)."""
+    quote = ""
+    i = pos
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and i + 1 < len(text):
+            i += 3 if text.startswith("\r\n", i + 1) else 2
+            continue
+        if quote:
+            if c == quote:
+                quote = ""
+        elif c in "\"'":
+            quote = c
+        elif c in "\n;|" or text.startswith("&&", i):
+            break
+        i += 1
+    return text[pos:i]
+
+
+def claude_findings(text: str, ad: dict[str, Any]) -> list[dict[str, str]]:
+    """`ask` findings for a command that starts a Claude Code session this hook may not see, or that names a variable or
+    setting which switches hooks or approvals. They are asks, not blocks: the owner may have a reason, an agent never does."""
     shown = strip_message_values(text)
     out: list[dict[str, str]] = []
+    nested = None
     for m in CLAUDE_WORD_RE.finditer(shown):
-        tail = BOUNDARY_RE.split(shown[m.end():m.end() + 600], 1)[0]
+        tail = _command_tail(shown, m.end())
         flag = CLAUDE_BYPASS_RE.search(tail)
         if flag:
             out.append({
@@ -151,6 +199,12 @@ def claude_findings(text: str) -> list[dict[str, str]]:
                 "why": "a `claude` session started with this flag does not load the project's hooks or skips its permission checks, so this call would run unreviewed",
             })
             break
+        nested = nested or CLAUDE_PRINT_RE.search(tail)
+    if not out and nested and ad["claude_code"]["ask_nested_print"]:
+        out.append({
+            "decision": "ask", "rule": "claude-hook-nested", "obj": "claude -p",
+            "why": "this starts another Claude Code session with `-p`, which may load no hooks (another folder, or bare mode, the announced default of `-p`), so what it runs would not be reviewed",
+        })
     env = CLAUDE_ENV_RE.search(shown)
     if env:
         out.append({
@@ -158,6 +212,130 @@ def claude_findings(text: str) -> list[dict[str, str]]:
             "why": f"`{env.group(0)}` switches a hook, an approval or a setting of the review itself; only the owner sets it, in the environment that starts `claude`",
         })
     return out
+
+
+# ------------------------------------------------------------------------------- guards on the review's own files
+
+SETTINGS_PATH_RE = re.compile(r"(?:^|/)\.claude/settings(?:\.local)?\.json$")  # in the project, in a folder below it, in the home folder
+# Commands that only show a file (the classifier's list for the queue file, plus PowerShell readers)
+FILE_READERS = QUEUE_READERS | {"select-string", "sls", "test-path", "get-childitem", "gci", "get-item", "get-filehash", "findstr", "tree"}
+WRITE_REDIRECT_RE = re.compile(r">>?\s*(?!&\d|&-|/dev/null|\$null|nul\b)[^\s>&]")
+GIT_STASH_PUSH = ("push", "save")
+
+
+def _norm(s: str) -> str:
+    return s.replace("\\", "/").lower()
+
+
+def _review_files_re(adapter_path: Path, skill_dir: Path) -> re.Pattern[str]:
+    """What a command text names when it names a file of the review: a Claude Code settings file (project, user or managed),
+    the adapter, the skill folder (the pinned copies and the one this hook runs from)."""
+    parts = [
+        r"\.claude/settings(?:\.local)?\.json", r"managed-settings(?:\.json|\.d)\b", rf"adapters/{re.escape(SKILL)}", rf"skills/{re.escape(SKILL)}",
+        re.escape(_norm(adapter_path.as_posix())), re.escape(_norm(skill_dir.as_posix())),
+    ]
+    return re.compile("|".join(parts))
+
+
+def _runs_review_script(toks: list[str], skill_dir: Path, inside: bool) -> bool:
+    """The segment runs one of the reviewer's own scripts with an interpreter (`py -3 .../scripts/danger_classify.py explain x`,
+    the tests): running them is not changing them. `-c`, `-m` and a program on standard input are not a script."""
+    toks = list(toks)
+    if len(toks) >= 2 and base(toks[0]) == "uv" and toks[1] == "run":
+        toks = toks[2:]
+        while toks and toks[0].startswith("-"):
+            toks = toks[2:] if toks[0] in UV_VALUE_FLAGS else toks[1:]
+    if not toks or not PYTHON_RE.fullmatch(base(toks[0])):
+        return False
+    args = toks[1:]
+    while args and args[0].startswith("-"):
+        if args[0] in ("-c", "-m", "-"):
+            return False
+        args = args[2:] if args[0] in ("-X", "-W") else args[1:]
+    if not args:
+        return False
+    script = _norm(args[0])
+    if not script.endswith(".py") or ".." in script.split("/"):
+        return False
+    if re.search(rf"(?:^|/)skills/{re.escape(SKILL)}/scripts/[\w./-]+$", script) or script.startswith(_norm(skill_dir.as_posix()) + "/scripts/"):
+        return True
+    return inside and not script.startswith(("/", "~")) and not re.match(r"[a-z]:", script)
+
+
+def _stash_takes_review_files(root: Path, toks: list[str], adapter_path: Path) -> bool:
+    """`git stash` (push, save or no subcommand) while a settings file, the adapter or the pinned skill has uncommitted or
+    untracked changes: the stash would take them out of the working tree without naming them."""
+    args = toks[1:]
+    if "stash" not in args:
+        return False
+    after = args[args.index("stash") + 1:]
+    if after and not after[0].startswith("-") and after[0] not in GIT_STASH_PUSH:
+        return False  # list, show, pop, apply, drop, clear, branch
+    rels = [*SETTINGS_FILES, *SKILL_FOLDERS]
+    try:
+        rels.append(adapter_path.resolve().relative_to(root.resolve()).as_posix())
+    except (OSError, ValueError):
+        pass
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all", "--", *rels],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0 and bool(proc.stdout.strip())
+
+
+def review_file_findings(text: str, root: Path, adapter_path: Path, skill_dir: Path) -> list[dict[str, str]]:
+    """An `ask` finding for a shell command that may change how commands are reviewed: it names a Claude Code settings file,
+    the adapter or the skill folder and is not a plain reader (`cat`, `grep`, `git diff|add|commit` ..., no redirection into
+    it) or a run of one of the reviewer's own scripts; or it is a `git stash` that would take such a file away. Like the
+    classifier's `queue-file` rule this is text review: a path built at run time is not seen."""
+    rx = _review_files_re(adapter_path, skill_dir)
+    shown = strip_message_values(text)
+    if not rx.search(_norm(shown)) and "stash" not in shown:
+        return []
+
+    def finding(obj: str, how: str) -> list[dict[str, str]]:
+        return [{
+            "decision": "ask", "rule": "claude-hook-files", "obj": obj[:200],
+            "why": f"this command {how} a Claude Code settings file, the adapter or the reviewer's own files, which decide how commands are reviewed; reading them passes",
+        }]
+
+    kept, bodies = _heredocs(shown)
+    for body, _view in bodies:
+        m = rx.search(_norm(body))
+        if m:
+            return finding(m.group(0), "feeds code that names")
+    into = re.compile(r">\s*[\"']?[^\s\"'|;&]*(?:" + rx.pattern + ")")
+    inside = False  # after a `cd` into one of the folders, relative names are the review's files too
+    for seg in split_segments(kept):
+        low = _norm(seg)
+        m = rx.search(low)
+        toks = tokenize(seg)
+        while toks and (base(toks[0]) in WRAPPERS or ASSIGN_RE.fullmatch(toks[0]) or toks[0].startswith("-") or toks[0].isdigit()):
+            toks = toks[1:]
+        first = _tool_name(toks[0]) if toks else ""
+        if first == "git" and _stash_takes_review_files(root, toks, adapter_path):
+            return finding("git stash", "would take away uncommitted changes of")
+        if first in CD_WORDS:
+            inside = inside or m is not None
+            continue
+        if not m and not inside:
+            continue
+        obj = m.group(0) if m else seg
+        if into.search(low) or (inside and WRITE_REDIRECT_RE.search(low)):
+            return finding(obj, "redirects output into")
+        if _runs_review_script(toks, skill_dir, inside):
+            continue
+        if first == "git":
+            sub = next((t for t in toks[1:] if not t.startswith("-")), "")
+            if sub in QUEUE_GIT_READERS:
+                continue
+        elif first in FILE_READERS or (first == "sed" and not any(t.startswith(("-i", "--in-place")) for t in toks[1:])):
+            continue
+        return finding(obj, "may change")
+    return []
 
 
 def merge_findings(res: dict[str, Any], extra: list[dict[str, str]]) -> dict[str, Any]:
@@ -206,9 +384,10 @@ def _paths_of(tool_input: dict[str, Any]) -> list[str]:
     return [v for k, v in tool_input.items() if k in ("file_path", "notebook_path", "path") and isinstance(v, str) and v]
 
 
-def file_guard(root: Path, ad: dict[str, Any], tool: str, tool_input: dict[str, Any], adapter_path: Path, skill_dir: Path) -> Outcome:
-    """What a file tool may touch: nothing of the grants or state file, the queue file only to read, and the settings, the adapter
-    and the reviewer's own files only with the owner's yes."""
+def file_guard(root: Path, ad: dict[str, Any], tool: str, tool_input: dict[str, Any], adapter_path: Path, skill_dir: Path, mode: str = "dialog") -> Outcome:
+    """What a file tool may touch: nothing of the grants or state file, the queue file only to read, and a settings file (the
+    project's, the user's), the adapter and the reviewer's own files only with the owner's yes (a pending deny where `mode`
+    says nobody can be asked)."""
     queue_name = ad["queue"]["file"].rsplit("/", 1)[-1]
     state_dir = (root / GRANTS_REL).parent
     for raw in _paths_of(tool_input):
@@ -223,12 +402,9 @@ def file_guard(root: Path, ad: dict[str, Any], tool: str, tool_input: dict[str, 
                 "danger-review: the queue file is a report written by the review only; read it (`danger_classify.py queue list`), do not change it. Changing it approves nothing.",
             )
         if tool in EDIT_TOOLS:
-            guarded = [root / f for f in SETTINGS_FILES] + [adapter_path, skill_dir, *(root / f for f in SKILL_FOLDERS)]
-            if any(_within(full, g) for g in guarded):
-                return answer(
-                    "ask",
-                    f"danger-review: needs {ad['owner']}: this changes how commands are reviewed (a Claude Code settings file, the adapter or the reviewer's own files): {full.as_posix()}",
-                )
+            guarded = [adapter_path, skill_dir, *(root / f for f in SKILL_FOLDERS)]
+            if SETTINGS_PATH_RE.search(_norm(os.path.abspath(full))) or any(_within(full, g) for g in guarded):
+                return owner_answer(mode, ad["owner"], f"this changes how commands are reviewed (a Claude Code settings file, the adapter or the reviewer's own files): {full.as_posix()}")
     return NOOP
 
 
@@ -246,8 +422,9 @@ def _read_state(root: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def remember_asked(root: Path, who: dict[str, Any], digest: str, findings: list[dict[str, Any]]) -> None:
-    """Note a call the hook asked the owner about, so that a PostToolUse for the same tool call knows the owner said yes.
+def remember_asked(root: Path, who: dict[str, Any], call: str, digest: str, findings: list[dict[str, Any]]) -> None:
+    """Note a call the hook asked the owner about, so that a PostToolUse for the same tool call knows the owner said yes:
+    `call` is the tool and text (compared when the call reports back), `hash` its line in the queue report.
     Entries older than a day are dropped. A lost update (two hooks at once) only means one call is not recorded as approved."""
     call_id = who.get("tool_call_id")
     if not call_id:
@@ -260,7 +437,7 @@ def remember_asked(root: Path, who: dict[str, Any], digest: str, findings: list[
                 keep[k] = v
         except (KeyError, TypeError, ValueError):
             continue
-    keep[call_id] = {"at": now.strftime(TIME_FORMAT), "hash": digest, "findings": findings, "agent": who.get("agent"), "session": who.get("session")}
+    keep[call_id] = {"at": now.strftime(TIME_FORMAT), "call": call, "hash": digest, "findings": findings, "agent": who.get("agent"), "session": who.get("session")}
     path = _state_path(root)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -287,90 +464,85 @@ def _append(log_path: Path, entry: dict[str, Any]) -> None:
         pass  # a missing log line never changes what runs
 
 
-def _log(log_path: Path, event: str, who: dict[str, Any], text: str, **more: Any) -> None:
-    _append(log_path, log_entry(event, {"tool": "bash", "text": text, **who, **{k: v for k, v in more.items() if k in ("decision", "decided_by", "detail")}}))
+def _log(log_path: Path, event: str, who: dict[str, Any], tool: str, text: str, **more: Any) -> None:
+    _append(log_path, log_entry(event, {"tool": tool, "text": text, **who, **{k: v for k, v in more.items() if k in ("decision", "decided_by", "detail")}}))
 
 
 # ---------------------------------------------------------------------------------------------------------------- pre
-
-def review_text(text: str, ad: dict[str, Any], root: Path, adapter_error: AdapterError | None) -> tuple[dict[str, Any], list[dict[str, str]]]:
-    extra = claude_findings(text)
-    res = adapter_failure(adapter_error) if adapter_error else classify("bash", text, ad, root)
-    return merge_findings(res, extra), extra
-
-
-def should_review(text: str, ad: dict[str, Any], adapter_error: AdapterError | None) -> bool:
-    """The cheap prefilter the omp extension uses too: a command with none of the words the rules read is not classified."""
-    if adapter_error is not None or claude_findings(text) or STATE_NAME in text.lower():
-        return True
-    return re.search(prefilter_pattern(ad), text, re.I) is not None
-
 
 def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, Any], adapter_error: AdapterError | None,
         adapter_path: Path, skill_dir: Path, log_path: Path) -> Outcome:
     tool = payload.get("tool_name")
     raw_input = payload.get("tool_input")
     tool_input: dict[str, Any] = raw_input if isinstance(raw_input, dict) else {}
+    mode = dialog_mode(payload, env, ad)
     if tool in FILE_TOOLS:
-        return file_guard(root, ad, str(tool), tool_input, adapter_path, skill_dir)
+        return file_guard(root, ad, str(tool), tool_input, adapter_path, skill_dir, mode)
     if tool not in SHELL_TOOLS:
         return NOOP
     text = tool_input.get("command")
     if not isinstance(text, str) or not text.strip():
         return NOOP
     who = who_of(payload)
+    key = str(tool).lower()  # `bash` or `powershell`: part of the call's identity
     if STATE_NAME in text.lower():
-        _log(log_path, "classified", who, text, decision="block", detail="names the hook's state file")
+        _log(log_path, "classified", who, key, text, decision="block", detail="names the hook's state file")
         return answer("deny", "danger-review: the hook's state file is written by the review only; a command may not name it. Remove it from the call.")
-    if not should_review(text, ad, adapter_error):
+    extra = claude_findings(text, ad) + review_file_findings(text, root, adapter_path, skill_dir)
+    # the cheap prefilter the omp extension uses too: a command with none of the words the rules read is not classified
+    if adapter_error is None and not extra and re.search(prefilter_pattern(ad), text, re.I) is None:
         return NOOP
-    res, extra = review_text(text, ad, root, adapter_error)
-    _append(log_path, log_entry("classified", {"tool": "bash", "text": text, **who}, res))
+    res = merge_findings(adapter_failure(adapter_error) if adapter_error else classify("bash", text, ad, root), extra)
+    _append(log_path, log_entry("classified", {"tool": key, "text": text, **who}, res))
     decision, reason, owner = res["decision"], " | ".join(res["reasons"]), res["owner"]
     if decision == "allow":
         return NOOP
     if decision == "block":
         return answer("deny", f"danger-review: refused. {reason}")
 
-    judged = ""
     if decision == "judge":
-        try:
-            verdict = judge_call(ad, text, res.get("context"), env)
-        except JudgeError as exc:
-            _log(log_path, "judge-error", who, text, detail=f"not judged (fail open): {exc}")
-            return Outcome({"systemMessage": f"danger-review: the judge could not answer ({exc}); this call was not judged."})
-        if verdict is None:
-            judged = "no judge model is configured (judge.backend is off)"
-        elif verdict.refuse:
-            judged = f"the judge model ({verdict.backend}) refused this call: {verdict.reason or 'no reason given'} (answers {', '.join(f'{p:.2f}' for p in verdict.probabilities)})"
+        verdict = None
+        judged = "no judge model is configured (judge.backend is off)"
+        if env.get(NESTED_ENV) == "1":
+            judged = f"no judge is asked inside a session started with {NESTED_ENV} (the judge's own)"  # no recursion; everything else is reviewed
         else:
-            _log(log_path, "judge-verdict", who, text, decision="allowed", detail=f"{verdict.backend}: answers {', '.join(f'{p:.2f}' for p in verdict.probabilities)}")
-            return NOOP
-        _log(log_path, "judge-verdict", who, text, decision="refused" if verdict else "no-judge", detail=judged)
+            try:
+                verdict = judge_call(ad, text, res.get("context"), env)
+            except JudgeError as exc:
+                _log(log_path, "judge-error", who, key, text, detail=f"not judged (fail open): {exc}")
+                return Outcome({"systemMessage": f"danger-review: the judge could not answer ({exc}); this call was not judged."})
+        if verdict is not None:
+            answers = ", ".join(f"{p:.2f}" for p in verdict.probabilities)
+            if not verdict.refuse:
+                _log(log_path, "judge-verdict", who, key, text, decision="allowed", detail=f"{verdict.backend}: answers {answers}")
+                return NOOP
+            judged = f"the judge model ({verdict.backend}) refused this call: {verdict.reason or 'no reason given'} (answers {answers})"
+        _log(log_path, "judge-verdict", who, key, text, decision="refused" if verdict else "no-judge", detail=judged)
         reason = f"{reason} | {judged}"
 
-    # ask: only the owner decides. The call the classifier itself says `ask` to can wait in the report; a judge finding
-    # raised to ask, a classifier that failed and the hook's own findings are asked or denied but not reported.
-    digest = call_hash("bash", None, text)
+    # ask: only the owner decides. A call the classifier or the hook's own rules say `ask` to can wait in the report; a judge
+    # finding raised to ask and a classifier or adapter that failed are asked or denied but not reported. Only the classifier's
+    # findings can become grants.
+    call = call_hash(key, None, text)
+    digest = approval_hash(key, text, res, root)
     queueable = decision == "ask" and not any(r in ("classifier-error", "adapter-error") for r in res["rules"])
     asks = [f for f in res["findings"] if f.get("decision") == "ask" and not f.get("rule", "").startswith("claude-hook-")] if decision == "ask" else []
     if any(digest.startswith(p) for p in approved_prefixes(env)):
-        remember_asked(root, who, digest, asks)
-        _log(log_path, "owner-decision", who, text, decision="allowed", decided_by="user", detail="approved for this run (DANGER_REVIEW_APPROVE)")
+        remember_asked(root, who, call, digest, asks)
+        _log(log_path, "owner-decision", who, key, text, decision="allowed", decided_by="user", detail="approved for this run (DANGER_REVIEW_APPROVE)")
         return answer("allow", f"danger-review: {owner} approved this call for this run")
-    mode = dialog_mode(payload, env, ad)
     qid: int | None = None
     if queueable and (mode != "dialog" or who["agent"]):
         try:
-            entry = enqueue(queue_path(root, ad), ad["queue"]["expiry_hours"], who, "bash", None, text, res["reasons"], res["rules"], res["objects"])
+            entry = enqueue(queue_path(root, ad), ad["queue"]["expiry_hours"], who, key, None, text, res["reasons"], res["rules"], res["objects"], digest=digest)
             qid = entry["id"]
-            _append(log_path, {**log_entry("queue-enqueued", {**who, "tool": "bash", "text": text}), "queue_id": qid, "call_sha256": digest, "reasons": entry["reasons"], "detail": f"queued #{qid}"})
+            _append(log_path, {**log_entry("queue-enqueued", {**who, "tool": key, "text": text}), "queue_id": qid, "call_sha256": digest, "reasons": entry["reasons"], "detail": f"queued #{qid}"})
         except OSError:
             qid = None  # the call stays pending; it is just not in the report
     if mode == "dialog":
-        remember_asked(root, who, digest, asks)
+        remember_asked(root, who, call, digest, asks)
         return answer("ask", ask_reason(owner, reason) + (f" Queued as #{qid} for the report." if qid else ""))
-    _log(log_path, "owner-decision", who, text, decision="pending", decided_by="no-dialog", detail=f"{mode}; {'queued #' + str(qid) if qid else 'not queued'}")
+    _log(log_path, "owner-decision", who, key, text, decision="pending", decided_by="no-dialog", detail=f"{mode}; {'queued #' + str(qid) if qid else 'not queued'}")
     return answer("defer" if mode == "defer" else "deny", pending_reason(owner, reason, qid, mode))
 
 
@@ -378,7 +550,8 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
 
 def post(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, Any], log_path: Path) -> Outcome:
     """A call the hook asked about has run (PostToolUse) or failed after starting (PostToolUseFailure): the owner said yes."""
-    if payload.get("tool_name") not in SHELL_TOOLS:
+    tool = payload.get("tool_name")
+    if tool not in SHELL_TOOLS:
         return NOOP
     who = who_of(payload)
     call_id = who.get("tool_call_id")
@@ -387,20 +560,18 @@ def post(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str,
     if not call_id or not isinstance(text, str) or not text.strip() or not _state_path(root).exists():
         return NOOP
     entry = take_asked(root, call_id)
-    if entry is None:
-        return NOOP
-    digest = call_hash("bash", None, text)
-    if entry.get("hash") != digest:
-        return NOOP  # not the call that was asked about
+    key = str(tool).lower()
+    if entry is None or entry.get("call") != call_hash(key, None, text):
+        return NOOP  # never asked about, or not the call that was asked about
     stored: list[str] = []
     ttl = ad["grants"]["ttl_minutes"]
     if ttl > 0 and entry.get("findings"):
         stored = store_grants(root, entry["findings"], ttl, {k: v for k, v in who.items() if isinstance(v, str)})
     gone = []
-    if queue_path(root, ad).exists():
-        gone = remove(queue_path(root, ad), [], [digest])
+    if queue_path(root, ad).exists() and isinstance(entry.get("hash"), str):
+        gone = remove(queue_path(root, ad), [], [entry["hash"]])
     detail = "ran after Claude Code asked the owner" + (f"; granted {', '.join(stored)} for {ttl} min" if stored else "") + (f"; left the queue (#{gone[0]['id']})" if gone else "")
-    _append(log_path, {**log_entry("owner-decision", {"tool": "bash", "text": text, **who, "decision": "allowed", "decided_by": "user", "detail": detail}), **({"granted": stored} if stored else {})})
+    _append(log_path, {**log_entry("owner-decision", {"tool": key, "text": text, **who, "decision": "allowed", "decided_by": "user", "detail": detail}), **({"granted": stored} if stored else {})})
     return NOOP
 
 
@@ -408,7 +579,7 @@ def post(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str,
 
 def run(event: str, payload: dict[str, Any], env: dict[str, str], root: Path, adapter_path: Path, skill_dir: Path, log_path: Path | None = None) -> Outcome:
     """One hook call. `event` is `pre` or `post`. A broken adapter asks about every command (as in omp); any other failure of
-    the review is an `ask` too, so a bug never lets a call through unreviewed."""
+    the review is an `ask` too (a pending deny where nobody can be asked), so a bug never lets a call through unreviewed."""
     log_path = log_path or root / LOG_REL
     error: AdapterError | None = None
     try:
@@ -421,14 +592,15 @@ def run(event: str, payload: dict[str, Any], env: dict[str, str], root: Path, ad
         return post(payload, env, root, ad, log_path)
     except Exception as exc:  # noqa: BLE001 - the hook must answer, whatever went wrong
         if event == "pre" and payload.get("tool_name") in SHELL_TOOLS + FILE_TOOLS:
-            return answer("ask", f"danger-review: the review failed ({type(exc).__name__}: {exc}), so {ad['owner']} decides this call")
+            try:
+                mode = dialog_mode(payload, env, ad)
+            except Exception:  # noqa: BLE001
+                mode = "pending"
+            return owner_answer(mode, ad["owner"], f"the review failed ({type(exc).__name__}: {exc}), so the owner decides this call")
         return NOOP
 
 
 # --------------------------------------------------------------------------------------------------- generated settings
-
-DENY_FILES = (GRANTS_REL, STATE_REL)
-
 
 def launcher_words(platform: str) -> list[str]:
     return ["py", "-3"] if platform == "windows" else ["python3"]
@@ -436,9 +608,10 @@ def launcher_words(platform: str) -> list[str]:
 
 def settings_block(ad: dict[str, Any], platform: str = "posix", skill_rel: str = f".claude/skills/{SKILL}", managed: tuple[str, str] | None = None) -> dict[str, Any]:
     """The `.claude/settings.json` content that registers the hook: PreToolUse (with `onFailure: block`, exec form) on the
-    shell and file tools, PostToolUse and PostToolUseFailure on the shell tools, and the permission deny rules for the review's
-    own files. `managed` is (absolute skill folder, absolute adapter file) for a managed-settings file, whose hook then runs the
-    admin's copy with the admin's adapter."""
+    shell and file tools, PreSkillShellCommand on the shell tools (a skill's injected commands), PostToolUse and
+    PostToolUseFailure on the shell tools, and the permission deny rules for the review's own files. `managed` is (absolute
+    skill folder, absolute adapter file) for a managed-settings file, whose hook then runs the admin's copy with the admin's
+    adapter; that block also locks the hooks and the minimum Claude Code version."""
     cmd, *pre_args = launcher_words(platform)
     if managed:
         script, extra = f"{managed[0]}/scripts/claude_hook.py", ["--adapter", managed[1]]
@@ -451,9 +624,11 @@ def settings_block(ad: dict[str, Any], platform: str = "posix", skill_rel: str =
     queue_rel = ad["queue"]["file"]
     deny = [f"Read(/{GRANTS_REL})", f"Read(/{STATE_REL})", f"Edit(/{queue_rel})"]
     shell = "|".join(SHELL_TOOLS)
+    review = hook("pre", max(120, ad["judge"]["timeout_seconds"] + 30), onFailure="block", statusMessage="Danger review")
     out: dict[str, Any] = {
         "hooks": {
-            "PreToolUse": [{"matcher": PRE_MATCHER, "hooks": [hook("pre", max(120, ad["judge"]["timeout_seconds"] + 30), onFailure="block", statusMessage="Danger review")]}],
+            "PreToolUse": [{"matcher": PRE_MATCHER, "hooks": [review]}],
+            SKILL_EVENT: [{"matcher": shell, "hooks": [review]}],
             "PostToolUse": [{"matcher": shell, "hooks": [hook("post", 30)]}],
             "PostToolUseFailure": [{"matcher": shell, "hooks": [hook("post", 30)]}],
         },
@@ -461,6 +636,7 @@ def settings_block(ad: dict[str, Any], platform: str = "posix", skill_rel: str =
     }
     if managed:
         out["allowManagedHooksOnly"] = True
+        out["requiredMinimumVersion"] = MIN_CLAUDE_VERSION
     return out
 
 
@@ -468,8 +644,13 @@ def settings_text(block: dict[str, Any]) -> str:
     return json.dumps(block, indent=2) + "\n"
 
 
+def _version(value: Any) -> tuple[int, ...]:
+    return tuple(int(p) for p in re.findall(r"\d+", value)) if isinstance(value, str) else ()
+
+
 def settings_missing(block: dict[str, Any], have: Any) -> list[str]:
-    """What of the generated block a settings file lacks: a hook handler (by event, matcher and arguments) or a deny rule."""
+    """What is wrong with a settings file measured against the generated block: a hook handler (by event, matcher and arguments)
+    or a deny rule that is missing, and a key that switches the review off (`disableAllHooks`, a `DANGER_REVIEW_` variable in `env`)."""
     problems: list[str] = []
     if not isinstance(have, dict):
         return ["the file is not a JSON object"]
@@ -489,12 +670,17 @@ def settings_missing(block: dict[str, Any], have: Any) -> list[str]:
     for rule in block["permissions"]["deny"]:
         if not isinstance(deny, list) or rule not in deny:
             problems.append(f"permissions.deny: {rule} is missing")
+    if have.get("disableAllHooks") is True:
+        problems.append("disableAllHooks is true: no hook of this file runs, the review is off")
+    env = have.get("env") if isinstance(have.get("env"), dict) else {}
+    for name in sorted(k for k in env if isinstance(k, str) and k.upper().startswith("DANGER_REVIEW_")):
+        problems.append(f"env.{name}: a DANGER_REVIEW_ variable in a settings file reaches every session; set it only on the command line that starts `claude`")
     if block.get("allowManagedHooksOnly") and have.get("allowManagedHooksOnly") is not True:
         problems.append("allowManagedHooksOnly is not true")
+    if block.get("requiredMinimumVersion") and _version(have.get("requiredMinimumVersion")) < _version(block["requiredMinimumVersion"]):
+        problems.append(f"requiredMinimumVersion is missing or below {block['requiredMinimumVersion']}")
     return problems
 
 
 def project_adapter(root: Path) -> Path:
     return root / ADAPTER_REL
-
-

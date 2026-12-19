@@ -41,6 +41,9 @@ class SettingsTests(unittest.TestCase):
         self.assertTrue(handler["args"][1].startswith("${CLAUDE_PROJECT_DIR}/.claude/skills/reviewing-dangerous-commands/scripts/claude_hook.py"))
         self.assertEqual(handler["onFailure"], "block")
         self.assertGreaterEqual(handler["timeout"], 90)  # longer than the judge's own timeout
+        (skill,) = block["hooks"]["PreSkillShellCommand"]  # PreToolUse does not fire for a skill's injected commands
+        self.assertEqual((skill["matcher"], skill["hooks"]), ("Bash|PowerShell", [handler]))
+        self.assertNotIn("requiredMinimumVersion", block)  # a managed-only key
         for event in ("PostToolUse", "PostToolUseFailure"):
             (group,) = block["hooks"][event]
             self.assertEqual(group["matcher"], "Bash|PowerShell")
@@ -57,6 +60,7 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("C:/ProgramData/danger/skill/scripts/claude_hook.py", args)
         self.assertEqual(args[-2:], ["--adapter", "C:/ProgramData/danger/adapter.md"])
         self.assertIs(block["allowManagedHooksOnly"], True)
+        self.assertEqual(block["requiredMinimumVersion"], "2.1.332")  # PreSkillShellCommand and onFailure need it
         self.assertNotIn("CLAUDE_PROJECT_DIR", json.dumps(block))
         for bad in (("--managed-skill-dir", "C:/x"), ("--managed-skill-dir", "rel", "--managed-adapter", "rel")):
             self.assertEqual(self.cli(*bad, "claude-settings").returncode, 2)
@@ -69,13 +73,35 @@ class SettingsTests(unittest.TestCase):
         settings.write_text(json.dumps({**block, "model": "other"}), encoding="utf-8")
         self.assertEqual(self.cli("--check", str(settings), "claude-settings").returncode, 0)
         del block["hooks"]["PostToolUse"]
+        del block["hooks"]["PreSkillShellCommand"]
         block["hooks"]["PreToolUse"][0]["hooks"][0].pop("onFailure")
         block["permissions"]["deny"].pop()
         settings.write_text(json.dumps(block), encoding="utf-8")
         res = self.cli("--check", str(settings), "claude-settings")
         self.assertEqual(res.returncode, 1)
-        for part in ("hooks.PostToolUse", "hooks.PreToolUse", "permissions.deny: Edit("):
+        for part in ("hooks.PostToolUse", "hooks.PreToolUse", "hooks.PreSkillShellCommand", "permissions.deny: Edit("):
             self.assertIn(part, res.stdout)
+
+    def test_check_reports_keys_that_switch_the_review_off(self) -> None:
+        settings = self.root / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        block = self.block()
+        for extra, said in (({"disableAllHooks": True}, "disableAllHooks"), ({"env": {"DANGER_REVIEW_NESTED": "1"}}, "env.DANGER_REVIEW_NESTED"),
+                            ({"env": {"DANGER_REVIEW_HEADLESS": "defer"}}, "env.DANGER_REVIEW_HEADLESS")):
+            settings.write_text(json.dumps({**block, **extra}), encoding="utf-8")
+            res = self.cli("--check", str(settings), "claude-settings")
+            self.assertEqual(res.returncode, 1, extra)
+            self.assertIn(said, res.stdout)
+        settings.write_text(json.dumps({**block, "env": {"FOO": "1"}, "disableAllHooks": False}), encoding="utf-8")
+        self.assertEqual(self.cli("--check", str(settings), "claude-settings").returncode, 0)
+
+    def test_check_of_a_managed_file_wants_the_minimum_version(self) -> None:
+        managed = ("--managed-skill-dir", "/opt/danger/skill", "--managed-adapter", "/opt/danger/adapter.md")
+        block = self.block(*managed)
+        path = self.root / "managed-settings.json"
+        for version, code in (("2.1.332", 0), ("2.2.0", 0), ("2.1.295", 1), (None, 1)):
+            path.write_text(json.dumps({k: v for k, v in {**block, "requiredMinimumVersion": version}.items() if v is not None}), encoding="utf-8")
+            self.assertEqual(self.cli(*managed, "--check", str(path), "claude-settings").returncode, code, version)
 
 
 if __name__ == "__main__":

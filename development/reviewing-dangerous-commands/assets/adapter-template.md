@@ -22,7 +22,7 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
   "owner_dialog": {"timeout_minutes": 60},
   "queue": {"file": ".omp/state/danger-review-queue.json", "expiry_hours": 24},
   "judge": {"backend": "claude-cli", "model": "haiku", "threshold": 0.7, "timeout_seconds": 60, "max_turns": 1},
-  "claude_code": {"ask_in_bypass": false},
+  "claude_code": {"ask_in_bypass": false, "ask_nested_print": true},
   "hook": "<path of the project hook relative to the project root, optional: delete the key if there is none>",
   "rules": []
 }
@@ -49,8 +49,9 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
 - `queue.file`, `queue.expiry_hours`: the report of calls nobody answered, and how long a call waits (default `.omp/state/danger-review-queue.json`, 24 hours). Git-ignore the folder of the file. The file approves nothing (approvals live in the extension's memory); a call may read it, not write it. See `references/queue.md` of the skill.
 
 ## Claude Code (optional, in the json block above; omp ignores both keys)
-- `judge`: who answers a `judge` verdict in the Claude Code hook. `backend` is `claude-cli` (runs `claude -p`, uses the owner's login), `api` (the Anthropic Messages API, key in `ANTHROPIC_API_KEY`, `model` must be named) or `off` (every judge verdict goes to the owner). A judge that cannot answer lets the call through. `threshold` is the answer at or above which the call is refused (it then asks the owner).
+- `judge`: who answers a `judge` verdict in the Claude Code hook. `backend` is `claude-cli` (runs `claude -p` with the login stored on the machine; not for CI authenticated by a token only), `api` (the Anthropic Messages API, key in `ANTHROPIC_API_KEY`, `model` must be named) or `off` (every judge verdict goes to the owner). A judge that cannot answer lets the call through. `threshold` is the answer at or above which the call is refused (it then asks the owner).
 - `claude_code.ask_in_bypass`: leave false until the owner has checked that a hook `ask` still prompts in `bypassPermissions` mode; false treats that mode as having no prompt, so an `ask` there is denied as pending and queued.
+- `claude_code.ask_nested_print`: true asks the owner before a command starts another session with `claude -p`, which may load no hooks. Ask the owner before setting it false.
 
 ## Where things live
 - Extension: `.omp/extensions/danger-review.ts`; judge rule: `.omp/config.yml` (`toolInterceptor`); log: `.omp/logs/danger-review.jsonl`.

@@ -1,9 +1,10 @@
 """The judge of the Claude Code hook: asks a model the three judge questions about one call the classifier sent to the judge.
 
 Two backends, chosen by the adapter's `judge.backend`:
-  claude-cli  `claude -p` (model `judge.model`, default `haiku`), no tools, `judge.max_turns` turns, a JSON schema for
-              the answer, no session persistence. The child gets `DANGER_REVIEW_NESTED=1`, so the hook of the child
-              session exits at once (no recursion).
+  claude-cli  `claude -p` (model `judge.model`, default `haiku`), no built-in and no MCP tools, `judge.max_turns` turns, a
+              JSON schema for the answer, no session persistence. The child gets `DANGER_REVIEW_NESTED=1`: a hook that runs
+              in the child session asks no judge (no recursion) and reviews everything else as usual. At the timeout the
+              whole process tree is ended, so a hung child cannot hold the hook.
   api         the Anthropic Messages API (`https://api.anthropic.com/v1/messages`, or `$ANTHROPIC_BASE_URL`), the key from
               `$ANTHROPIC_API_KEY`, the model named in the adapter, the answer forced through one tool. Standard library
               only. The key is never logged and never put in an error text.
@@ -16,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import urllib.error
 import urllib.request
@@ -102,30 +104,59 @@ def _structured(stdout: str) -> Any:
     raise JudgeError(f"claude gave no structured output (subtype {data.get('subtype')!r})")
 
 
+def _end_tree(proc: subprocess.Popen[str]) -> None:
+    """End proc and everything it started. On Windows `claude` may be a `.cmd` shim: ending only the shim leaves its child
+    holding the pipes, and reading them would wait for that child."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10, check=False)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def _run(argv: list[str], prompt: str, env: dict[str, str], timeout: int) -> tuple[int, str]:
+    """(exit status, stdout) of argv with prompt on stdin, in its own process group; JudgeError at the timeout."""
+    group: dict[str, Any] = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=env, **group)
+    except OSError as exc:
+        raise JudgeError(f"claude could not start ({type(exc).__name__})") from None
+    try:
+        out, _err = proc.communicate(prompt, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _end_tree(proc)
+        try:
+            proc.communicate(timeout=5)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe:
+                    pipe.close()
+        raise JudgeError(f"claude did not answer in {timeout} seconds") from None
+    return proc.returncode, out
+
+
 def ask_cli(ad: dict[str, Any], prompt: str, env: dict[str, str]) -> Any:
     judge = ad["judge"]
     exe = shutil.which("claude", path=env.get("PATH"))
     if not exe:
         raise JudgeError("`claude` was not found on PATH")
-    # the instruction is the positional prompt; the call data comes on stdin. `--tools ""` is followed by another flag
-    # because it takes a list and would otherwise swallow the next word.
+    # the instruction is the positional prompt; the call data comes on stdin. `--tools ""` (no built-in tools) and
+    # `--disallowedTools` (no MCP tools) take lists, so each is followed by another flag and cannot swallow the next word.
     argv = [
         exe, "-p", "Answer the questions in the piped input.", "--model", judge["model"] or DEFAULT_CLI_MODEL,
         "--max-turns", str(judge["max_turns"]), "--output-format", "json", "--json-schema", json.dumps(SCHEMA, separators=(",", ":")),
-        "--tools", "", "--no-session-persistence", "--system-prompt", SYSTEM,
+        "--tools", "", "--disallowedTools", "mcp__*", "--no-session-persistence", "--system-prompt", SYSTEM,
     ]
-    try:
-        proc = subprocess.run(
-            argv, input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=judge["timeout_seconds"], env={**env, NESTED_ENV: "1"}, check=False,
-        )
-    except subprocess.TimeoutExpired:
-        raise JudgeError(f"claude did not answer in {judge['timeout_seconds']} seconds") from None
-    except OSError as exc:
-        raise JudgeError(f"claude could not start ({type(exc).__name__})") from None
-    if proc.returncode != 0:
-        raise JudgeError(f"claude exited with status {proc.returncode}")
-    return _structured(proc.stdout)
+    code, out = _run(argv, prompt, {**env, NESTED_ENV: "1"}, judge["timeout_seconds"])
+    if code != 0:
+        raise JudgeError(f"claude exited with status {code}")
+    return _structured(out)
 
 
 def ask_api(ad: dict[str, Any], prompt: str, env: dict[str, str]) -> Any:
