@@ -4,6 +4,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-19
+
+### Fixed
+- reviewing-dangerous-commands: when a subagent sent a call the main session had already queued, the `queue-enqueued` log line named the main session as the sender (found in a live omp session). The line now names the agent, session and tool call that sent it, and says `already queued as #N by <agent>`; the queue entry itself is unchanged.
+
 ## [0.5.0] - 2026-12-19
 
 ### Added
@@ -169,7 +174,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.5.1
 [0.5.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.5.0
 [0.4.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.4.0
 [0.3.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.3.0

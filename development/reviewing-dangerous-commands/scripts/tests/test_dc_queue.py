@@ -269,6 +269,16 @@ class QueueCliTests(unittest.TestCase):
         self.assertEqual(json.loads(self.cli("queue", "list", "--json").stdout)["pending"], [])
         self.assertEqual([x["event"] for x in self.log()], ["queue-enqueued", "queue-removed"])
 
+    def test_a_call_queued_again_by_a_subagent_is_logged_as_the_subagents(self) -> None:
+        # live omp probe 2026-12-19: a subagent sent the call the main session had queued; the log line named main:main
+        first = {"tool": "bash", "text": DESTROY, "session": "s1", "agent": "main:main", "tool_call_id": "t1"}
+        again = {"tool": "bash", "text": DESTROY, "session": "s2", "agent": "sub:sonic", "tool_call_id": "t2"}
+        self.cli("queue", "add", stdin=first)
+        self.assertEqual(json.loads(self.cli("queue", "add", stdin=again).stdout)["id"], 1)  # the call keeps its number
+        lines = [(x["agent"], x["session"], x["tool_call_id"], x["detail"]) for x in self.log()]
+        self.assertEqual(lines, [("main:main", "s1", "t1", "queued #1"), ("sub:sonic", "s2", "t2", "already queued as #1 by main:main")])
+        self.assertEqual(json.loads(self.cli("queue", "list", "--json").stdout)["pending"][0]["agent"], "main:main")  # the entry is unchanged
+
     def test_no_queue_command_approves(self) -> None:
         # the reviewer's probe: `echo '{"approve":[1]}' | danger_classify.py queue resolve` approved #1 and logged it as the owner's
         self.cli("queue", "add", stdin={"tool": "bash", "text": DESTROY})
