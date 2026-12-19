@@ -48,6 +48,13 @@ Commands (options go before the command):
                  adapter values the extension needs (dialog timeout, queue file, the names a file tool may not touch)
   judge-rule     print the toolInterceptor block for the project's .omp/config.yml; with
                  --check FILE exit 1 when FILE does not contain that block verbatim
+  claude-settings  print the Claude Code settings block that registers claude_hook.py (the PreToolUse, PostToolUse and
+                 PostToolUseFailure hooks and the permission deny rules for the review's own files). --platform windows
+                 uses `py -3` (default: this machine's), --skill-path is the skill folder relative to the project
+                 (default .claude/skills/reviewing-dangerous-commands). For managed settings give both
+                 --managed-skill-dir and --managed-adapter (absolute paths the agent cannot write): the hook then runs that
+                 copy with that adapter and the block sets allowManagedHooksOnly. With --check FILE exit 1 when the
+                 settings file lacks a handler or deny rule of the block
 
 Exit status: 0 done (the decision is in the output), 1 adapter or config problems found, 2 usage error.
 """
@@ -128,6 +135,9 @@ try:
     from dc_rules.classify import (  # noqa: F401
         GH_MESSAGE_ALONE_RE, GH_MESSAGE_ATTACHED_RE, GIT_MESSAGE_ALONE_RE, GIT_MESSAGE_ATTACHED_RE, LOAD_RE,
         MESSAGE_SUBCOMMANDS, adapter_failure, analyse, classify, hook_findings, load_hook, strip_message_values,
+    )
+    from dc_rules.claude import (  # noqa: F401
+        settings_block as claude_settings_block, settings_missing as claude_settings_missing, settings_text as claude_settings_text,
     )
 finally:
     if _ADDED:
@@ -224,8 +234,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-log", action="store_true", help="do not write the log")
     ap.add_argument("--tool", default="bash", choices=("bash", "eval"), help="explain: what the text is (default bash)")
     ap.add_argument("--language", choices=("py", "js"), help="explain: the language of an eval cell (js is not read as Python)")
-    ap.add_argument("--check", type=Path, metavar="FILE", help="judge-rule: exit 1 unless FILE contains the block verbatim")
-    ap.add_argument("command", choices=("classify", "grant", "log", "explain", "queue", "check-adapter", "patterns", "judge-rule"))
+    ap.add_argument("--check", type=Path, metavar="FILE", help="judge-rule: exit 1 unless FILE contains the block verbatim; claude-settings: exit 1 unless the settings file holds the block")
+    ap.add_argument("--platform", choices=("windows", "posix"), default="windows" if os.name == "nt" else "posix", help="claude-settings: the launcher to write (py -3 or python3)")
+    ap.add_argument("--skill-path", default=f".claude/skills/{SKILL}", help="claude-settings: the skill folder relative to the project")
+    ap.add_argument("--managed-skill-dir", help="claude-settings: absolute skill folder for a managed-settings file")
+    ap.add_argument("--managed-adapter", help="claude-settings: absolute adapter file for a managed-settings file")
+    ap.add_argument("command", choices=("classify", "grant", "log", "explain", "queue", "check-adapter", "patterns", "judge-rule", "claude-settings"))
     ap.add_argument("text", nargs=argparse.REMAINDER, help="explain: the command to classify (everything after the command word); queue: the queue command and its flags")
     a = ap.parse_args(argv)
 
@@ -235,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
     adapter_path = a.adapter or root / ADAPTER_REL
     log_path = a.log or root / LOG_REL
 
-    if a.command in ("check-adapter", "patterns", "judge-rule"):
+    if a.command in ("check-adapter", "patterns", "judge-rule", "claude-settings"):
         try:
             ad = load_adapter(adapter_path)
         except AdapterError as exc:
@@ -254,6 +268,24 @@ def main(argv: list[str] | None = None) -> int:
                 "queue_file_name": ad["queue"]["file"].rsplit("/", 1)[-1],  # file tools may read it, not write it
             }
             print(json.dumps({"prefilter": prefilter_pattern(ad), "judge": judge_pattern(ad), "settings": settings}))
+        elif a.command == "claude-settings":
+            if bool(a.managed_skill_dir) != bool(a.managed_adapter):
+                ap.error("--managed-skill-dir and --managed-adapter go together")
+            if a.managed_skill_dir and not all(os.path.isabs(p) for p in (a.managed_skill_dir, a.managed_adapter)):
+                ap.error("--managed-skill-dir and --managed-adapter must be absolute paths")
+            block = claude_settings_block(ad, a.platform, a.skill_path.strip("/\\"), (a.managed_skill_dir.replace("\\", "/").rstrip("/"), a.managed_adapter.replace("\\", "/")) if a.managed_skill_dir else None)
+            if not a.check:
+                sys.stdout.write(claude_settings_text(block))
+            else:
+                try:
+                    have = json.loads(a.check.read_text(encoding="utf-8")) if a.check.is_file() else None
+                except ValueError:
+                    have = None
+                problems = claude_settings_missing(block, have) if have is not None else [f"{a.check} is missing or not JSON"]
+                if problems:
+                    print(f"{a.check}: stale or missing; regenerate with `claude-settings`:\n  " + "\n  ".join(problems))
+                    return 1
+                print(f"{a.check}: Claude Code hook settings are current")
         elif a.command == "judge-rule":
             block = judge_rule(ad)
             if not a.check:
@@ -269,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"adapter ok: {adapter_path.as_posix()} ({state}); owner {ad['owner']!r}; "
                   f"{len(ad['kubernetes']['owned_namespaces'])} owned namespace(s), {len(ad['rules'])} rule(s); "
                   f"{len(ad['filesystem']['scratch_paths'])} scratch path(s); "
-                  f"hook {ad['hook'] or 'none'}; grants {ad['grants']['ttl_minutes']} min")
+                  f"hook {ad['hook'] or 'none'}; grants {ad['grants']['ttl_minutes']} min; judge {ad['judge']['backend']}")
         return 0
     if a.command == "queue":
         return _queue_command(a.text, root, adapter_path, log_path, a.no_log)

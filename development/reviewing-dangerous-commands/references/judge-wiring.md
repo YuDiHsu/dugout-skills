@@ -1,5 +1,7 @@
 # Judge wiring and proof
 
+This file is about omp. The Claude Code hook calls its judge itself: [claude-code.md](claude-code.md), Judge.
+
 ## How the judge is reached (omp)
 - omp's `judge` model role answers yes/no questions. The only documented way to ask it about a tool call is a `toolInterceptor` rule in `config.yml` (`pattern` prefilter, `question`, `threshold` default 0.7, `message`). No extension API calls the judge.
 - Order for a `bash` or `eval` call (omp docs `tools/bash.md` "Evaluation order and interaction", `settings.md` "Tool interceptor rules"; the same order is in omp's `ExtensionToolWrapper`): `resolveApproval` deny checks, then extension `tool_call` handlers, then `resolveApproval` again on the input the handlers returned, then `toolInterceptor` rules on that input, then the approval prompt. A handler that blocks ends the call, so the judge never sees it. omp decides this order and passes the interceptor no extension verdict: an owner's Yes in the extension's dialog is invisible to it. Its only input is the call's arguments, which a handler may revise by returning `{ input }`.

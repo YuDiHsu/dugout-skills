@@ -25,9 +25,12 @@ DEFAULTS: dict[str, Any] = {
     "grants": {"ttl_minutes": 0},
     "owner_dialog": {"timeout_minutes": 60},
     "queue": {"file": QUEUE_REL, "expiry_hours": 24},
+    "judge": {"backend": "claude-cli", "model": None, "threshold": 0.7, "timeout_seconds": 60, "max_turns": 1},
+    "claude_code": {"ask_in_bypass": False},
     "hook": None,
     "rules": [],
 }
+JUDGE_BACKENDS = ("claude-cli", "api", "off")
 SECTIONS = ("kubernetes", "git", "filesystem", "storage", "sql", "kafka", "qdrant", "unknown_tools")
 
 
@@ -201,6 +204,66 @@ def _queue(value: Any, errors: list[str]) -> dict[str, Any]:
     return out
 
 
+def _judge(value: Any, errors: list[str]) -> dict[str, Any]:
+    """judge: how the Claude Code hook asks a judge model about a `judge` verdict (omp uses its own judge role and
+    ignores this section). backend `claude-cli` runs `claude -p` (model default `haiku`), `api` calls the Anthropic
+    Messages API and needs `model` named here, `off` sends every judge verdict to the owner."""
+    out = dict(DEFAULTS["judge"])
+    if not isinstance(value, dict):
+        errors.append('judge must be an object such as {"backend": "claude-cli", "model": "haiku"}')
+        return out
+    extra = sorted(set(value) - set(out))
+    if extra:
+        errors.append(f"judge: unknown key(s) {', '.join(extra)} (known: {', '.join(out)})")
+    if "backend" in value:
+        if value["backend"] in JUDGE_BACKENDS:
+            out["backend"] = value["backend"]
+        else:
+            errors.append(f"judge.backend must be one of {', '.join(JUDGE_BACKENDS)}")
+    if "model" in value:
+        if isinstance(value["model"], str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}", value["model"]):
+            out["model"] = value["model"]
+        else:
+            errors.append("judge.model must be a model name or alias such as haiku or a full model id (letters, digits, `.`, `_`, `:`, `-`)")
+    if out["backend"] == "api" and not out["model"]:
+        errors.append("judge.model must be named when judge.backend is api (never rely on a default model)")
+    if "threshold" in value:
+        t = value["threshold"]
+        if isinstance(t, (int, float)) and not isinstance(t, bool) and 0 < t <= 1:
+            out["threshold"] = float(t)
+        else:
+            errors.append("judge.threshold must be a number above 0 and at most 1 (a judge answer at or above it refuses the call)")
+    if "timeout_seconds" in value:
+        if _whole(value["timeout_seconds"], 5, 300):
+            out["timeout_seconds"] = value["timeout_seconds"]
+        else:
+            errors.append("judge.timeout_seconds must be a whole number of seconds from 5 to 300")
+    if "max_turns" in value:
+        if _whole(value["max_turns"], 1, 5):
+            out["max_turns"] = value["max_turns"]
+        else:
+            errors.append("judge.max_turns must be a whole number from 1 to 5 (only the claude-cli backend uses it)")
+    return out
+
+
+def _claude_code(value: Any, errors: list[str]) -> dict[str, Any]:
+    """claude_code.ask_in_bypass: true when the owner's check showed that a hook `ask` still prompts in
+    `bypassPermissions` mode; false (default) treats that mode as having no dialog, so an `ask` there is pending."""
+    out = dict(DEFAULTS["claude_code"])
+    if not isinstance(value, dict):
+        errors.append('claude_code must be an object such as {"ask_in_bypass": false}')
+        return out
+    extra = sorted(set(value) - set(out))
+    if extra:
+        errors.append(f"claude_code: unknown key(s) {', '.join(extra)} (known: {', '.join(out)})")
+    if "ask_in_bypass" in value:
+        if isinstance(value["ask_in_bypass"], bool):
+            out["ask_in_bypass"] = value["ask_in_bypass"]
+        else:
+            errors.append("claude_code.ask_in_bypass must be true or false")
+    return out
+
+
 def _hook(value: Any, errors: list[str]) -> str | None:
     if not isinstance(value, str) or not value.strip():
         errors.append("hook must be a non-empty string: the path of the project hook, relative to the project root")
@@ -254,6 +317,10 @@ def validate_adapter(data: Any, source: str = "adapter") -> dict[str, Any]:
         out["owner_dialog"] = _owner_dialog(data["owner_dialog"], errors)
     if "queue" in data:
         out["queue"] = _queue(data["queue"], errors)
+    if "judge" in data:
+        out["judge"] = _judge(data["judge"], errors)
+    if "claude_code" in data:
+        out["claude_code"] = _claude_code(data["claude_code"], errors)
     if "hook" in data:
         out["hook"] = _hook(data["hook"], errors)
     if "rules" in data:

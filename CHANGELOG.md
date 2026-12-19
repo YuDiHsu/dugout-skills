@@ -4,6 +4,13 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- reviewing-dangerous-commands: a Claude Code hook, `scripts/claude_hook.py` (PreToolUse, PostToolUse, PostToolUseFailure) with `danger_classify.py claude-settings`, which prints the `.claude/settings.json` block and, for managed settings, the admin form. A verdict becomes `deny`, Claude Code's own `ask` prompt, or no opinion; where no prompt can show the call is denied as pending and queued, or deferred for `claude -p --resume`. See `references/claude-code.md`.
+- reviewing-dangerous-commands: a judge for the Claude Code hook with adapter keys `judge` (`claude-cli`, `api` or `off`; a refusal asks the owner, an error fails open) and `claude_code.ask_in_bypass`; grants from PostToolUse; guards on the grants, state and queue files, on settings and adapter edits, and on `claude` runs that skip hooks.
+
+### Changed
+- reviewing-dangerous-commands: SKILL.md says what the review is not: an assistive layer, not a sandbox or security boundary, which tools each harness reviews, a static reader, a judge that fails open, and no replacement for least privilege, RBAC, managed settings or isolation. The README row says the same. ROADMAP: the Claude Code port is delivered and removed.
+
 ## [0.6.0] - 2026-12-19
 
 ### Added

@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Tests for `danger_classify.py claude-settings`: the settings block that registers the Claude Code hook.
+
+Run:  python test_dc_claude_settings.py   (add -v for one line per test). Exit status 0: all passed."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from dc_testlib import DEMO, SCRIPT
+
+
+class SettingsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="dr-settings-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        adapter = self.root / ".agents" / "adapters" / "reviewing-dangerous-commands" / "adapter.md"
+        adapter.parent.mkdir(parents=True)
+        adapter.write_text("# Adapter\n\n```json\n" + json.dumps(DEMO) + "\n```\n", encoding="utf-8")
+
+    def cli(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), *args], capture_output=True, text=True, encoding="utf-8")
+
+    def block(self, *args: str) -> dict:
+        res = self.cli(*args, "claude-settings")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout)
+
+    def test_the_hooks_run_in_exec_form_and_block_when_they_fail(self) -> None:
+        block = self.block("--platform", "windows")
+        (pre,) = block["hooks"]["PreToolUse"]
+        self.assertEqual(set(pre["matcher"].split("|")), {"Bash", "PowerShell", "Edit", "Write", "NotebookEdit", "MultiEdit", "Read", "Glob", "Grep"})
+        (handler,) = pre["hooks"]
+        self.assertEqual((handler["command"], handler["args"][0], handler["args"][-1]), ("py", "-3", "pre"))
+        self.assertTrue(handler["args"][1].startswith("${CLAUDE_PROJECT_DIR}/.claude/skills/reviewing-dangerous-commands/scripts/claude_hook.py"))
+        self.assertEqual(handler["onFailure"], "block")
+        self.assertGreaterEqual(handler["timeout"], 90)  # longer than the judge's own timeout
+        for event in ("PostToolUse", "PostToolUseFailure"):
+            (group,) = block["hooks"][event]
+            self.assertEqual(group["matcher"], "Bash|PowerShell")
+            self.assertEqual(group["hooks"][0]["args"][-1], "post")
+        self.assertEqual(self.block("--platform", "posix")["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "python3")
+
+    def test_deny_rules_cover_the_grants_state_and_queue_files(self) -> None:
+        deny = self.block()["permissions"]["deny"]
+        self.assertEqual(deny, ["Read(/.omp/state/danger-review-grants.json)", "Read(/.omp/state/danger-review-claude-asked.json)", "Edit(/.omp/state/danger-review-queue.json)"])
+
+    def test_managed_settings_point_at_the_admins_copy_and_lock_the_hooks(self) -> None:
+        block = self.block("--managed-skill-dir", "C:/ProgramData/danger/skill", "--managed-adapter", "C:/ProgramData/danger/adapter.md")
+        args = block["hooks"]["PreToolUse"][0]["hooks"][0]["args"]
+        self.assertIn("C:/ProgramData/danger/skill/scripts/claude_hook.py", args)
+        self.assertEqual(args[-2:], ["--adapter", "C:/ProgramData/danger/adapter.md"])
+        self.assertIs(block["allowManagedHooksOnly"], True)
+        self.assertNotIn("CLAUDE_PROJECT_DIR", json.dumps(block))
+        for bad in (("--managed-skill-dir", "C:/x"), ("--managed-skill-dir", "rel", "--managed-adapter", "rel")):
+            self.assertEqual(self.cli(*bad, "claude-settings").returncode, 2)
+
+    def test_check_reports_a_missing_or_stale_registration(self) -> None:
+        settings = self.root / ".claude" / "settings.json"
+        settings.parent.mkdir()
+        self.assertEqual(self.cli("--check", str(settings), "claude-settings").returncode, 1)  # no file
+        block = self.block()
+        settings.write_text(json.dumps({**block, "model": "other"}), encoding="utf-8")
+        self.assertEqual(self.cli("--check", str(settings), "claude-settings").returncode, 0)
+        del block["hooks"]["PostToolUse"]
+        block["hooks"]["PreToolUse"][0]["hooks"][0].pop("onFailure")
+        block["permissions"]["deny"].pop()
+        settings.write_text(json.dumps(block), encoding="utf-8")
+        res = self.cli("--check", str(settings), "claude-settings")
+        self.assertEqual(res.returncode, 1)
+        for part in ("hooks.PostToolUse", "hooks.PreToolUse", "permissions.deny: Edit("):
+            self.assertIn(part, res.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

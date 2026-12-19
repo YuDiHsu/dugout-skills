@@ -22,6 +22,8 @@ A filled adapter for an invented project, `demo-app`. Every name below is made u
   "qdrant": {"owned_collections": ["demo_*"], "protected_collections": ["shared_index"]},
   "unknown_tools": {"allow": ["demo-cli cache"], "deny": ["terraform apply"]},
   "grants": {"ttl_minutes": 10},
+  "judge": {"backend": "claude-cli", "model": "haiku", "threshold": 0.7},
+  "claude_code": {"ask_in_bypass": false},
   "hook": "scripts/hooks/demo_danger_hook.py",
   "rules": [
     {"id": "no-prod-deploy", "pattern": "deploy\\.sh\\s+--env\\s+prod", "decision": "ask", "why": "production deploys need the maintainer", "use": "scripts/deploy.sh --env staging"},
@@ -38,7 +40,8 @@ A filled adapter for an invented project, `demo-app`. Every name below is made u
 - `rules` add project facts the generic rules cannot know. A `judge` rule is also added to the generated `toolInterceptor` pattern, so regenerate the block after editing it.
 - `unknown_tools.allow` lets `demo-cli cache purge` (a local cache the tool rebuilds) pass, even though `purge` is a strong word; `demo-cli db drop` is not covered by that prefix, so it goes to the owner (`drop` is strong). `demo-cli export --name purge-old` passes without an entry: a word in an option value is not a verb. `unknown_tools.deny` sends `terraform apply`, which has no delete word, to the judge on every call.
 - `hook` names a Python file of the demo-app project that adds findings the generic rules cannot know (for example a deploy outside the maintenance window); it can raise a decision, never lower one. `grants.ttl_minutes: 10` remembers the maintainer's Yes for ten minutes for the same rule and object, so a repeated `oc -n other delete pod x` does not ask again; an object with a variable, glob or placeholder is never remembered.
+- `judge` and `claude_code` matter only to the Claude Code hook: a judge verdict goes to `claude -p --model haiku`, a refusal (an answer of 0.7 or more) asks the maintainer, and `bypassPermissions` mode counts as having no prompt.
 
 ## Where things live
-- Extension `.omp/extensions/danger-review.ts`, judge rule in `.omp/config.yml`, log `.omp/logs/danger-review.jsonl`.
+- Extension `.omp/extensions/danger-review.ts`, judge rule in `.omp/config.yml`, log `.omp/logs/danger-review.jsonl`; for Claude Code the hook `.claude/skills/reviewing-dangerous-commands/scripts/claude_hook.py` in `.claude/settings.json`.
 - Escalations go to the demo-app maintainer in the team chat.
