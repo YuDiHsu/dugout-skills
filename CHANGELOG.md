@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-19
+
 ### Added
 - install: `scripts/harnesses.json`, the harness registry: per harness its skills folders, instruction file, import syntax and hops, native AGENTS.md support, always-loaded file and size cap, minimum version, rules folder and dated sources (omp and Claude Code). `install.py` reads `--agent` and every folder from it, adds `--<id>-target`, and writes `registry` (version, sha256) and the `harnesses` facts of every recorded target into the lock. `validate.py` checks the registry. A third harness needs only an entry; `scripts/test_harness_registry.py` shows it with a made-up one.
 - guarding-repository: `check_targets.py`, the compile validator: from the lock alone it regenerates what each target must be and fails on a stale, edited or missing skill copy or import-only instruction file (only banner and import), a file over its harness's size cap, and lock facts no registry would accept. `--registry <clone>` holds the facts to the registry at the lock's commit (a hand-edited lock fails; a newer registry is a warning). Example pre-commit entry `skill-targets`; `run_checks.py` runs it on a temporary pin.
@@ -185,7 +187,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.6.0
 [0.5.1]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.5.1
 [0.5.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.5.0
 [0.4.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.4.0
