@@ -4,6 +4,21 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-19
+
+### Added
+- install: `--agent omp|claude|both` on `user`, `project` and `uninstall` (default omp, existing locks and projects are unchanged). Claude Code copies go to `.claude/skills` (project) or `~/.claude/skills` (user, `--claude-target`); the one lock records each copy under `targets` with `dest` and `sha256`, `verify` checks every copy, `uninstall` removes only the recorded ones, and a recorded target is refreshed by every later install. See INSTALL.md, section 7.
+- writing-agents-md: `scripts/compile_claude_md.py` (`build`, `check`) writes an import-only `CLAUDE.md` (`@AGENTS.md` under a generated banner) next to every AGENTS.md, only when the project declares Claude Code, and never overwrites a `CLAUDE.md` with other content. `references/claude-code.md` records how Claude Code loads AGENTS.md, CLAUDE.md and `.claude/rules/`.
+- working-on-windows, guarding-repository: Claude Code forms of the omp rules in `assets/claude-rules/`: `powershell-utf8-bom.md` (`paths: **/*.ps1`) and `git-safety.md`, which is advice loaded every session because Claude Code rules have no command condition.
+- keeping-docs-consistent: `scripts/docs_impact_claude_hook.py`, a SessionStart and Stop hook for Claude Code that lists the documents a session leaves out of date as non-blocking feedback (`additionalContext`); the settings entry is `assets/claude-hook/settings.json`, see `references/docs-impact.md`.
+
+### Changed
+- guarding-repository: `check_skills_lock.py` checks every copy a lock entry records under `targets` (a Claude Code only pin needs no `.agents/skills`), refuses a destination that is rooted, a network path or leaves the project through a link, fails on a skill in a pinned folder that the lock does not list (`--allow-unlocked FOLDER` for the project's own), and `--list-pinned` prints the folders for the scanner excludes; the example hook config excludes only the pinned folders of `.claude/skills/`, never the whole folder.
+- install: a user-level lock destination is accepted only when it is the default folder or the one given with `--claude-target` (also on `verify` and `uninstall`); a Claude Code folder that leads outside the project is refused before anything is written; a recorded copy already gone is forgotten by `uninstall`; v0.4.0 pins whose `.agents/skills` is a link keep working.
+- keeping-docs-consistent: the Claude Code hook keeps its state per project and session in the session's `scratchpad_dir` or a private per-user folder, writes it atomically, and stays silent on a `Stop` that is already continuing when the state cannot be saved; `settings.json` now points at `.claude/skills`, with `settings.windows.json` for `py -3`.
+- writing-agents-md: `compile_claude_md.py` never writes through a link, reports a folder or an unreadable `CLAUDE.md` instead of failing, and accepts `@./AGENTS.md`.
+- README: the automation targets omp and Claude Code; the danger-review extension, the RULES.md compile step and the model trigger evals stay omp. ROADMAP: the Claude Code target is delivered; the danger-review port remains, to be discussed with the owner.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added
@@ -154,7 +169,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.5.0
 [0.4.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.4.0
 [0.3.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.3.0
 [0.2.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.2.0

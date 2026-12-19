@@ -4,6 +4,9 @@ import contextlib
 import io
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,6 +17,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import install  # noqa: E402
 
 LOCK = "skills.lock.json"
+
+
+def make_link(link: Path, target: Path) -> None:
+    """A directory junction (`mklink /J` through cmd, no privilege needed) on Windows, a symbolic link elsewhere; the
+    test is skipped where neither can be made."""
+    target.mkdir(parents=True, exist_ok=True)
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        res = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if res.returncode != 0:
+            raise unittest.SkipTest(f"mklink /J is not available here: {res.stdout.strip()} {res.stderr.strip()}")
+        return
+    try:
+        os.symlink(str(target), str(link), target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        raise unittest.SkipTest(f"symbolic links cannot be created here: {exc}")
 
 
 def run_install(project: Path, source: str, select, force=False):
@@ -413,6 +432,290 @@ class Vendoring(unittest.TestCase):
         self.assertTrue((self.folder / "c.py").exists())  # beta's file
         self.assertEqual(self.uninstall()[0], 0)
         self.assertFalse(self.folder.exists())
+
+
+class AgentTargets(unittest.TestCase):
+    """`--agent` chooses the harness folders: omp (.agents/skills, the default) and claude (.claude/skills)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name).resolve()
+        self.repo, self.proj, self.user = base / "repo", base / "proj", base / "user"
+        self.proj.mkdir()
+        fake_repo(self.repo, V1)
+        for patch in (mock.patch.object(install, "REPO", self.repo), mock.patch.object(install, "PRINCIPLES", self.repo / "PRINCIPLES.md")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def run_cmd(self, func, *args, **kw):
+        out, err = io.StringIO(), io.StringIO()
+        info = {"source": "https://github.com/O/R", "commit": "abc", "dirty": False}
+        with mock.patch.object(install, "git_info", return_value=info), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = func(argparse.Namespace(**kw), *args)
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue(), err.getvalue()
+
+    def install(self, agent=None, select=("all",), force=False, dest=("alpha=tools/ts", "beta=tools/ts")):
+        return self.run_cmd(install.cmd_install, "project", select=list(select), path=str(self.proj), target=None, force=force, dry_run=False,
+                            allow_uncommitted=True, scaffold_adapters=False, vendor_dest=list(dest) if dest else None, adopt=False, agent=agent)
+
+    def install_user(self, agent=None, select=("all",), force=False, dry_run=False, claude_target="default"):
+        if claude_target == "default":
+            claude_target = str(self.user / "claude-skills")
+        return self.run_cmd(install.cmd_install, "user", select=list(select), path=None, target=str(self.user / "agents-skills"), claude_target=claude_target,
+                            force=force, dry_run=dry_run, allow_uncommitted=True, scaffold_adapters=False, agent=agent)
+
+    def verify_user(self, claude_target="default"):
+        if claude_target == "default":
+            claude_target = str(self.user / "claude-skills")
+        return self.run_cmd(install.cmd_verify, project=None, target=str(self.user / "agents-skills"), claude_target=claude_target, select=None, against_source=False)
+
+    def uninstall_user(self, claude_target="default", **kw):
+        if claude_target == "default":
+            claude_target = str(self.user / "claude-skills")
+        opts = dict(project=None, target=str(self.user / "agents-skills"), claude_target=claude_target, select=None, dry_run=False, force=False, agent=None)
+        opts.update(kw)
+        return self.run_cmd(install.cmd_uninstall, **opts)
+
+    def verify(self, **kw):
+        opts = dict(project=str(self.proj), target=None, select=None, against_source=False)
+        opts.update(kw)
+        return self.run_cmd(install.cmd_verify, **opts)
+
+    def uninstall(self, **kw):
+        opts = dict(project=str(self.proj), target=None, claude_target=None, select=None, dry_run=False, force=False, agent=None)
+        opts.update(kw)
+        return self.run_cmd(install.cmd_uninstall, **opts)
+
+    def lock(self, where="proj"):
+        path = self.proj / ".agents" / LOCK if where == "proj" else self.user / LOCK
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def omp(self, name="alpha"):
+        return self.proj / ".agents" / "skills" / name
+
+    def claude(self, name="alpha"):
+        return self.proj / ".claude" / "skills" / name
+
+    def test_the_default_is_omp_only_and_the_lock_keeps_its_older_form(self):
+        self.assertEqual(self.install()[0], 0)
+        self.assertTrue(self.omp().is_dir())
+        self.assertFalse((self.proj / ".claude").exists())
+        self.assertNotIn("targets", self.lock()["skills"]["alpha"])
+
+    def test_both_writes_identical_copies_and_records_each_destination_and_hash(self):
+        code, out, err = self.install("both")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(install.tree_hash(self.omp()), install.tree_hash(self.claude()))
+        entry = self.lock()["skills"]["alpha"]
+        digest = install.tree_hash(self.claude())
+        self.assertEqual(entry["targets"], {"claude": {"dest": ".claude/skills", "sha256": digest}, "omp": {"dest": ".agents/skills", "sha256": digest}})
+        self.assertEqual(entry["sha256"], digest)
+        self.assertIn("Claude Code", out)
+        code, out, err = self.verify()
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("(claude)", out)
+
+    def test_verify_fails_on_an_edited_or_a_missing_claude_copy_and_names_it(self):
+        self.install("both")
+        (self.claude() / "SKILL.md").write_bytes(b"---\nname: alpha\ndescription: edited\n---\n")
+        code, out, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn(str(self.claude()), err)
+        self.install("both", force=True)
+        self.assertEqual(self.verify()[0], 0)
+        install.remove(self.claude("beta"))
+        code, out, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("'beta' is missing from", err)
+        self.assertIn(".claude", err)
+
+    def test_claude_only_makes_no_agents_folder_and_vendoring_still_verifies(self):
+        code, out, err = self.install("claude")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertFalse((self.proj / ".agents" / "skills").exists())
+        self.assertEqual(list(self.lock()["skills"]["alpha"]["targets"]), ["claude"])
+        self.assertTrue((self.proj / "tools" / "ts" / "a.py").is_file())
+        code, out, err = self.verify()
+        self.assertEqual((code, err), (0, ""), out)
+        (self.proj / "tools" / "ts" / "a.py").write_bytes(b"A = 'edited'\n")
+        code, out, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("tools/ts/a.py: differs from the pinned version", err)
+
+    def test_an_agent_is_added_and_a_recorded_one_is_refreshed_by_a_plain_update(self):
+        self.install("claude")
+        self.assertEqual(self.install()[0], 0)  # omp joins
+        self.assertEqual(sorted(self.lock()["skills"]["alpha"]["targets"]), ["claude", "omp"])
+        fake_repo(self.repo, V2)
+        code, out, err = self.install(force=True)  # no --agent: the claude copy is still updated
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(install.tree_hash(self.omp()), install.tree_hash(self.claude()))
+        self.assertEqual(self.lock()["skills"]["alpha"]["targets"]["claude"]["sha256"], install.tree_hash(self.claude()))
+        self.assertEqual(self.verify()[0], 0)
+
+    def test_a_different_folder_in_the_claude_target_blocks_the_whole_skill(self):
+        self.claude().mkdir(parents=True)
+        (self.claude() / "SKILL.md").write_bytes(b"---\nname: alpha\ndescription: mine\n---\n")
+        code, out, err = self.install("both", select=("alpha", "gamma"))
+        self.assertEqual(code, 1)
+        self.assertIn("[conflict]", out)
+        self.assertFalse(self.omp().exists())  # nothing of alpha was written
+        self.assertTrue(self.omp("gamma").is_dir() and self.claude("gamma").is_dir())
+        self.assertEqual((self.claude() / "SKILL.md").read_bytes(), b"---\nname: alpha\ndescription: mine\n---\n")
+
+    def test_uninstall_removes_only_what_the_lock_records_and_refuses_an_edited_copy(self):
+        self.install("both")
+        stranger = self.proj / ".claude" / "skills" / "stranger"
+        stranger.mkdir()
+        (stranger / "SKILL.md").write_bytes(b"---\nname: stranger\ndescription: not ours\n---\n")
+        (self.claude() / "SKILL.md").write_bytes(b"---\nname: alpha\ndescription: edited\n---\n")
+        code, out, err = self.uninstall(select=["alpha"])
+        self.assertEqual(code, 1)
+        self.assertTrue(self.omp().is_dir() and self.claude().is_dir())  # an edited copy keeps the whole skill
+        self.assertEqual(self.uninstall(select=["alpha"], force=True)[0], 0)
+        self.assertFalse(self.omp().exists() or self.claude().exists())
+        self.assertNotIn("alpha", self.lock()["skills"])
+        self.assertEqual(self.uninstall()[0], 0)
+        self.assertTrue((stranger / "SKILL.md").is_file())
+        self.assertFalse((self.proj / ".agents" / LOCK).exists())
+
+    def test_uninstall_one_agent_keeps_the_other_copy_and_puts_the_lock_back_to_the_older_form(self):
+        self.install("both")
+        self.assertEqual(self.uninstall(agent="claude")[0], 0)
+        self.assertFalse(self.claude().exists() or self.claude("beta").exists())
+        self.assertTrue(self.omp().is_dir())
+        self.assertNotIn("targets", self.lock()["skills"]["alpha"])
+        self.assertEqual(self.verify()[0], 0)
+        self.assertTrue((self.proj / "tools" / "ts" / "a.py").is_file())  # vendored files go with the last copy only
+        self.assertEqual(self.uninstall(agent="omp", select=["alpha"])[0], 0)
+        self.assertFalse((self.proj / "tools" / "ts" / "a.py").exists())
+
+    def test_a_tampered_target_destination_cannot_reach_outside_the_project(self):
+        self.install("both")
+        victim = self.proj.parent / "victim"
+        (victim / "alpha").mkdir(parents=True)
+        (victim / "alpha" / "SKILL.md").write_bytes(b"keep me\n")
+        for bad in ("../victim", "/abs/path", "C:/abs", "~/x", ""):
+            lock = self.lock()
+            lock["skills"]["alpha"]["targets"]["claude"]["dest"] = bad
+            (self.proj / ".agents" / LOCK).write_bytes(json.dumps(lock).encode("utf-8"))
+            for run in (self.verify, lambda: self.uninstall(force=True), lambda: self.install("both", force=True)):
+                code, out, err = run()
+                self.assertIn(code, (1, 2), bad)
+                self.assertIn("lock target", err, bad)
+            self.assertEqual((victim / "alpha" / "SKILL.md").read_bytes(), b"keep me\n", bad)
+        self.assertTrue(self.omp().is_dir())
+
+    def test_a_claude_folder_also_holds_the_projects_own_skills_whose_name_is_optional(self):
+        self.install("claude")
+        own = self.proj / ".claude" / "skills" / "ours"
+        own.mkdir()
+        (own / "SKILL.md").write_bytes(b"---\ndescription: no name field, which Claude Code allows\n---\n")
+        code, out, err = self.verify()
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("unmanaged (claude)", out)
+        (self.claude() / "SKILL.md").write_bytes(b"---\nname: other\ndescription: x\n---\n")  # a pinned copy is still held to its name
+        code, out, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("does not equal the folder name", err)
+
+    def test_a_linked_agents_skills_folder_of_an_older_pin_keeps_working(self):
+        shared = self.proj.parent / "shared-skills"
+        make_link(self.proj / ".agents" / "skills", shared)
+        for agent in (None, "both"):
+            code, out, err = self.install(agent, force=True)
+            self.assertEqual((code, err), (0, ""), out)
+            self.assertTrue((shared / "alpha" / "SKILL.md").is_file())
+            self.assertEqual(self.lock()["skills"]["alpha"].get("targets", {}).get("omp", {"dest": ".agents/skills"})["dest"], ".agents/skills")
+            code, out, err = self.verify()
+            self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(self.uninstall()[0], 0)
+        self.assertFalse((shared / "alpha").exists())
+        self.assertFalse((self.claude()).exists())
+
+    def test_a_claude_folder_that_leads_outside_the_project_is_refused_before_anything_is_written(self):
+        outside = self.proj.parent / "outside"
+        make_link(self.proj / ".claude", outside)
+        for agent in ("claude", "both"):
+            code, out, err = self.install(agent)
+            self.assertEqual(code, 2, agent)
+            self.assertIn("outside the project", err)
+            self.assertEqual(os.listdir(str(outside)), [], agent)
+            self.assertFalse((self.proj / ".agents").exists(), agent)
+            self.assertNotIn("Traceback", err)
+        self.assertEqual(self.install()[0], 0)  # omp alone does not touch it
+
+    def test_a_user_level_destination_other_than_the_one_given_is_refused_everywhere(self):
+        self.assertEqual(self.install_user("both", select=("alpha",))[0], 0)
+        other = self.user / "elsewhere"
+        for bad in ("relative_dir/sk", other.as_posix(), "//127.0.0.1/C$/x", "~root/sk", "~/../x", ""):
+            lock = self.lock("user")
+            lock["skills"]["alpha"]["targets"]["claude"]["dest"] = bad
+            (self.user / LOCK).write_bytes(json.dumps(lock).encode("utf-8"))
+            for run in (self.verify_user, lambda: self.install_user("both", dry_run=True), self.uninstall_user):
+                code, out, err = run()
+                self.assertIn(code, (1, 2), bad)
+                self.assertIn("lock target", err, bad)
+            self.assertTrue((self.user / "claude-skills" / "alpha").is_dir(), bad)
+            self.assertFalse(other.exists() or (self.proj / "relative_dir").exists(), bad)
+        # the folder it was installed to, named again with --claude-target, is accepted; the default is not it
+        lock = self.lock("user")
+        lock["skills"]["alpha"]["targets"]["claude"]["dest"] = (self.user / "claude-skills").as_posix()
+        (self.user / LOCK).write_bytes(json.dumps(lock).encode("utf-8"))
+        self.assertEqual(self.verify_user()[0], 0)
+        self.assertEqual(self.verify_user(claude_target=None)[0], 1)
+
+    def test_a_recorded_copy_deleted_by_hand_is_forgotten_by_uninstall(self):
+        self.install("both")
+        install.remove(self.omp())
+        code, out, err = self.uninstall(select=["alpha"])
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("forget", out)
+        self.assertNotIn("alpha", self.lock()["skills"])
+        self.assertFalse(self.claude().exists())
+        self.assertFalse((self.proj / "tools" / "ts" / "a.py").exists())  # the vendored files went with the last copy
+        self.assertTrue((self.proj / "tools" / "ts" / "c.py").is_file())  # beta's stay
+        self.assertEqual(self.verify()[0], 0)
+        # one agent asked for, the other already gone: both leave the entry
+        self.install("both", select=("alpha",))
+        install.remove(self.omp())
+        self.assertEqual(self.uninstall(select=["alpha"], agent="claude")[0], 0)
+        self.assertNotIn("alpha", self.lock()["skills"])
+
+    def test_a_dry_run_writes_nothing_for_either_agent(self):
+        code, out, err = self.run_cmd(install.cmd_install, "project", select=["all"], path=str(self.proj), target=None, force=False, dry_run=True,
+                                      allow_uncommitted=True, scaffold_adapters=False, vendor_dest=None, adopt=False, agent="both")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(".claude", out)
+        self.assertEqual(os.listdir(str(self.proj)), [])
+
+    def test_user_level_uses_the_claude_target_and_records_it_in_the_user_lock(self):
+        code, out, err = self.install_user("both", select=("alpha",))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertTrue((self.user / "claude-skills" / "alpha" / "SKILL.md").is_file())
+        recorded = self.lock("user")["skills"]["alpha"]["targets"]
+        self.assertEqual(Path(recorded["claude"]["dest"]).expanduser().resolve(), (self.user / "claude-skills").resolve())
+        code, out, err = self.verify_user()
+        self.assertEqual(code, 0, err)
+        self.assertIn("(claude)", out)
+        code, out, err = self.uninstall_user()
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertFalse((self.user / "claude-skills" / "alpha").exists())
+        self.assertFalse((self.user / "agents-skills" / "alpha").exists())
+
+
+class ClaudeDocsMirror(unittest.TestCase):
+    def test_install_md_shows_the_settings_snippet_the_skill_ships(self):
+        # INSTALL.md carries a copy of the snippet; this holds it equal to its home, the asset of keeping-docs-consistent
+        root = Path(__file__).resolve().parent.parent
+        asset = json.loads((root / "design" / "keeping-docs-consistent" / "assets" / "claude-hook" / "settings.json").read_text(encoding="utf-8"))
+        section = (root / "INSTALL.md").read_text(encoding="utf-8").split("## 7. Claude Code", 1)[1].split("\n## ", 1)[0]
+        blocks = [json.loads(b) for b in re.findall(r"```json\n(.*?)\n```", section, re.S)]
+        self.assertIn(asset, blocks)
 
 
 if __name__ == "__main__":

@@ -117,11 +117,11 @@ def installs_step(root: Path, kind: str) -> Result:
     script = str(root / "scripts" / "install.py")
     with tempfile.TemporaryDirectory() as tmp:
         if kind == "user":
-            argv = [sys.executable, script, "user", "--dry-run", "--target", str(Path(tmp) / "skills")]
+            argv = [sys.executable, script, "user", "--dry-run", "--agent", "both", "--target", str(Path(tmp) / "skills"), "--claude-target", str(Path(tmp) / "claude-skills")]
         else:
             project = Path(tmp) / "project"
             project.mkdir()
-            argv = [sys.executable, script, "project", str(project), "--dry-run", "--allow-uncommitted"]
+            argv = [sys.executable, script, "project", str(project), "--dry-run", "--allow-uncommitted", "--agent", "both"]
         return run_process(argv, root)
 
 

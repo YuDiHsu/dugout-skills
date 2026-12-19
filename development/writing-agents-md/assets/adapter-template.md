@@ -10,3 +10,4 @@ Copy to `.agents/adapters/writing-agents-md/adapter.md` in the project and fill 
 - Check commands and hooks the file should name: `<commands>`.
 - Archive location for superseded instruction files: `<path or none>`.
 - omp subagent rules: path of the generated rules file `<.omp/RULES.md>` and its size cap `<bytes, default 4000>`; or `none` when subagents are not used.
+- Claude Code: `<targeted: generate import-only CLAUDE.md files | not targeted>` (default not targeted).

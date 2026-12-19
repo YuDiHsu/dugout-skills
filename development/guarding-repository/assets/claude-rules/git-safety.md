@@ -1,0 +1,1 @@
+Do not bypass hooks (`--no-verify`), force-push, run `git reset --hard`, or rewrite pushed history. If a hook blocks something you think is a false positive, or history must change, stop and ask the user.
