@@ -72,6 +72,7 @@ def hook_findings(ad: dict[str, Any], root: Path, tool: str, text: str, context:
         return [Finding("ask", "project-hook-error", f"the project hook failed, the owner decides: {type(exc).__name__}: {exc}", "")]
 
 
+GIT_ENV_RE = re.compile(r"\bGIT_(?:DIR|WORK_TREE)=", re.I)
 LOAD_RE = re.compile(r"\s*%load\s+(.+?)\s*")
 
 
@@ -83,6 +84,8 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
     cwd: str | None = str(root)  # the folder relative paths mean now; None once a cd leads somewhere unknown
     pushed: list[str | None] = []
     cd_unseen = False  # a cd the tracking missed (`{ cd x; ...}`, `bash -c "cd x && ..."`): git then runs in an unknown folder
+    git_env = False  # GIT_DIR or GIT_WORK_TREE was set on this line: git then works on a repository we cannot name
+    moved: set[str] = set()  # branch names an earlier command of this line renamed, copied or moved
     for seg in split_segments(text) if split else ([text.strip()] if text.strip() else []):
         toks0 = tokenize(seg)
         if not toks0:
@@ -103,9 +106,10 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
         seg_findings: list[Finding] = []
         code = tool == "eval" or INLINE_CODE_RE.search(seg) is not None
         cd_unseen = cd_unseen or CD_INSIDE_RE.search(seg) is not None
-        repo = None if cd_unseen else cwd
+        git_env = git_env or GIT_ENV_RE.search(seg) is not None
+        repo = None if cd_unseen or git_env else cwd
         if first == "git":
-            seg_findings += git(tokenize(seg, True)[1:], ad, repo)  # quoted text after git (a commit message) is not a command
+            seg_findings += git(tokenize(seg, True, True)[1:], ad, repo, moved)  # quoted text after git (a commit message) is not a command
         else:
             for s in texts_of(seg):
                 toks = tokenize(s)
@@ -119,8 +123,10 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
                             seg_findings += kube(b, until_operator(ptoks[i + 1 :]), ad, cwd)
                         elif b == "helm":
                             seg_findings += helm(until_operator(ptoks[i + 1 :]), ad)
-                        elif b == "git":
-                            seg_findings += git(until_operator(ptoks[i + 1 :]), ad, repo)
+                    gtoks = tokenize(part, True, True) if "git" in part.lower() else []
+                    for i in range(len(gtoks)):
+                        if tool_word(gtoks, i) == "git":
+                            seg_findings += git(until_operator(gtoks[i + 1 :]), ad, repo, moved)
                 seg_findings += fs(toks, ad, root, cwd)
                 seg_findings += sql(s, code, ad)
                 seg_findings += storage(s, toks, ad)

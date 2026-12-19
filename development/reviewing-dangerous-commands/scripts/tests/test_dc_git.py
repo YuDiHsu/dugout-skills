@@ -234,7 +234,7 @@ class GitFolderAndOwnBranchTests(unittest.TestCase):
         cls.work.mkdir()
         _git(cls.work, "init")
         _git(cls.work, "checkout", "-B", "main")
-        _git(cls.work, "config", "user.email", "me@example.com")
+        _git(cls.work, "config", "user.email", "other@example.com")  # repository config is never the owner identity
         _git(cls.work, "remote", "add", "origin", str(cls.remote))
         _commit_as(cls.work, "c1", "me@example.com")
         for name, email in (("mine", "me@example.com"), ("theirs", "other@example.com"), ("mine-remote", "me@example.com"), ("theirs-remote", "other@example.com")):
@@ -250,6 +250,13 @@ class GitFolderAndOwnBranchTests(unittest.TestCase):
         _commit_as(cls.work, "m2", "other@example.com")
         _git(cls.work, "checkout", "main")
         _git(cls.work, "merge", "--ff-only", "mixed")
+        _git(cls.work, "checkout", "-B", "noemail", "main")  # a commit with an empty author email, merged
+        (cls.work / "n1").write_text("n", encoding="utf-8")
+        _git(cls.work, "add", "n1")
+        env = {**os.environ, "GIT_AUTHOR_NAME": "x", "GIT_AUTHOR_EMAIL": "", "GIT_COMMITTER_NAME": "x", "GIT_COMMITTER_EMAIL": "me@example.com"}
+        subprocess.run(["git", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "n1"], cwd=cls.work, env=env, check=True, capture_output=True)
+        _git(cls.work, "checkout", "main")
+        _git(cls.work, "merge", "--no-ff", "-m", "merge noemail", "noemail")
         _git(cls.work, "push", "origin", "main", "mine-remote", "theirs-remote")
         _git(cls.work, "remote", "set-head", "origin", "main")
         for b in ("mine-remote", "theirs-remote"):
@@ -257,7 +264,8 @@ class GitFolderAndOwnBranchTests(unittest.TestCase):
         _git(cls.work, "checkout", "-B", "unmerged", "main")
         _commit_as(cls.work, "u1", "me@example.com")
         cls.ad = adapter_with(git={"protected_branches": ["main"]})
-        cls.own = adapter_with(git={"protected_branches": ["main"], "own_branches_only": True})
+        cls.own = adapter_with(git={"protected_branches": ["main"], "own_branches_only": True, "owner_emails": ["ME@example.com"]})
+        cls.no_owner = adapter_with(git={"protected_branches": ["main"], "own_branches_only": True})
         cls.w = cls.work.as_posix()
 
     @classmethod
@@ -301,19 +309,53 @@ class GitFolderAndOwnBranchTests(unittest.TestCase):
         self.assertEqual(res["objects"], ["unmerged"], res)
         self.assertIn("not provably merged: unmerged", res["reasons"][0])
 
-    def test_an_unset_user_email_keeps_the_judge(self) -> None:
-        _git(self.work, "config", "--unset", "user.email")
-        try:
-            with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_EMAIL": "", "GIT_COMMITTER_EMAIL": "", "EMAIL": ""}):
-                res = self.c(f"git -C {self.w} branch -D mine", self.own)
-            self.assertEqual(res["decision"], "judge", res)
-            self.assertIn("user.email is not set", res["reasons"][0])
-        finally:
-            _git(self.work, "config", "user.email", "me@example.com")
+    def test_an_empty_owner_list_keeps_the_judge_and_repository_config_is_ignored(self) -> None:
+        res = self.c(f"git -C {self.w} branch -D mine", self.no_owner)
+        self.assertEqual(res["decision"], "judge", res)
+        self.assertIn("git.owner_emails is empty", res["reasons"][0])
+        # the repository says other@example.com is the user: that makes "theirs" no more the owner's
+        self.assertEqual(self.c(f"git -C {self.w} branch -D theirs", self.own)["decision"], "judge")
+
+    def test_an_empty_author_email_is_never_the_owner(self) -> None:
+        res = self.c(f"git -C {self.w} branch -D noemail", self.own)
+        self.assertEqual(res["decision"], "judge", res)
+        self.assertIn("author (empty) is not you", res["reasons"][0])
+        self.assertEqual(self.c(f"git -C {self.w} branch -D noemail")["decision"], "allow")
+
+    def test_an_empty_dash_c_value_is_a_no_op(self) -> None:
+        for cmd in (f'cd {self.w} && git -C "" branch -D mine', f"cd {self.w} && git -C '' branch -D mine"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.c(cmd)["decision"], "allow", self.c(cmd))
+        self.assertEqual(self.c(f'cd {self.w} && git -C "" branch -D unmerged')["decision"], "judge")
+
+    def test_writing_a_protected_ref_is_judged(self) -> None:
+        for cmd in (f"git -C {self.w} update-ref refs/remotes/origin/main HEAD", f"git -C {self.w} update-ref refs/heads/main HEAD",
+                    f"git -C {self.w} fetch origin x:refs/remotes/origin/main", f"git -C {self.w} fetch origin +x:refs/heads/main"):
+            with self.subTest(cmd=cmd):
+                res = self.c(cmd)
+                self.assertEqual(res["decision"], "judge", res)
+        self.assertEqual(self.c(f"git -C {self.w} fetch origin")["decision"], "allow")
+        self.assertEqual(self.c(f"git -C {self.w} update-ref refs/heads/feature HEAD")["decision"], "allow")
+
+    def test_git_dir_in_the_environment_makes_the_folder_unknown(self) -> None:
+        for cmd in (f"cd {self.w} && GIT_DIR=x git branch -D mine", f"cd {self.w} && export GIT_DIR=x && git branch -D mine",
+                    f"cd {self.w} && env GIT_WORK_TREE=x git branch -D mine"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.c(cmd)["decision"], "judge", self.c(cmd))
+
+    def test_a_rename_before_the_delete_keeps_the_judge(self) -> None:
+        for cmd in (f"cd {self.w} && git branch -m unmerged mine && git branch -D mine", f"cd {self.w} && git branch -M unmerged mine; git branch -D mine"):
+            with self.subTest(cmd=cmd):
+                res = self.c(cmd)
+                self.assertEqual(res["decision"], "judge", res)
+                self.assertIn("renamed or moved earlier", res["reasons"][0])
+        self.assertEqual(self.c(f"cd {self.w} && git branch -m unmerged other && git branch -D mine")["decision"], "allow")
 
     def test_own_branches_only_must_be_a_boolean(self) -> None:
         with self.assertRaises(Exception):
             adapter_with(git={"protected_branches": ["main"], "own_branches_only": "yes"})
+        with self.assertRaises(Exception):
+            adapter_with(git={"protected_branches": ["main"], "owner_emails": ["not an email"]})
 
 
 if __name__ == "__main__":
