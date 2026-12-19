@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -73,6 +74,345 @@ class LockKept(unittest.TestCase):
         run_install(self.proj, "https://github.com/O/R", ["all"])
         with self.assertRaises(SystemExit):
             run_install(self.proj, "https://github.com/X/Y", [self.names[0]])
+
+
+def manifest(*files: str) -> str:
+    return json.dumps({"files": list(files)})
+
+
+def fake_repo(root: Path, versions: dict) -> None:
+    """A repository of two skills under `cat/`, `versions` maps relative paths to text (None deletes the file)."""
+    for rel, text in versions.items():
+        path = root / rel
+        if text is None:
+            path.unlink()
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode("utf-8"))
+
+
+V1 = {
+    "PRINCIPLES.md": "# Principles\n",
+    "cat/alpha/SKILL.md": "---\nname: alpha\ndescription: x\n---\n",
+    "cat/alpha/vendor.json": manifest("scripts/a.py", "assets/b.py"),
+    "cat/alpha/scripts/a.py": "A = 1\n",
+    "cat/alpha/assets/b.py": "B = 1\n",
+    "cat/beta/SKILL.md": "---\nname: beta\ndescription: y\n---\n",
+    "cat/beta/vendor.json": manifest("scripts/c.py"),
+    "cat/beta/scripts/c.py": "C = 1\n",
+    "cat/gamma/SKILL.md": "---\nname: gamma\ndescription: z\n---\n",
+}
+V2 = {  # alpha stops shipping b.py and changes a.py; beta is unchanged
+    "cat/alpha/vendor.json": manifest("scripts/a.py"),
+    "cat/alpha/scripts/a.py": "A = 2\n",
+    "cat/alpha/assets/b.py": None,
+}
+
+
+class Vendoring(unittest.TestCase):
+    """Files a skill lists in vendor.json are copied into a folder of the project, tracked in the lock."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name).resolve()
+        self.repo, self.proj = base / "repo", base / "proj"
+        self.proj.mkdir()
+        fake_repo(self.repo, V1)
+        for patch in (mock.patch.object(install, "REPO", self.repo), mock.patch.object(install, "PRINCIPLES", self.repo / "PRINCIPLES.md")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def install(self, select=("all",), dest=("alpha=tools/ts", "beta=tools/ts"), **kw):
+        info = {"source": "https://github.com/O/R", "commit": "abc", "dirty": False}
+        opts = dict(select=list(select), path=str(self.proj), target=None, force=False, dry_run=False, allow_uncommitted=True,
+                    scaffold_adapters=False, vendor_dest=list(dest) if dest else None, adopt=False)
+        opts.update(kw)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(install, "git_info", return_value=info), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = install.cmd_install(argparse.Namespace(**opts), "project")
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue(), err.getvalue()
+
+    def verify(self):
+        out, err = io.StringIO(), io.StringIO()
+        args = argparse.Namespace(project=str(self.proj), target=None, select=None, against_source=False)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = install.cmd_verify(args)
+        return code, out.getvalue(), err.getvalue()
+
+    def uninstall(self, **kw):
+        opts = dict(project=str(self.proj), target=None, select=None, dry_run=False, force=False)
+        opts.update(kw)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = install.cmd_uninstall(argparse.Namespace(**opts))
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue(), err.getvalue()
+
+    def lock(self):
+        return json.loads((self.proj / ".agents" / LOCK).read_text(encoding="utf-8"))
+
+    @property
+    def folder(self) -> Path:
+        return self.proj / "tools" / "ts"
+
+    def write_copy(self, name: str, text: str) -> None:
+        self.folder.mkdir(parents=True, exist_ok=True)
+        (self.folder / name).write_bytes(text.encode("utf-8"))
+
+    def test_install_copies_the_listed_files_flat_and_records_them_in_the_lock(self):
+        code, out, err = self.install()
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["a.py", "b.py", "c.py"])
+        self.assertEqual((self.folder / "a.py").read_text(encoding="utf-8"), "A = 1\n")
+        vendor = self.lock()["skills"]["alpha"]["vendor"]
+        self.assertEqual(vendor["dest"], "tools/ts")
+        self.assertEqual(sorted(vendor["files"]), ["a.py", "b.py"])
+        self.assertEqual(vendor["files"]["a.py"], install.file_hash(self.folder / "a.py"))
+        self.assertNotIn("vendor", self.lock()["skills"]["gamma"])
+        self.assertEqual(self.verify()[0], 0)
+
+    def test_a_file_the_lock_does_not_list_is_never_overwritten(self):
+        self.write_copy("a.py", "A = 'hand made'\n")
+        code, out, err = self.install()
+        self.assertEqual(code, 1)
+        self.assertIn("tools/ts/a.py", err)
+        self.assertIn("--adopt", err)
+        self.assertEqual((self.folder / "a.py").read_text(encoding="utf-8"), "A = 'hand made'\n")
+        self.assertFalse((self.proj / ".agents" / "skills" / "alpha").exists())  # a skill that cannot vendor is not half installed
+        self.assertNotIn("alpha", self.lock().get("skills", {}) if (self.proj / ".agents" / LOCK).exists() else {})
+
+    def test_adopt_takes_over_matching_names_once_and_reports_which_differ(self):
+        self.write_copy("a.py", "A = 'hand made'\n")
+        self.write_copy("b.py", "B = 1\n")  # identical to the pinned version
+        self.write_copy("notes.txt", "mine\n")  # not in the manifest: not touched
+        code, out, err = self.install(adopt=True)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertRegex(out, r"vendor adopt\] tools/ts/a\.py\s+\(DIFFERS")
+        self.assertRegex(out, r"vendor adopt\] tools/ts/b\.py\s+\(identical")
+        self.assertEqual((self.folder / "a.py").read_text(encoding="utf-8"), "A = 1\n")
+        self.assertEqual((self.folder / "notes.txt").read_text(encoding="utf-8"), "mine\n")
+        self.assertEqual(self.verify()[0], 0)
+        # adopted files are now listed: a later plain install (here after V2) no longer needs --adopt
+        fake_repo(self.repo, V2)
+        self.assertEqual(self.install(force=True)[0], 0)
+
+    def test_update_overwrites_listed_files_and_deletes_the_ones_no_longer_shipped(self):
+        self.install()
+        self.write_copy("mine.py", "keep me\n")
+        fake_repo(self.repo, V2)
+        code, out, err = self.install(force=True)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual((self.folder / "a.py").read_text(encoding="utf-8"), "A = 2\n")
+        self.assertFalse((self.folder / "b.py").exists())
+        self.assertEqual((self.folder / "mine.py").read_text(encoding="utf-8"), "keep me\n")
+        self.assertEqual(sorted(self.lock()["skills"]["alpha"]["vendor"]["files"]), ["a.py"])
+        self.assertEqual(self.verify()[0], 0)
+
+    def test_update_refuses_a_new_file_that_already_exists_unlisted(self):
+        self.install()
+        fake_repo(self.repo, {"cat/alpha/vendor.json": manifest("scripts/a.py", "assets/b.py", "scripts/d.py"), "cat/alpha/scripts/d.py": "D = 1\n"})
+        self.write_copy("d.py", "D = 'mine'\n")
+        code, out, err = self.install(force=True)
+        self.assertEqual(code, 1)
+        self.assertIn("tools/ts/d.py", err)
+        self.assertEqual((self.folder / "d.py").read_text(encoding="utf-8"), "D = 'mine'\n")
+        self.assertEqual((self.folder / "a.py").read_text(encoding="utf-8"), "A = 1\n")  # nothing of alpha changed
+
+    def test_an_edited_copy_is_not_deleted_or_overwritten_without_force(self):
+        self.install()
+        (self.folder / "b.py").write_bytes(b"B = 'edited'\n")
+        (self.folder / "a.py").write_bytes(b"A = 'edited'\n")
+        fake_repo(self.repo, V2)
+        code, out, err = self.install()
+        self.assertEqual(code, 1)  # the skill folder differs: conflict anyway; the vendor step is not reached
+        code, out, err = self.install(force=True)
+        self.assertEqual(code, 0, err)  # --force: the old version is replaced, the edit is overwritten and reported
+        self.assertIn("local edit overwritten", out)
+        self.assertFalse((self.folder / "b.py").exists())
+
+    def test_edited_copy_of_a_file_that_is_no_longer_shipped_blocks_its_deletion(self):
+        self.install()
+        (self.folder / "b.py").write_bytes(b"B = 'edited'\n")
+        fake_repo(self.repo, V2)
+        code, out, err = self.install(force=False, select=("beta",))  # alpha not selected: untouched
+        self.assertEqual(code, 0, err)
+        plan = install.plan_vendor(install.select(install.discover(), ["alpha"])[0], self.proj, None, self.lock(), {}, False, False)
+        self.assertEqual([op for op in plan.ops if op[0] == "delete"], [])
+        self.assertTrue(any("b.py" in p and "edited" in p for p in plan.problems), plan.problems)
+
+    def test_unsafe_destinations_are_refused(self):
+        for bad in ("../outside", "tools/../../outside", "/abs/path", "C:/abs", "C:\\abs", "~/x", ".", "", ".git/hooks", "a:b"):
+            code, out, err = self.install(dest=(f"alpha={bad}",))
+            self.assertEqual(code, 2, bad)
+            self.assertFalse((self.proj / ".agents" / LOCK).exists(), bad)
+        self.assertEqual(sorted(p.name for p in self.proj.parent.iterdir()), ["proj", "repo"])  # nothing escaped the project
+
+    def test_a_destination_that_leaves_the_project_through_a_link_is_refused(self):
+        outside = self.proj.parent / "elsewhere"
+        outside.mkdir()
+        try:
+            os.symlink(str(outside), str(self.proj / "link"), target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symbolic links cannot be created here")
+        code, out, err = self.install(dest=("alpha=link/ts",))
+        self.assertEqual(code, 1)
+        self.assertIn("outside the project", err)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_unsafe_manifest_paths_are_refused(self):
+        for bad in ("../x.py", "scripts/../../x.py", "/etc/x.py", "C:/x.py", "scripts/missing.py", "SKILL.md"):
+            fake_repo(self.repo, {"cat/alpha/vendor.json": manifest(bad)})
+            with self.assertRaises(ValueError, msg=bad):
+                install.read_vendor_manifest(self.repo / "cat" / "alpha")
+        (self.repo / "cat" / "alpha" / "assets" / "a.py").write_bytes(b"x = 1\n")
+        fake_repo(self.repo, {"cat/alpha/vendor.json": manifest("scripts/a.py", "assets/a.py")})
+        with self.assertRaisesRegex(ValueError, "two files are named"):
+            install.read_vendor_manifest(self.repo / "cat" / "alpha")
+        code, out, err = self.install()
+        self.assertEqual(code, 2)
+        self.assertIn("two files are named", err)
+
+    def test_a_tampered_lock_cannot_make_the_installer_delete_outside_the_project(self):
+        self.install()
+        lock = self.lock()
+        lock["skills"]["alpha"]["vendor"]["dest"] = "../outside"
+        (self.proj / ".agents" / LOCK).write_bytes(json.dumps(lock).encode("utf-8"))
+        code, out, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("..", err)
+        code, out, err = self.install(dest=None, force=True)
+        self.assertEqual(code, 1)
+        self.assertIn("..", err)
+
+    def test_a_lock_file_name_that_leaves_the_folder_is_refused_by_install_verify_and_uninstall(self):
+        # The reviewer's probe: a lock whose vendor file key is `../../x` (hash matching the target) made
+        # `uninstall --project` delete x outside the vendor folder; only install and verify checked the name.
+        self.install()
+        victim = self.proj.parent / "victim.txt"
+        victim.write_bytes(b"keep me\n")
+        inside = self.proj / "kept.txt"
+        inside.write_bytes(b"keep me too\n")
+        for key, target in (("../../../victim.txt", victim), ("../../kept.txt", inside), (str(victim), victim), ("sub/a.py", self.folder / "a.py")):
+            lock = self.lock()
+            lock["skills"]["alpha"]["vendor"]["files"] = {key: install.file_hash(target), "a.py": lock["skills"]["alpha"]["vendor"]["files"]["a.py"]}
+            (self.proj / ".agents" / LOCK).write_bytes(json.dumps(lock).encode("utf-8"))
+            for run in (lambda: self.uninstall(select=["alpha"]), lambda: self.uninstall(select=["alpha"], force=True), lambda: self.uninstall(),
+                        lambda: self.install(dest=None, force=True), self.verify):
+                code, out, err = run()
+                self.assertIn(code, (1, 2), key)
+                self.assertIn("is not a plain file name", err, key)
+            self.assertEqual((victim.read_bytes(), inside.read_bytes()), (b"keep me\n", b"keep me too\n"), key)
+            self.assertTrue((self.folder / "a.py").exists() and (self.proj / ".agents" / "skills" / "alpha").exists(), key)  # nothing was removed at all
+            self.assertEqual(self.lock()["skills"]["alpha"]["vendor"]["files"].keys(), lock["skills"]["alpha"]["vendor"]["files"].keys())
+
+    def test_the_same_folder_in_another_case_is_not_a_move_where_the_system_ignores_case(self):
+        self.install()
+        code, out, err = self.install(dest=("alpha=Tools/TS", "beta=tools/ts"))
+        if install.same_path("Tools/TS", "tools/ts"):  # Windows: the same folder, so nothing changes and the lock keeps its spelling
+            self.assertEqual((code, err), (0, ""), out)
+            self.assertEqual(self.lock()["skills"]["alpha"]["vendor"]["dest"], "tools/ts")
+        else:  # a case-sensitive system: another folder, which is a move
+            self.assertEqual(code, 1)
+            self.assertIn("uninstall --project", err)
+        self.assertEqual(self.install(dest=("alpha=other",))[0], 1)  # a really different folder is a move everywhere
+
+    def test_a_skill_in_conflict_prints_no_file_operations(self):
+        # The reviewer's probe: a vendor conflict still printed `[vendor write]` and `[vendor delete]` for operations that were not applied.
+        self.install()
+        fake_repo(self.repo, {**V2, "cat/alpha/vendor.json": manifest("scripts/a.py", "scripts/d.py"), "cat/alpha/scripts/d.py": "D = 1\n"})
+        self.write_copy("d.py", "D = 'mine'\n")  # unlisted: alpha is in conflict; a.py would be updated and b.py deleted
+        code, out, err = self.install(force=True)
+        self.assertEqual(code, 1)
+        self.assertIn("[conflict] cat/alpha", out)
+        self.assertEqual([line for line in out.splitlines() if "vendor" in line and "tools/ts/" in line and "c.py" not in line], [])
+        self.assertIn("[vendor unchanged] tools/ts/c.py", out)  # beta is not in conflict: its line stays
+        self.assertEqual((self.folder / "a.py").read_text(encoding="utf-8"), "A = 1\n")
+        self.assertTrue((self.folder / "b.py").exists())
+
+    def test_verify_fails_on_an_edited_a_missing_and_an_extra_managed_file(self):
+        self.install()
+        self.assertEqual(self.verify()[0], 0)
+        (self.folder / "a.py").write_bytes(b"A = 'edited'\n")
+        code, out, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("tools/ts/a.py: differs from the pinned version", err)
+        self.install(force=True)
+        self.assertEqual(self.verify()[0], 0)
+        (self.folder / "b.py").unlink()
+        code, out, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("tools/ts/b.py: missing", err)
+        self.install(force=True)
+        # the pinned skill stops shipping b.py while the lock still lists it: an extra managed file remains
+        (self.proj / ".agents" / "skills" / "alpha" / "vendor.json").write_bytes(manifest("scripts/a.py").encode("utf-8"))
+        code, out, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn("tools/ts/b.py: extra managed file", err)
+
+    def test_verify_warns_when_a_skill_ships_files_that_were_never_vendored(self):
+        self.install(dest=("alpha=tools/ts",))
+        code, out, err = self.verify()
+        self.assertEqual(code, 0, err)
+        self.assertIn("beta ships files for the project", err)
+
+    def test_a_skill_without_a_destination_is_installed_with_a_notice(self):
+        code, out, err = self.install(dest=None)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("pass --vendor-dest alpha=<folder>", out)
+        self.assertFalse((self.proj / "tools").exists())
+        self.assertNotIn("vendor", self.lock()["skills"]["alpha"])
+
+    def test_the_destination_is_remembered_and_cannot_change_silently(self):
+        self.install()
+        self.assertEqual(self.install(dest=None)[0], 0)  # unchanged, no option needed
+        code, out, err = self.install(dest=("alpha=other",))
+        self.assertEqual(code, 1)
+        self.assertIn("uninstall --project", err)
+        self.assertFalse((self.proj / "other").exists())
+
+    def test_two_skills_may_share_a_folder_but_not_a_file_name(self):
+        self.assertEqual(self.install()[0], 0)
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["a.py", "b.py", "c.py"])
+        fake_repo(self.repo, {"cat/beta/vendor.json": manifest("scripts/c.py", "scripts/a.py"), "cat/beta/scripts/a.py": "other\n"})
+        code, out, err = self.install(force=True, select=("beta",))
+        self.assertEqual(code, 1)
+        self.assertIn("already vendored by alpha", err)
+
+    def test_a_dry_run_writes_nothing(self):
+        code, out, err = self.install(dry_run=True)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("vendor write] tools/ts/a.py", out)
+        self.assertEqual(os.listdir(str(self.proj)), [])
+
+    def test_vendor_dest_is_a_project_option_and_names_a_skill_that_vendors(self):
+        for dest in ("gamma=tools", "nobody=tools", "alpha"):
+            code, out, err = self.install(dest=(dest,))
+            self.assertEqual(code, 2, dest)
+        info = {"source": "https://github.com/O/R", "commit": "abc", "dirty": False}
+        args = argparse.Namespace(select=["all"], path=None, target=str(self.proj / "u"), force=False, dry_run=False, allow_uncommitted=True, vendor_dest=["alpha=x"], adopt=False)
+        with mock.patch.object(install, "git_info", return_value=info), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                install.cmd_install(args, "user")
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_uninstall_removes_unedited_vendored_files_and_the_empty_folder(self):
+        self.install()
+        (self.folder / "a.py").write_bytes(b"A = 'edited'\n")
+        code, out, err = self.uninstall(select=["alpha"])
+        self.assertEqual(code, 1)
+        self.assertTrue((self.folder / "a.py").exists())  # edited: the skill and its files stay
+        self.assertEqual(self.uninstall(select=["alpha"], force=True)[0], 0)
+        self.assertFalse((self.folder / "a.py").exists())
+        self.assertFalse((self.folder / "b.py").exists())
+        self.assertTrue((self.folder / "c.py").exists())  # beta's file
+        self.assertEqual(self.uninstall()[0], 0)
+        self.assertFalse(self.folder.exists())
 
 
 if __name__ == "__main__":

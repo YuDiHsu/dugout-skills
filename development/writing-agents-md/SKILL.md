@@ -24,6 +24,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 - Cut: overviews, folder indexes, file lists, values that live in config files (URLs, ports, versions: point to the file), status logs and test results (they go stale), anything stated elsewhere. Point to the owning file instead.
 - Where a rule goes (tool, skill, path-scoped rule, hard rule, AGENTS.md or nowhere): apply the ordered questions in [where-a-rule-goes](references/where-a-rule-goes.md); ask the owner only when you cannot tell whether a mistake is reversible.
 - Procedures go into skills; AGENTS.md names the skill and when to use it.
+- Generic agent-behaviour rules (an unanswered owner question is pending, never a refusal): take them from [agent-rules](references/agent-rules.md) as one line each.
 - A rule that a lint, test or hook can enforce gets that check; the file keeps one line with the reason.
 - Connected code-index or library-docs tools: one line each on when to use them; for tools that send queries to an outside service, say to send only library names and generic questions, never project data or secrets.
 - Rules for the human or an orchestrating bot (launch flags, credential handling by the human) do not belong in the coding agent's file.

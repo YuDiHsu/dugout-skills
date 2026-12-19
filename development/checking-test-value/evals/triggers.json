@@ -1,0 +1,18 @@
+{
+  "should_trigger": [
+    "This test only asserts a constant equals the same literal it was defined as; is it worth keeping?",
+    "Find the tests in our suite that grep source code instead of testing behaviour.",
+    "Add a pre-commit check that blocks tests which cannot fail, with a baseline for the ones we keep on purpose.",
+    "Review this test file: which tests would still pass if the code were broken?",
+    "A test called test_second_export_takes_nothing_new only checks that a SQL string contains a substring; fix it.",
+    "Our suite has hundreds of tests with no assert; which of them are worthless?",
+    "Scan the tests for assert True and assert (cond, message) mistakes.",
+    "Are these duplicate and weak asserts worth deleting, or do they protect a consumer-visible behaviour?"
+  ],
+  "should_not_trigger": [
+    "Pre-commit runs the whole test suite; run only the tests affected by my staged changes.",
+    "Our selector skipped a test that reads a JSON config, so a bug got through; fix the map.",
+    "A docs-only change ran forty tests; explain why the selector picked them.",
+    "Install commit hooks that block secrets and force-push, and tell me why my commit was blocked."
+  ]
+}

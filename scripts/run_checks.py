@@ -49,6 +49,8 @@ from typing import Callable, List, Optional, Tuple
 STAGES = ("compile", "checks", "installs", "tests")
 SKIP_DIRS = {"__pycache__", "node_modules"}
 OWNER_SECTION = "Owner decisions"
+# checking-test-value: the blocking rules over this repository's own tests (no baseline: nothing is a deliberate exception)
+TEST_GLOBS = ["scripts/test_*.py", "design/**/scripts/test_*.py", "development/**/scripts/test_*.py", "design/**/scripts/tests/test_*.py", "development/**/scripts/tests/test_*.py"]
 LINT_RULES = ".agents/adapters/keeping-docs-consistent/lint-rules.json"
 TEST_MAP = ".agents/adapters/writing-selectable-tests/test-map.json"
 SELECT_DIR = "development/writing-selectable-tests"
@@ -172,8 +174,9 @@ def build_steps(root: Path, stages: List[str], selected: bool = False, jobs: int
             ("validate", ["scripts/validate.py"]),
             ("check_triggers", ["scripts/check_triggers.py"]),
             ("check_sources", ["scripts/check_sources.py"]),
-            ("check_changelog", ["design/maintaining-changelog-roadmap/scripts/check_changelog.py", "--owner-section", OWNER_SECTION]),
+            ("check_changelog", ["design/maintaining-changelog-roadmap/scripts/check_changelog.py", "--owner-section", OWNER_SECTION, "--max-entry-chars", "600"]),
             ("lint_docs", ["design/keeping-docs-consistent/scripts/lint_docs.py", "--rules", LINT_RULES]),
+            ("check_test_value", ["development/checking-test-value/scripts/check_test_value.py", *TEST_GLOBS]),
         ]
         for label, args in checks:
             steps.append(("checks", label, lambda a=args: run_process([py, str(root / a[0])] + a[1:], root)))

@@ -8,7 +8,7 @@ What gets installed: the skills in the category folders (today `design/` for gen
 | :--- | :--- | :--- |
 | `design` | `design/<skill>/` | `maintaining-changelog-roadmap`, `recording-decisions`, `keeping-docs-consistent`, `structuring-docs` |
 | `design/game` | `design/game/<skill>/` | `tuning-balance-with-simulation`, `designing-data-driven-content`, `writing-game-copy` |
-| `development` | `development/<skill>/` | `guarding-repository`, `writing-engineering-records`, `working-on-windows`, `writing-agents-md`, `writing-skills`, `setting-up-project-env`, `posting-issues-and-prs`, `reviewing-dangerous-commands`, `writing-session-handoffs`, `starting-agent-ready-project`, `writing-weekly-reports`, `writing-selectable-tests` |
+| `development` | `development/<skill>/` | `guarding-repository`, `writing-engineering-records`, `working-on-windows`, `writing-agents-md`, `writing-skills`, `setting-up-project-env`, `posting-issues-and-prs`, `reviewing-dangerous-commands`, `writing-session-handoffs`, `starting-agent-ready-project`, `writing-weekly-reports`, `writing-selectable-tests`, `checking-test-value` |
 
 Choices to make before you start (ask the user only if the task does not say):
 - Which skills: all (default), one group, or named skills.
@@ -112,6 +112,16 @@ List every installed skill under `skills`. (The script also records a content `s
 
 Success: `<PROJECT>/.agents/skills.lock.json` exists, its `commit` is a 40-character hash, and every listed skill has a folder with `SKILL.md`. Commit the `.agents/` changes in the project through its normal review.
 
+### Vendored files (skills that ship scripts the project must keep itself)
+A few skills (`writing-selectable-tests`: `select_tests.py`, `check_test_map.py`, the recorder; `checking-test-value`: `check_test_value.py`) ship files that the project's hooks and test runs call without the skill: they are listed in the skill's `vendor.json` and copied, flat, into one folder per skill that the project names. The Agent Skills front matter has no field for a file list, so the manifest is a separate file. Only `project` vendors; a user-level install does not.
+```sh
+python <REPO>/scripts/install.py project <PROJECT> --select writing-selectable-tests checking-test-value \
+    --vendor-dest writing-selectable-tests=tools/testsel --vendor-dest checking-test-value=tools/testsel
+```
+- `--vendor-dest SKILL=FOLDER` (repeatable) names the folder, relative to the project root, with no `..`, no absolute path and nothing that leaves the project (a symbolic link out is refused too); two skills may share a folder if their file names differ. Record the folder in the skill's adapter. It is kept in the lock (`skills.<name>.vendor`: `dest` and the sha256 of every file), so an update needs the option only the first time. A skill that ships files and gets no folder is installed without them and the output says so. Changing a folder later: `uninstall --project --select <skill>`, then install with the new one.
+- An update overwrites and deletes only files the previous lock entry lists (a file the new version no longer ships is deleted). A file already in the folder that the lock does not list is never overwritten: the install fails, names the file and says what to do. If it is an older hand-made copy of the skill's file, read the difference, then repeat with `--adopt`: it takes over the files named in `vendor.json` once, replaces each with the pinned version and prints which of them differed (a file with another name is never touched). An edited copy of a listed file is refused too, unless `--force` discards the edit.
+- What the using project does: mark the folder generated in `.gitattributes` (`<folder>/** linguist-generated=true`), leave it out of its linters and type checkers, never edit a copy (fix the skill upstream and re-pin), and commit the folder with the `.agents/` changes. `verify --project` then fails when a copy differs from the pinned version, is missing, or a managed file the pinned skill no longer ships remains.
+
 ### Adapters (once per project and skill)
 A skill is generic; the project's facts live in `.agents/adapters/<name>/adapter.md`.
 1. Copy `<skill folder>/assets/adapter-template.md` to `<PROJECT>/.agents/adapters/<name>/adapter.md` (`--scaffold-adapters` does this).
@@ -127,7 +137,7 @@ python <REPO>/scripts/install.py verify --select all          # also require eve
 python <REPO>/scripts/install.py verify --project <PROJECT>   # the project pin
 python <REPO>/scripts/install.py verify --against-source      # warn about skills older than <REPO>
 ```
-It lists each installed skill and checks that the front-matter `name` equals the folder name and that content still matches the lock. Success: exit 0 and the last line starts with `verification passed`.
+It lists each installed skill and checks that the front-matter `name` equals the folder name and that content still matches the lock; for a project it also checks every vendored file against the lock and the pinned skill. Success: exit 0 and the last line starts with `verification passed`.
 
 Manual, PowerShell:
 ```powershell
@@ -162,6 +172,7 @@ python <REPO>/scripts/install.py uninstall                         # user level,
 python <REPO>/scripts/install.py uninstall --select design/game    # a group or named skills
 python <REPO>/scripts/install.py uninstall --project <PROJECT>
 ```
+Vendored files of a removed skill are removed with it when unedited (`--force` removes edited ones too); the folder goes when it is empty.
 Manual: delete `<skills folder>/<name>/` for each skill (`Remove-Item -Recurse -Force` or `rm -rf`) and remove its entry from `skills.lock.json` (delete the file when no skills remain). Adapters under `<PROJECT>/.agents/adapters/` and AGENTS.md lines belong to the project; remove them only if the user asks.
 Success: the skill folders are gone and `verify` no longer lists them.
 
@@ -179,6 +190,8 @@ Success: the skill folders are gone and `verify` no longer lists them.
 | `verify`: `NAME MISMATCH` | A folder was renamed or copied wrongly | Reinstall that skill with `--force`. |
 | `verify`: `MODIFIED` | The copy was edited after install | Restore it (`--force`) or move the change into the skill upstream or the project's adapter. |
 | `verify`: skill missing | Partial install | Repeat step 2 or 3 for it. |
+| Install fails with `exists but the lock does not list it` | A file at the vendor folder that this tool did not put there | Read the difference; `--adopt` takes over the files named in `vendor.json`, or choose another folder with `--vendor-dest`. |
+| `verify`: a vendored file `differs from the pinned version`, is `missing`, or is an `extra managed file` | The copy was edited or deleted, or the lock is behind the pinned skill | Restore it with `project <PROJECT> --force`; never edit a copy, fix the skill upstream. |
 | Windows path too long or access denied on `.git` | Deep clone path | Clone closer to the drive root (for example `C:\src\package-skills`). |
 | Agent does not list the skills | The tool scans another folder or needs a restart | Check the tool's skills folder setting; restart the session. The folder layout here is the common `~/.agents/skills/<name>/SKILL.md`. |
 

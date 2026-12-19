@@ -4,7 +4,8 @@
 CHANGELOG: a `# ` title; an intro that links Keep a Changelog 1.1.0 and Semantic Versioning 2.0.0; then release
 headings newest first: exactly one `## [Unreleased]` at the top, then `## [x.y.z] - YYYY-MM-DD` (optional ` [YANKED]`)
 in strictly descending version and date order. Under a release only the standard change types, once each, in the
-standard order (Added, Changed, Deprecated, Removed, Fixed, Security), none empty. One entry per line (`- ` bullets).
+standard order (Added, Changed, Deprecated, Removed, Fixed, Security), none empty. One entry per line (`- ` bullets),
+optionally at most --max-entry-chars characters long (default: no limit).
 Every release heading, `[Unreleased]` included, has an https link reference at the bottom of the file (skip with
 --no-link-refs for a repository that has no remote to link to).
 
@@ -170,6 +171,8 @@ def lint_changelog(text: str, name: str, opts: argparse.Namespace) -> list[str]:
                 body = lines[e - 1][2:]
                 if script and not script.search(body):
                     err(e, f"entries are written in the project's language (script check: {opts.entry_script})")
+                if opts.max_entry_chars and len(body) > opts.max_entry_chars:
+                    err(e, f"entry is {len(body)} characters, more than --max-entry-chars {opts.max_entry_chars}: keep the entry short and put the detail in the docs it links")
                 if prefixes and not any(re.match(rf"{re.escape(p)}\s*[:：]", body) for p in prefixes):
                     err(e, f"entry must start with a group prefix and a colon: {', '.join(prefixes)}")
         for tname in set(names):
@@ -260,6 +263,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="every changelog entry must contain characters of this script (default none: no check)")
     p.add_argument("--group-prefixes", default="",
                    help="comma-separated group prefixes; each entry must start with one followed by ':' or '：' (default: no check)")
+    p.add_argument("--max-entry-chars", type=int, default=0, metavar="N",
+                   help="an entry (the text after `- `) may have at most N characters; 0 turns the check off (default 0)")
     p.add_argument("--no-intro-links", dest="intro_links", action="store_false",
                    help="do not require Keep a Changelog 1.1.0 and SemVer 2.0.0 links in the changelog intro")
     p.add_argument("--no-link-refs", dest="link_refs", action="store_false",

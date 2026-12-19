@@ -40,6 +40,7 @@
 - Python standard library, a module docstring that doubles as `--help`, explicit `encoding="utf-8"` on every text read, write and subprocess pipe, forward slashes in paths written to files.
 - Exit codes documented: 0 success, 1 a finding, 2 usage or precondition error.
 - Values a project would change are flags, not edits.
+- A script or asset the using project must keep as its own copy (hooks and test runs call it without the skill) is listed in `vendor.json` at the top of the skill folder: `{"files": ["scripts/x.py", ...]}`, paths relative to the skill, no `..`, unique file names across the repository. The front matter takes no file list (the Agent Skills specification allows only `name`, `description`, `license`, `compatibility`, `metadata` as a string-to-string map, and `allowed-tools`), so the manifest is its own file. The installer copies those files, flat, into a folder the project names, and records their hashes in the lock; the skill's SKILL.md says to vendor them and the adapter template asks for the folder. Never put a non-standard key in the front matter.
 
 ## Review checklist
 - Name equals folder, unique after flattening.

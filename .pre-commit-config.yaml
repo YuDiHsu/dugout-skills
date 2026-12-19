@@ -28,16 +28,22 @@ repos:
         always_run: true
       - id: changelog
         name: changelog and roadmap lint
-        entry: python design/maintaining-changelog-roadmap/scripts/check_changelog.py --owner-section "Owner decisions"
+        entry: python design/maintaining-changelog-roadmap/scripts/check_changelog.py --owner-section "Owner decisions" --max-entry-chars 600
         language: python
         pass_filenames: false
         files: ^(CHANGELOG|ROADMAP)\.md$
+      - id: test-value
+        name: tests that cannot fail (checking-test-value, blocking rules)
+        entry: python development/checking-test-value/scripts/check_test_value.py "scripts/test_*.py" "design/**/scripts/test_*.py" "development/**/scripts/test_*.py" "design/**/scripts/tests/test_*.py" "development/**/scripts/tests/test_*.py"
+        language: python
+        pass_filenames: false
+        files: ^(scripts/test_|.*/scripts/(tests/)?test_|development/checking-test-value/scripts/check_test_value\.py)
       - id: docs-lint
         name: root documents link and term lint
         entry: python design/keeping-docs-consistent/scripts/lint_docs.py --rules .agents/adapters/keeping-docs-consistent/lint-rules.json
         language: python
         pass_filenames: false
-        files: ^(README|INSTALL|AGENTS|PRINCIPLES|ROADMAP)\.md$|^\.agents/adapters/keeping-docs-consistent/
+        files: ^(README|INSTALL|CONTRIBUTING|AGENTS|PRINCIPLES|ROADMAP)\.md$|^\.agents/adapters/keeping-docs-consistent/
       # The two scanners read the staged diff. Skill scripts, tests and references carry the very patterns the
       # scanners look for (fixtures), so those folders are excluded; root files, workflows and docs are scanned.
       - id: secrets

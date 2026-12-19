@@ -31,6 +31,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+      # The danger-review extension tests run it in node; they skip only when node cannot strip TypeScript types
+      # (Node 22.18+ or 23.6+ strips by default). Node 22 resolves to the newest 22.x, always 22.18 or later.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
       - name: Write the private denylist (when the DENYLIST secret is set)
         shell: python
         env:
@@ -62,6 +68,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.9"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
       - name: Write the private denylist (when the DENYLIST secret is set)
         shell: python
         env:

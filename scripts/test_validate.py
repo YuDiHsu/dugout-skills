@@ -269,6 +269,40 @@ class ValidateEndToEnd(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("scripts/helper.py:1: open(...) without encoding=", r.stderr)
 
+    def test_vendor_manifest_must_list_existing_safe_files(self):
+        (self.skill / "scripts" / "tool.py").write_text("pass\n", encoding="utf-8")
+        manifest = self.skill / "vendor.json"
+        manifest.write_text('{"files": ["scripts/tool.py"]}\n', encoding="utf-8")
+        self.assertEqual(self.run_validate().returncode, 0)
+        for bad, message in (
+            ('{"files": ["../x.py"]}', "`..` is not allowed"),
+            ('{"files": ["/abs/x.py"]}', "absolute paths are not allowed"),
+            ('{"files": ["scripts/missing.py"]}', "does not exist in the skill"),
+            ('{"files": []}', "at least one file"),
+            ('{"files": ["scripts/tool.py"], "dest": "x"}', "no other key"),
+            ("not json", "not valid JSON"),
+        ):
+            manifest.write_text(bad, encoding="utf-8")
+            r = self.run_validate()
+            self.assertEqual(r.returncode, 1, bad)
+            self.assertIn(message, r.stderr)
+
+    def test_two_skills_cannot_vendor_the_same_file_name(self):
+        (self.skill / "scripts" / "tool.py").write_text("pass\n", encoding="utf-8")
+        (self.skill / "vendor.json").write_text('{"files": ["scripts/tool.py"]}\n', encoding="utf-8")
+        other = self.root / "cat" / "other"
+        (other / "scripts").mkdir(parents=True)
+        (other / "assets").mkdir()
+        (other / "references").mkdir()
+        (other / "SKILL.md").write_text(SKILL_MD.replace("demo", "other"), encoding="utf-8")
+        (other / "assets" / "adapter-template.md").write_text("# Adapter\n", encoding="utf-8")
+        (other / "references" / "sources.md").write_text(SOURCES_MD, encoding="utf-8")
+        (other / "scripts" / "tool.py").write_text("pass\n", encoding="utf-8")
+        (other / "vendor.json").write_text('{"files": ["scripts/tool.py"]}\n', encoding="utf-8")
+        r = self.run_validate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("'tool.py' is also vendored by cat/", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

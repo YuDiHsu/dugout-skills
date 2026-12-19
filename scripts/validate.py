@@ -24,6 +24,8 @@ a SKILL.md it checks:
     `*args`/`**kwargs`, or with a mode that is not a string literal, is not judged (the runtime check in AGENTS.md
     covers it).
   - `evals/` (trigger requests, checked by scripts/check_triggers.py) is an allowed top-level folder of a skill;
+  - `vendor.json`, when present, lists files the using project must copy (`{"files": [...]}`): safe relative paths that
+    exist inside the skill, no two with the same file name in one skill or across skills (installs may share a folder);
   - `references/sources.md` exists with a `Claim | Source | Checked` table whose rows each have a URL or `house
     convention` and a date or `unverified` (PRINCIPLES §5, same check as scripts/check_sources.py), and SKILL.md does
     not mention sources.md. The stale and unreachable-URL report is `scripts/check_sources.py`, not this script.
@@ -46,6 +48,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_sources  # noqa: E402
+import install  # noqa: E402
 
 ALLOWED_KEYS = {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -225,6 +228,23 @@ def check_readme_guide(root: Path, skills: list[Path]) -> list[str]:
     return errors
 
 
+def check_vendor_names(root: Path, skills: list[Path]) -> list[str]:
+    """Two skills may vendor into one project folder, so their vendored file names must differ."""
+    owner: dict[str, str] = {}
+    errors = []
+    for skill_md in skills:
+        try:
+            names = install.read_vendor_manifest(skill_md.parent)
+        except ValueError:
+            continue  # reported by validate_skill
+        rel = skill_md.parent.relative_to(root).as_posix()
+        for name in names:
+            if name in owner:
+                errors.append(f"{rel}/{install.VENDOR_MANIFEST}: {name!r} is also vendored by {owner[name]}; use another file name")
+            owner[name] = rel
+    return errors
+
+
 def path_exists(skill_dir: Path, target: Path) -> bool:
     """True when target exists. `references/PRINCIPLES.md` is virtual: the installer copies the root PRINCIPLES.md there."""
     if target.resolve() == (skill_dir / "references" / "PRINCIPLES.md").resolve():
@@ -312,8 +332,14 @@ def validate_skill(skill_md: Path, root: Path, opts: argparse.Namespace, deny: l
     # Sources: references/sources.md lists every claim's source (PRINCIPLES §5); the stale report is `scripts/check_sources.py`.
     errors += [f"{rel}: {problem}" for problem in check_sources.load_skill(skill_dir, check_sources.latest_today())[1]]
 
+    # Vendored files: the manifest is a separate file because the front matter has no field for a file list.
+    try:
+        install.read_vendor_manifest(skill_dir)
+    except ValueError as exc:
+        errors.append(f"{rel}: {exc}")
+
     # Files: top-level layout, denylist, references.
-    allowed_top = {"SKILL.md", "references", "scripts", "assets", "evals"}
+    allowed_top = {"SKILL.md", "references", "scripts", "assets", "evals", install.VENDOR_MANIFEST}
     for child in sorted(skill_dir.iterdir()):
         if child.name in SKIP_DIRS:
             continue
@@ -416,6 +442,10 @@ def main() -> int:
         print(f"{'FAIL' if errors else 'ok  '} {label}")
         all_errors += errors
         all_warns += warns
+    vendor_problems = check_vendor_names(root, skills)
+    if vendor_problems:
+        print("FAIL vendor.json (file names across skills)")
+        all_errors += vendor_problems
     guide = check_readme_guide(root, skills)
     print(f"{'FAIL' if guide else 'ok  '} README.md (skill guide)")
     all_errors += guide

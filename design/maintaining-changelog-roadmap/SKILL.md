@@ -30,7 +30,7 @@ Details and examples: [references/changelog-format.md](references/changelog-form
 - Keep a Changelog 1.1.0, ISO 8601 dates, Semantic Versioning once a release exists. The intro links both specifications; do not rewrite it.
 - `## [Unreleased]` is the first release heading, exactly once, always present (empty after a cut). Releases follow, newest first.
 - Under a release use only Added, Changed, Deprecated, Removed, Fixed, Security, in that order, each at most once, never empty. Keep the English words so tools can parse them.
-- One entry per line, written for a reader who did not see the commit: what is different, in one sentence, in the adapter's language. No hashes, file lists or number tables. Newest first inside a section.
+- One entry per line, written for a reader who did not see the commit: what is different, in one or two sentences, in the adapter's language; the account of how and why goes to the docs and the entry points there (the adapter may cap the length, `--max-entry-chars`). No hashes, file lists or number tables. Newest first inside a section.
 - Docs describe the current state; "was X, now Y" belongs here. Do not copy outstanding work into the changelog; that is the roadmap.
 - Link references sit together at the bottom, one per release heading, `[Unreleased]` included.
 
@@ -61,7 +61,7 @@ Item template and move rules: [references/roadmap-format.md](references/roadmap-
 - Link to the document that owns a number; do not copy the number.
 
 ## Script
-`scripts/check_changelog.py` (Python 3.9+, standard library only; `--help` lists everything; tests in `scripts/test_check_changelog.py`) lints both files: title and intro links, release heading shape and order, dates, change types, empty sections, one-line entries, link references, roadmap sections, item fields, status words, relative links. Flags that let the adapter fit it to the project: file paths, `--entry-script`, `--group-prefixes`, `--no-link-refs` (repository without a remote), `--roadmap-sections`, `--roadmap-fields`, `--statuses`, `--owner-section`, `--docs-field`. Reference: [references/check-changelog.md](references/check-changelog.md). Starting files: `assets/CHANGELOG.template.md`, `assets/ROADMAP.template.md`.
+`scripts/check_changelog.py` (Python 3.9+, standard library only; `--help` lists everything; tests in `scripts/test_check_changelog.py`) lints both files: title and intro links, release heading shape and order, dates, change types, empty sections, one-line entries, link references, roadmap sections, item fields, status words, relative links. Flags that let the adapter fit it to the project: file paths, `--entry-script`, `--group-prefixes`, `--max-entry-chars`, `--no-link-refs` (repository without a remote), `--roadmap-sections`, `--roadmap-fields`, `--statuses`, `--owner-section`, `--docs-field`. Reference: [references/check-changelog.md](references/check-changelog.md). Starting files: `assets/CHANGELOG.template.md`, `assets/ROADMAP.template.md`.
 
 ## Report back
 The entry added (section and group), the roadmap items moved or removed, and the lint exit status with any remaining message.

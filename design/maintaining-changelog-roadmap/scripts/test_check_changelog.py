@@ -171,6 +171,16 @@ class CheckChangelogTest(unittest.TestCase):
         self.assertFails(self.run_cl(CHANGELOG.replace("### Added\n- A new thing.", "Loose text.\n\n### Added\n- A new thing.")),
                          "must sit in a `### <type>` section")
 
+    def test_entry_length_limit_is_off_by_default_and_counts_the_text_after_the_bullet(self) -> None:
+        long_entry = "x" * 600
+        text = CHANGELOG.replace("- A new thing.", f"- {long_entry}")
+        self.assertEqual(self.run_cl(text).returncode, 0)
+        self.assertEqual(self.run_cl(text, "--max-entry-chars", "600").returncode, 0)  # exactly the limit is allowed
+        r = self.run_cl(text, "--max-entry-chars", "599")
+        self.assertFails(r, "entry is 600 characters, more than --max-entry-chars 599")
+        self.assertIn("CHANGELOG.md:", r.stderr)
+        self.assertEqual(self.run_cl(CHANGELOG, "--max-entry-chars", "599").returncode, 0)  # short entries pass
+
     def test_entry_script_and_group_prefixes(self) -> None:
         self.assertFails(self.run_cl(CHANGELOG, "--entry-script", "cjk"), "project's language")
         self.assertEqual(self.run_cl(CHANGELOG, "--entry-script", "latin").returncode, 0)
