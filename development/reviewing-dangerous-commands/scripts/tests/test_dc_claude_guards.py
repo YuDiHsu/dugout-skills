@@ -6,6 +6,7 @@ Run:  python test_dc_claude_guards.py   (add -v for one line per test). Exit sta
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import unittest
@@ -45,6 +46,26 @@ class FileToolTests(HookCase):
         self.assertIsNone(self.call("pre", self.payload(tool="Edit", tool_input={"file_path": str(self.root / "src" / "app.py")})).output)
         self.assertIsNone(self.call("pre", self.payload(tool="Edit", tool_input={"file_path": str(self.root / ".vscode" / "settings.json")})).output)
         self.assertIsNone(self.call("pre", self.payload(tool="Read", tool_input={"file_path": str(self.root / ".claude" / "settings.json")})).output)
+
+
+class PinnedFolderTests(HookCase):
+    """A copy of the skill in a folder only the project's skills lock names is guarded like the usual ones."""
+
+    FOLDER = "tools/agent-skills/danger"
+
+    def setUp(self) -> None:
+        super().setUp()
+        lock = {"skills": {"reviewing-dangerous-commands": {"targets": {"claude": {"dest": self.FOLDER, "sha256": "x"}}}}}
+        (self.root / ".agents" / "skills.lock.json").write_text(json.dumps(lock), encoding="utf-8")
+
+    def test_a_file_tool_or_a_command_that_changes_it_asks(self) -> None:
+        out = self.call("pre", self.payload(tool="Edit", tool_input={"file_path": str(self.root / self.FOLDER / "scripts" / "claude_hook.py")}))
+        self.assertEqual(self.decision(out)[0], "ask")
+        self.assertEqual(self.decision(self.pre(f"rm -f {self.FOLDER}/scripts/claude_hook.py"))[0], "ask")
+
+    def test_reading_it_and_running_its_scripts_pass(self) -> None:
+        for cmd in (f"cat {self.FOLDER}/SKILL.md", f"py -3 {self.FOLDER}/scripts/danger_classify.py explain oc get pods"):
+            self.assertIsNone(self.pre(cmd).output, cmd)
 
 
 class ShellCommandTests(HookCase):

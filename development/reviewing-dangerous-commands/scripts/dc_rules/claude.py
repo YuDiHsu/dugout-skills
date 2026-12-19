@@ -54,11 +54,45 @@ READ_TOOLS = ("Read", "Glob", "Grep")
 FILE_TOOLS = EDIT_TOOLS + READ_TOOLS
 PRE_MATCHER = "|".join(SHELL_TOOLS + FILE_TOOLS)
 SKILL_EVENT = "PreSkillShellCommand"  # a skill's injected command: PreToolUse does not fire for it
+# Where the pinned copies of this skill sit. The project's skills lock records each copy (`skills.<skill>.targets.<harness
+# id>.dest`, written by the skill repository's install.py from its harness registry); these two are the registry's folders
+# for Claude Code and omp, used as well, and alone for a project with no lock or a pin that records no targets.
+LOCK_REL = ".agents/skills.lock.json"
+CLAUDE_HARNESS = "claude"
 SKILL_FOLDERS = (f".claude/skills/{SKILL}", f".agents/skills/{SKILL}")
 SETTINGS_FILES = (".claude/settings.json", ".claude/settings.local.json")
 # The oldest Claude Code the generated settings work on: `onFailure` needs 2.1.295, a Bash matcher sees Monitor commands from
 # 2.1.314, and PreSkillShellCommand (an older version warns about the unknown event at every start) needs 2.1.332.
 MIN_CLAUDE_VERSION = "2.1.332"
+
+
+def pinned_folders(root: Path) -> dict[str, str]:
+    """{harness id: folder relative to the project} of the copies of this skill the project's skills lock records; empty
+    without a lock, without this skill in it, or for an entry with no `targets`. A destination that is not a plain path inside
+    the project is left out."""
+    try:
+        targets = json.loads((root / LOCK_REL).read_text(encoding="utf-8"))["skills"][SKILL]["targets"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    out: dict[str, str] = {}
+    for agent, record in targets.items() if isinstance(targets, dict) else ():
+        dest = record.get("dest") if isinstance(record, dict) else None
+        if not isinstance(dest, str):
+            continue
+        norm = dest.replace("\\", "/").strip("/")
+        if norm and not dest.startswith(("/", "\\", "~")) and not re.match(r"[A-Za-z]:", dest) and ".." not in norm.split("/"):
+            out[str(agent)] = norm
+    return out
+
+
+def skill_folders(root: Path) -> list[str]:
+    """Every project-relative folder that may hold a copy of this skill: what the lock records, and the two usual ones."""
+    return list(dict.fromkeys([*pinned_folders(root).values(), *SKILL_FOLDERS]))
+
+
+def claude_skill_folder(root: Path) -> str:
+    """The folder of the copy Claude Code loads: the lock's destination for the `claude` harness, else the usual one."""
+    return pinned_folders(root).get(CLAUDE_HARNESS, SKILL_FOLDERS[0])
 
 
 class Outcome(NamedTuple):
@@ -227,17 +261,17 @@ def _norm(s: str) -> str:
     return s.replace("\\", "/").lower()
 
 
-def _review_files_re(adapter_path: Path, skill_dir: Path) -> re.Pattern[str]:
+def _review_files_re(root: Path, adapter_path: Path, skill_dir: Path) -> re.Pattern[str]:
     """What a command text names when it names a file of the review: a Claude Code settings file (project, user or managed),
-    the adapter, the skill folder (the pinned copies and the one this hook runs from)."""
+    the adapter, the skill folder (the pinned copies, wherever the lock puts them, and the one this hook runs from)."""
     parts = [
         r"\.claude/settings(?:\.local)?\.json", r"managed-settings(?:\.json|\.d)\b", rf"adapters/{re.escape(SKILL)}", rf"skills/{re.escape(SKILL)}",
-        re.escape(_norm(adapter_path.as_posix())), re.escape(_norm(skill_dir.as_posix())),
+        re.escape(_norm(adapter_path.as_posix())), re.escape(_norm(skill_dir.as_posix())), *(re.escape(_norm(f)) for f in pinned_folders(root).values()),
     ]
     return re.compile("|".join(parts))
 
 
-def _runs_review_script(toks: list[str], skill_dir: Path, inside: bool) -> bool:
+def _runs_review_script(toks: list[str], root: Path, skill_dir: Path, inside: bool) -> bool:
     """The segment runs one of the reviewer's own scripts with an interpreter (`py -3 .../scripts/danger_classify.py explain x`,
     the tests): running them is not changing them. `-c`, `-m` and a program on standard input are not a script."""
     toks = list(toks)
@@ -259,6 +293,8 @@ def _runs_review_script(toks: list[str], skill_dir: Path, inside: bool) -> bool:
         return False
     if re.search(rf"(?:^|/)skills/{re.escape(SKILL)}/scripts/[\w./-]+$", script) or script.startswith(_norm(skill_dir.as_posix()) + "/scripts/"):
         return True
+    if any(script.startswith(_norm(f) + "/scripts/") for f in pinned_folders(root).values()):
+        return True
     return inside and not script.startswith(("/", "~")) and not re.match(r"[a-z]:", script)
 
 
@@ -271,7 +307,7 @@ def _stash_takes_review_files(root: Path, toks: list[str], adapter_path: Path) -
     after = args[args.index("stash") + 1:]
     if after and not after[0].startswith("-") and after[0] not in GIT_STASH_PUSH:
         return False  # list, show, pop, apply, drop, clear, branch
-    rels = [*SETTINGS_FILES, *SKILL_FOLDERS]
+    rels = [*SETTINGS_FILES, *skill_folders(root)]
     try:
         rels.append(adapter_path.resolve().relative_to(root.resolve()).as_posix())
     except (OSError, ValueError):
@@ -291,7 +327,7 @@ def review_file_findings(text: str, root: Path, adapter_path: Path, skill_dir: P
     the adapter or the skill folder and is not a plain reader (`cat`, `grep`, `git diff|add|commit` ..., no redirection into
     it) or a run of one of the reviewer's own scripts; or it is a `git stash` that would take such a file away. Like the
     classifier's `queue-file` rule this is text review: a path built at run time is not seen."""
-    rx = _review_files_re(adapter_path, skill_dir)
+    rx = _review_files_re(root, adapter_path, skill_dir)
     shown = strip_message_values(text)
     if not rx.search(_norm(shown)) and "stash" not in shown:
         return []
@@ -326,7 +362,7 @@ def review_file_findings(text: str, root: Path, adapter_path: Path, skill_dir: P
         obj = m.group(0) if m else seg
         if into.search(low) or (inside and WRITE_REDIRECT_RE.search(low)):
             return finding(obj, "redirects output into")
-        if _runs_review_script(toks, skill_dir, inside):
+        if _runs_review_script(toks, root, skill_dir, inside):
             continue
         if first == "git":
             sub = next((t for t in toks[1:] if not t.startswith("-")), "")
@@ -402,7 +438,7 @@ def file_guard(root: Path, ad: dict[str, Any], tool: str, tool_input: dict[str, 
                 "danger-review: the queue file is a report written by the review only; read it (`danger_classify.py queue list`), do not change it. Changing it approves nothing.",
             )
         if tool in EDIT_TOOLS:
-            guarded = [adapter_path, skill_dir, *(root / f for f in SKILL_FOLDERS)]
+            guarded = [adapter_path, skill_dir, *(root / f for f in skill_folders(root))]
             if SETTINGS_PATH_RE.search(_norm(os.path.abspath(full))) or any(_within(full, g) for g in guarded):
                 return owner_answer(mode, ad["owner"], f"this changes how commands are reviewed (a Claude Code settings file, the adapter or the reviewer's own files): {full.as_posix()}")
     return NOOP
@@ -606,7 +642,7 @@ def launcher_words(platform: str) -> list[str]:
     return ["py", "-3"] if platform == "windows" else ["python3"]
 
 
-def settings_block(ad: dict[str, Any], platform: str = "posix", skill_rel: str = f".claude/skills/{SKILL}", managed: tuple[str, str] | None = None) -> dict[str, Any]:
+def settings_block(ad: dict[str, Any], platform: str = "posix", skill_rel: str = SKILL_FOLDERS[0], managed: tuple[str, str] | None = None) -> dict[str, Any]:
     """The `.claude/settings.json` content that registers the hook: PreToolUse (with `onFailure: block`, exec form) on the
     shell and file tools, PreSkillShellCommand on the shell tools (a skill's injected commands), PostToolUse and
     PostToolUseFailure on the shell tools, and the permission deny rules for the review's own files. `managed` is (absolute

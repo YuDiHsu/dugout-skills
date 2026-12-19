@@ -51,7 +51,8 @@ Commands (options go before the command):
   claude-settings  print the Claude Code settings block that registers claude_hook.py (the PreToolUse, PreSkillShellCommand,
                  PostToolUse and PostToolUseFailure hooks and the permission deny rules for the review's own files; needs
                  Claude Code 2.1.332 or later). --platform windows uses `py -3` (default: this machine's), --skill-path is
-                 the skill folder relative to the project (default .claude/skills/reviewing-dangerous-commands). For managed
+                 the skill folder relative to the project (default: the destination the project's skills lock records for
+                 the `claude` harness, else .claude/skills/reviewing-dangerous-commands). For managed
                  settings give both --managed-skill-dir and --managed-adapter (absolute paths the agent cannot write): the
                  hook then runs that copy with that adapter and the block sets allowManagedHooksOnly and
                  requiredMinimumVersion. With --check FILE exit 1 when the settings file lacks a handler or deny rule of
@@ -138,7 +139,7 @@ try:
         MESSAGE_SUBCOMMANDS, adapter_failure, analyse, classify, hook_findings, load_hook, strip_message_values,
     )
     from dc_rules.claude import (  # noqa: F401
-        settings_block as claude_settings_block, settings_missing as claude_settings_missing, settings_text as claude_settings_text,
+        claude_skill_folder, settings_block as claude_settings_block, settings_missing as claude_settings_missing, settings_text as claude_settings_text,
     )
 finally:
     if _ADDED:
@@ -237,7 +238,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--language", choices=("py", "js"), help="explain: the language of an eval cell (js is not read as Python)")
     ap.add_argument("--check", type=Path, metavar="FILE", help="judge-rule: exit 1 unless FILE contains the block verbatim; claude-settings: exit 1 unless the settings file holds the block")
     ap.add_argument("--platform", choices=("windows", "posix"), default="windows" if os.name == "nt" else "posix", help="claude-settings: the launcher to write (py -3 or python3)")
-    ap.add_argument("--skill-path", default=f".claude/skills/{SKILL}", help="claude-settings: the skill folder relative to the project")
+    ap.add_argument("--skill-path", help="claude-settings: the skill folder relative to the project (default: where the project's skills lock puts the copy for Claude Code)")
     ap.add_argument("--managed-skill-dir", help="claude-settings: absolute skill folder for a managed-settings file")
     ap.add_argument("--managed-adapter", help="claude-settings: absolute adapter file for a managed-settings file")
     ap.add_argument("command", choices=("classify", "grant", "log", "explain", "queue", "check-adapter", "patterns", "judge-rule", "claude-settings"))
@@ -275,7 +276,8 @@ def main(argv: list[str] | None = None) -> int:
             # absolute on either platform: the block may be written on one machine for another
             if a.managed_skill_dir and not all(p.startswith(("/", "\\\\")) or p[1:3] in (":/", ":\\") for p in (a.managed_skill_dir, a.managed_adapter)):
                 ap.error("--managed-skill-dir and --managed-adapter must be absolute paths")
-            block = claude_settings_block(ad, a.platform, a.skill_path.strip("/\\"), (a.managed_skill_dir.replace("\\", "/").rstrip("/"), a.managed_adapter.replace("\\", "/")) if a.managed_skill_dir else None)
+            skill_rel = (a.skill_path or claude_skill_folder(root)).replace("\\", "/").strip("/")
+            block = claude_settings_block(ad, a.platform, skill_rel, (a.managed_skill_dir.replace("\\", "/").rstrip("/"), a.managed_adapter.replace("\\", "/")) if a.managed_skill_dir else None)
             if not a.check:
                 sys.stdout.write(claude_settings_text(block))
             else:

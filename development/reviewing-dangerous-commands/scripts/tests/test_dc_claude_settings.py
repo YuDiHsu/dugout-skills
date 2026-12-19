@@ -50,6 +50,19 @@ class SettingsTests(unittest.TestCase):
             self.assertEqual(group["hooks"][0]["args"][-1], "post")
         self.assertEqual(self.block("--platform", "posix")["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "python3")
 
+    def test_the_hook_path_follows_the_folder_the_skills_lock_records_for_claude_code(self) -> None:
+        lock = self.root / ".agents" / "skills.lock.json"
+        targets = {"omp": {"dest": ".agents/skills/reviewing-dangerous-commands", "sha256": "x"}, "claude": {"dest": "tools/claude-skills/reviewing-dangerous-commands", "sha256": "x"}}
+        lock.write_text(json.dumps({"skills": {"reviewing-dangerous-commands": {"targets": targets}}}), encoding="utf-8")
+        args = self.block()["hooks"]["PreToolUse"][0]["hooks"][0]["args"]
+        self.assertIn("${CLAUDE_PROJECT_DIR}/tools/claude-skills/reviewing-dangerous-commands/scripts/claude_hook.py", args)
+        args = self.block("--skill-path", "vendor/skill")["hooks"]["PreToolUse"][0]["hooks"][0]["args"]  # an explicit path wins
+        self.assertIn("${CLAUDE_PROJECT_DIR}/vendor/skill/scripts/claude_hook.py", args)
+        targets["claude"]["dest"] = "../outside"  # not a path inside the project: the usual folder is used
+        lock.write_text(json.dumps({"skills": {"reviewing-dangerous-commands": {"targets": targets}}}), encoding="utf-8")
+        args = self.block()["hooks"]["PreToolUse"][0]["hooks"][0]["args"]
+        self.assertIn("${CLAUDE_PROJECT_DIR}/.claude/skills/reviewing-dangerous-commands/scripts/claude_hook.py", args)
+
     def test_deny_rules_cover_the_grants_state_and_queue_files(self) -> None:
         deny = self.block()["permissions"]["deny"]
         self.assertEqual(deny, ["Read(/.omp/state/danger-review-grants.json)", "Read(/.omp/state/danger-review-claude-asked.json)", "Edit(/.omp/state/danger-review-queue.json)"])
