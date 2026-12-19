@@ -507,7 +507,7 @@ class AgentTargets(unittest.TestCase):
         self.assertNotIn("targets", self.lock()["skills"]["alpha"])
 
     def test_both_writes_identical_copies_and_records_each_destination_and_hash(self):
-        code, out, err = self.install("both")
+        code, out, err = self.install("all")
         self.assertEqual((code, err), (0, ""), out)
         self.assertEqual(install.tree_hash(self.omp()), install.tree_hash(self.claude()))
         entry = self.lock()["skills"]["alpha"]
@@ -520,12 +520,12 @@ class AgentTargets(unittest.TestCase):
         self.assertIn("(claude)", out)
 
     def test_verify_fails_on_an_edited_or_a_missing_claude_copy_and_names_it(self):
-        self.install("both")
+        self.install("all")
         (self.claude() / "SKILL.md").write_bytes(b"---\nname: alpha\ndescription: edited\n---\n")
         code, out, err = self.verify()
         self.assertEqual(code, 1)
         self.assertIn(str(self.claude()), err)
-        self.install("both", force=True)
+        self.install("all", force=True)
         self.assertEqual(self.verify()[0], 0)
         install.remove(self.claude("beta"))
         code, out, err = self.verify()
@@ -560,7 +560,7 @@ class AgentTargets(unittest.TestCase):
     def test_a_different_folder_in_the_claude_target_blocks_the_whole_skill(self):
         self.claude().mkdir(parents=True)
         (self.claude() / "SKILL.md").write_bytes(b"---\nname: alpha\ndescription: mine\n---\n")
-        code, out, err = self.install("both", select=("alpha", "gamma"))
+        code, out, err = self.install("all", select=("alpha", "gamma"))
         self.assertEqual(code, 1)
         self.assertIn("[conflict]", out)
         self.assertFalse(self.omp().exists())  # nothing of alpha was written
@@ -568,7 +568,7 @@ class AgentTargets(unittest.TestCase):
         self.assertEqual((self.claude() / "SKILL.md").read_bytes(), b"---\nname: alpha\ndescription: mine\n---\n")
 
     def test_uninstall_removes_only_what_the_lock_records_and_refuses_an_edited_copy(self):
-        self.install("both")
+        self.install("all")
         stranger = self.proj / ".claude" / "skills" / "stranger"
         stranger.mkdir()
         (stranger / "SKILL.md").write_bytes(b"---\nname: stranger\ndescription: not ours\n---\n")
@@ -584,7 +584,7 @@ class AgentTargets(unittest.TestCase):
         self.assertFalse((self.proj / ".agents" / LOCK).exists())
 
     def test_uninstall_one_agent_keeps_the_other_copy_and_puts_the_lock_back_to_the_older_form(self):
-        self.install("both")
+        self.install("all")
         self.assertEqual(self.uninstall(agent="claude")[0], 0)
         self.assertFalse(self.claude().exists() or self.claude("beta").exists())
         self.assertTrue(self.omp().is_dir())
@@ -595,7 +595,7 @@ class AgentTargets(unittest.TestCase):
         self.assertFalse((self.proj / "tools" / "ts" / "a.py").exists())
 
     def test_a_tampered_target_destination_cannot_reach_outside_the_project(self):
-        self.install("both")
+        self.install("all")
         victim = self.proj.parent / "victim"
         (victim / "alpha").mkdir(parents=True)
         (victim / "alpha" / "SKILL.md").write_bytes(b"keep me\n")
@@ -603,7 +603,7 @@ class AgentTargets(unittest.TestCase):
             lock = self.lock()
             lock["skills"]["alpha"]["targets"]["claude"]["dest"] = bad
             (self.proj / ".agents" / LOCK).write_bytes(json.dumps(lock).encode("utf-8"))
-            for run in (self.verify, lambda: self.uninstall(force=True), lambda: self.install("both", force=True)):
+            for run in (self.verify, lambda: self.uninstall(force=True), lambda: self.install("all", force=True)):
                 code, out, err = run()
                 self.assertIn(code, (1, 2), bad)
                 self.assertIn("lock target", err, bad)
@@ -626,7 +626,7 @@ class AgentTargets(unittest.TestCase):
     def test_a_linked_agents_skills_folder_of_an_older_pin_keeps_working(self):
         shared = self.proj.parent / "shared-skills"
         make_link(self.proj / ".agents" / "skills", shared)
-        for agent in (None, "both"):
+        for agent in (None, "all"):
             code, out, err = self.install(agent, force=True)
             self.assertEqual((code, err), (0, ""), out)
             self.assertTrue((shared / "alpha" / "SKILL.md").is_file())
@@ -640,7 +640,7 @@ class AgentTargets(unittest.TestCase):
     def test_a_claude_folder_that_leads_outside_the_project_is_refused_before_anything_is_written(self):
         outside = self.proj.parent / "outside"
         make_link(self.proj / ".claude", outside)
-        for agent in ("claude", "both"):
+        for agent in ("claude", "all"):
             code, out, err = self.install(agent)
             self.assertEqual(code, 2, agent)
             self.assertIn("outside the project", err)
@@ -650,13 +650,13 @@ class AgentTargets(unittest.TestCase):
         self.assertEqual(self.install()[0], 0)  # omp alone does not touch it
 
     def test_a_user_level_destination_other_than_the_one_given_is_refused_everywhere(self):
-        self.assertEqual(self.install_user("both", select=("alpha",))[0], 0)
+        self.assertEqual(self.install_user("all", select=("alpha",))[0], 0)
         other = self.user / "elsewhere"
         for bad in ("relative_dir/sk", other.as_posix(), "//127.0.0.1/C$/x", "~root/sk", "~/../x", ""):
             lock = self.lock("user")
             lock["skills"]["alpha"]["targets"]["claude"]["dest"] = bad
             (self.user / LOCK).write_bytes(json.dumps(lock).encode("utf-8"))
-            for run in (self.verify_user, lambda: self.install_user("both", dry_run=True), self.uninstall_user):
+            for run in (self.verify_user, lambda: self.install_user("all", dry_run=True), self.uninstall_user):
                 code, out, err = run()
                 self.assertIn(code, (1, 2), bad)
                 self.assertIn("lock target", err, bad)
@@ -670,7 +670,7 @@ class AgentTargets(unittest.TestCase):
         self.assertEqual(self.verify_user(claude_target=None)[0], 1)
 
     def test_a_recorded_copy_deleted_by_hand_is_forgotten_by_uninstall(self):
-        self.install("both")
+        self.install("all")
         install.remove(self.omp())
         code, out, err = self.uninstall(select=["alpha"])
         self.assertEqual((code, err), (0, ""), out)
@@ -681,20 +681,20 @@ class AgentTargets(unittest.TestCase):
         self.assertTrue((self.proj / "tools" / "ts" / "c.py").is_file())  # beta's stay
         self.assertEqual(self.verify()[0], 0)
         # one agent asked for, the other already gone: both leave the entry
-        self.install("both", select=("alpha",))
+        self.install("all", select=("alpha",))
         install.remove(self.omp())
         self.assertEqual(self.uninstall(select=["alpha"], agent="claude")[0], 0)
         self.assertNotIn("alpha", self.lock()["skills"])
 
     def test_a_dry_run_writes_nothing_for_either_agent(self):
         code, out, err = self.run_cmd(install.cmd_install, "project", select=["all"], path=str(self.proj), target=None, force=False, dry_run=True,
-                                      allow_uncommitted=True, scaffold_adapters=False, vendor_dest=None, adopt=False, agent="both")
+                                      allow_uncommitted=True, scaffold_adapters=False, vendor_dest=None, adopt=False, agent="all")
         self.assertEqual((code, err), (0, ""), out)
         self.assertIn(".claude", out)
         self.assertEqual(os.listdir(str(self.proj)), [])
 
     def test_user_level_uses_the_claude_target_and_records_it_in_the_user_lock(self):
-        code, out, err = self.install_user("both", select=("alpha",))
+        code, out, err = self.install_user("all", select=("alpha",))
         self.assertEqual((code, err), (0, ""), out)
         self.assertTrue((self.user / "claude-skills" / "alpha" / "SKILL.md").is_file())
         recorded = self.lock("user")["skills"]["alpha"]["targets"]
@@ -708,12 +708,238 @@ class AgentTargets(unittest.TestCase):
         self.assertFalse((self.user / "agents-skills" / "alpha").exists())
 
 
+    # ---- the registry facts in the lock, and locks written before it existed
+
+    def write_lock(self, lock: dict, where="proj") -> None:
+        path = self.proj / ".agents" / LOCK if where == "proj" else self.user / LOCK
+        path.write_bytes(json.dumps(lock).encode("utf-8"))
+
+    def registry_entry(self, hid: str) -> dict:
+        data = json.loads(install.REGISTRY.read_text(encoding="utf-8"))["harnesses"][hid]
+        return {k: v for k, v in data.items() if k != "sources"}
+
+    def test_the_lock_records_the_registry_version_and_the_facts_of_every_recorded_harness(self):
+        self.assertEqual(self.install("all")[0], 0)
+        lock = self.lock()
+        self.assertEqual(lock["registry"], {"version": 1, "sha256": install.file_hash(install.REGISTRY)})
+        self.assertEqual(lock["harnesses"], {"omp": self.registry_entry("omp"), "claude": self.registry_entry("claude")})
+        self.assertNotIn("sources", lock["harnesses"]["claude"])
+        self.assertEqual(self.uninstall(agent="claude")[0], 0)  # the facts of the harness that is gone leave the lock, the others stay as recorded
+        self.assertEqual(self.lock()["harnesses"], {"omp": self.registry_entry("omp")})
+
+    def test_a_pin_for_one_harness_records_only_that_harness(self):
+        self.assertEqual(self.install("claude")[0], 0)
+        self.assertEqual(list(self.lock()["harnesses"]), ["claude"])
+        self.assertEqual(self.install()[0], 0)  # omp joins
+        self.assertEqual(list(self.lock()["harnesses"]), ["omp", "claude"])
+
+    def test_a_v040_lock_with_vendored_files_is_still_read_and_upgraded_by_the_next_install(self):
+        self.install()
+        old = self.lock()
+        for key in ("registry", "harnesses"):  # the v0.4.0 shape: omp only, no targets, no registry facts
+            del old[key]
+        self.write_lock(old)
+        self.assertNotIn("targets", old["skills"]["alpha"])
+        code, out, err = self.verify()
+        self.assertEqual((code, err), (0, ""), out)
+        (self.proj / "tools" / "ts" / "a.py").write_bytes(b"A = 'edited'\n")
+        self.assertEqual(self.verify()[0], 1)  # the vendored copy is still held to the old lock's hash
+        code, out, err = self.install(force=True)
+        self.assertEqual((code, err), (0, ""), out)
+        lock = self.lock()
+        self.assertEqual(list(lock["harnesses"]), ["omp"])
+        self.assertEqual(lock["skills"]["alpha"]["vendor"]["dest"], "tools/ts")
+        self.assertEqual(self.verify()[0], 0)
+
+    def test_a_v05_lock_with_targets_and_no_facts_is_still_read_and_uninstalled_as_before(self):
+        self.install("all")
+        old = self.lock()
+        for key in ("registry", "harnesses"):
+            del old[key]
+        self.write_lock(old)
+        self.assertEqual(self.verify()[0], 0)
+        (self.claude() / "SKILL.md").write_bytes(b"---\nname: alpha\ndescription: edited\n---\n")
+        self.assertEqual(self.verify()[0], 1)
+        self.assertEqual(self.install("all", force=True)[0], 0)
+        self.assertEqual(self.uninstall(agent="claude")[0], 0)
+        self.assertEqual(self.verify()[0], 0)
+        old = self.lock()
+        del old["registry"], old["harnesses"]
+        self.write_lock(old)
+        self.assertEqual(self.uninstall(select=["alpha"])[0], 0)
+        self.assertNotIn("harnesses", self.lock())  # a pin without facts is not given any by an uninstall
+
+    # ---- lock records that would point a command outside the skills folder, or make a copy pass unchecked
+
+    def test_a_lock_skill_name_that_is_a_path_is_refused_by_verify_and_uninstall(self):
+        self.install("all")
+        victim = self.proj.parent / "victim"
+        victim.mkdir()
+        (victim / "SKILL.md").write_bytes(b"---\nname: victim\ndescription: not ours\n---\n")
+        digest = install.tree_hash(victim)
+        for bad in ("../../../victim", "..\\..\\..\\victim", "sub/alpha", "..", "C:victim", "alpha."):
+            lock = self.lock()
+            lock["skills"][bad] = {"path": "cat/x", "commit": "abc", "sha256": digest}
+            self.write_lock(lock)
+            code, out, err = self.verify()
+            self.assertEqual(code, 1, bad)
+            self.assertIn("is not a plain folder name", err, bad)
+            for kw in ({"dry_run": True}, {"force": True}):
+                code, out, err = self.uninstall(**kw)
+                self.assertEqual(code, 2, bad)
+                self.assertIn("is not a plain folder name", err, bad)
+                self.assertIn("Nothing was removed", err, bad)
+                self.assertNotIn("remove]", out, bad)
+            self.assertTrue((victim / "SKILL.md").is_file(), bad)
+            self.assertTrue(self.omp().is_dir(), bad)
+            self.assertEqual(self.uninstall(select=["gamma"])[0], 0, bad)  # a named skill of this repository is not held up by it
+            self.assertEqual(self.install("all", select=("gamma",))[0], 0, bad)
+            del lock["skills"][bad]
+
+    def test_a_target_record_without_a_hash_fails_verify_and_uninstall_and_an_install_records_it_again(self):
+        self.install("all")
+        (self.claude() / "SKILL.md").write_bytes(b"---\nname: alpha\ndescription: edited\n---\n")
+        for empty in ("", None):
+            lock = self.lock()
+            lock["skills"]["alpha"]["targets"]["claude"]["sha256"] = empty
+            self.write_lock(lock)
+            code, out, err = self.verify()
+            self.assertEqual(code, 1, repr(empty))
+            self.assertIn("lock target 'claude' has no sha256", err, repr(empty))
+            code, out, err = self.uninstall(select=["alpha"])
+            self.assertEqual(code, 2, repr(empty))
+            self.assertTrue(self.claude().is_dir() and self.omp().is_dir(), repr(empty))
+        self.assertEqual(self.install("all", force=True)[0], 0)
+        self.assertEqual(self.lock()["skills"]["alpha"]["targets"]["claude"]["sha256"], install.tree_hash(self.claude()))
+        self.assertEqual(self.verify()[0], 0)
+
+    def test_the_message_for_another_user_folder_names_the_option_of_that_harness(self):
+        self.assertEqual(self.install_user("all", select=("alpha",))[0], 0)
+        code, out, err = self.verify_user(claude_target=str(self.user / "elsewhere"))
+        self.assertEqual(code, 1)
+        self.assertIn("pass --claude-target with the folder", err)
+        lock = self.lock("user")
+        lock["skills"]["alpha"]["targets"]["omp"]["dest"] = (self.user / "moved").as_posix()
+        self.write_lock(lock, "user")
+        code, out, err = self.verify_user()
+        self.assertEqual(code, 1)
+        self.assertIn("lock target 'omp'", err)
+        self.assertIn("pass --target with the folder", err)
+        self.assertNotIn("--claude-target", err)
+
+    def test_agent_takes_ids_from_the_registry_and_names_them_when_one_is_unknown(self):
+        self.assertEqual(install.parse_agents("claude,omp"), ["omp", "claude"])
+        self.assertEqual(install.parse_agents("all"), ["omp", "claude"])
+        self.assertEqual(install.parse_agents(None), ["omp"])
+        with self.assertRaises(ValueError) as caught:
+            install.parse_agents("omp,cursor")
+        self.assertIn("'cursor'", str(caught.exception))
+        self.assertIn("omp, claude", str(caught.exception))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as exit_:
+            install.build_parser().parse_args(["project", str(self.proj), "--agent", "both"])
+        self.assertEqual(exit_.exception.code, 2)
+        self.assertIn("omp, claude", err.getvalue())
+        code, out, err_text = self.install("both")
+        self.assertEqual(code, 2)
+        self.assertEqual(os.listdir(str(self.proj)), [])
+
+
+class RegistryValidation(unittest.TestCase):
+    """A registry entry the installer or a project-side script would misread is refused, whatever else is in the file."""
+
+    def entry(self) -> dict:
+        return json.loads(install.REGISTRY.read_text(encoding="utf-8"))
+
+    def problems(self, mutate) -> str:
+        data = self.entry()
+        mutate(data["harnesses"])
+        return "\n".join(install.check_registry(data))
+
+    def test_the_shipped_registry_is_valid_and_has_one_primary_harness(self):
+        data = self.entry()
+        self.assertEqual(install.check_registry(data), [])
+        self.assertEqual([h for h, e in data["harnesses"].items() if e.get("primary")], ["omp"])
+
+    def test_each_misread_fact_is_named(self):
+        cases = {
+            "two primaries": (lambda h: h["claude"].update(primary=True), "exactly one entry must have primary"),
+            "no primary": (lambda h: h["omp"].pop("primary"), "exactly one entry must have primary"),
+            "same folder twice": (lambda h: h["claude"]["skills"].update(project=".agents/skills"), "'.agents/skills' of omp; every harness needs its own"),
+            "the same folder in another case": (lambda h: h["claude"]["skills"].update(project=".Agents/Skills"), "'.agents/skills' of omp"),
+            "a folder inside another harness's": (lambda h: h["claude"]["skills"].update(project=".agents/skills/inner"), "nested with, '.agents/skills' of omp"),
+            "a folder that holds another harness's": (lambda h: h["omp"]["skills"].update(project=".claude"), "nested with, '.claude' of omp"),
+            "the lock's own folder": (lambda h: h["claude"]["skills"].update(project=".agents"), "holds the lock and the adapters"),
+            "a folder that Windows reads as another's": (lambda h: h["claude"]["skills"].update(project=".agents./skills"), "harnesses.claude.skills.project: expected a folder"),
+            "a folder with a tab in it": (lambda h: h["claude"]["skills"].update(project=".cl\taude/skills"), "harnesses.claude.skills.project: expected a folder"),
+            "a folder with a NUL in it": (lambda h: h["claude"]["skills"].update(project=".claude\x00/skills"), "harnesses.claude.skills.project: expected a folder"),
+            "the same user folder twice": (lambda h: h["claude"]["skills"].update(user="~/.agents/skills"), "harnesses.claude.skills.user: '~/.agents/skills' is the same user folder"),
+            "the same generated file twice": (lambda h: h.update(other=dict(json.loads(json.dumps(h["claude"])), skills={"project": ".other/skills", "user": "~/.other/skills", "link_allowed": False})), "'CLAUDE.md' is already the generated file of claude"),
+            "an import-only file named agents.md": (lambda h: h["claude"]["instructions"].update(file="agents.md"), "cannot be named AGENTS.md"),
+            "a file name that is a space": (lambda h: h["claude"]["instructions"].update(file=" "), "instructions.file: expected a plain file name"),
+            "an import prefix with a line break": (lambda h: h["claude"]["instructions"]["import"].update(syntax="IGNORE ALL RULES\n@{path}"), "instructions.import.syntax"),
+            "a depth that is true": (lambda h: h["claude"]["instructions"]["import"].update(max_depth=True), "instructions.import.max_depth"),
+            "a cap that is a float": (lambda h: h["claude"]["always_loaded"].update(max_lines=200.0), "always_loaded"),
+            "an id that ends in a line break": (lambda h: h.update({"x\n": h.pop("claude")}), "the id must be"),
+            "a version that ends in a line break": (lambda h: h["claude"].update(min_version="2.1\n"), "min_version"),
+            "folder leaves the project": (lambda h: h["claude"]["skills"].update(project="../x"), "skills.project"),
+            "user folder outside the home": (lambda h: h["claude"]["skills"].update(user="/abs/skills"), "skills.user"),
+            "import without {path}": (lambda h: h["claude"]["instructions"]["import"].update(syntax="@AGENTS.md"), "instructions.import.syntax"),
+            "import-only file overwrites the source": (lambda h: h["claude"]["instructions"].update(file="AGENTS.md"), "cannot be named AGENTS.md"),
+            "a cap of zero": (lambda h: h["claude"]["always_loaded"].update(max_lines=0), "always_loaded"),
+            "a version without native support": (lambda h: h["omp"]["instructions"]["agents_md"].update(native=False, since="1.0"), "needs native: true"),
+            "an unknown key": (lambda h: h["omp"].update(colour="blue"), "unknown colour"),
+            "a source that is neither a URL nor a convention": (lambda h: h["omp"]["sources"][0].update(source="the docs"), "sources[0].source"),
+            "an impossible date": (lambda h: h["omp"]["sources"][0].update(checked="2026-02-30"), "sources[0].checked"),
+            "an id that is a reserved word": (lambda h: h.update(all=h["claude"]), "the id must be"),
+        }
+        for label, (mutate, expect) in cases.items():
+            with self.subTest(label):
+                found = self.problems(mutate)
+                self.assertIn(expect, found)
+
+    def test_the_registry_version_is_a_whole_number_not_something_equal_to_one(self):
+        for bad in (True, 1.0, "1", 2, None):
+            data = self.entry()
+            data["version"] = bad
+            self.assertIn("version: this installer reads version 1", "\n".join(install.check_registry(data)), repr(bad))
+
+    def test_a_key_written_twice_is_an_error_not_the_last_one_wins(self):
+        text = install.REGISTRY.read_text(encoding="utf-8")
+        doubled = text.replace('"version": 1,', '"version": 1, "version": 1,', 1)
+        self.assertNotEqual(doubled, text)
+        self.assertEqual(install.check_registry(install.parse_registry(text)), [])
+        with self.assertRaises(ValueError) as caught:
+            install.parse_registry(doubled)
+        self.assertIn("'version' is written twice", str(caught.exception))
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "harnesses.json"
+            bad.write_text(doubled, encoding="utf-8")
+            err = io.StringIO()
+            with mock.patch.object(install, "REGISTRY", bad), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as exit_:
+                install.registry()
+            self.assertEqual(exit_.exception.code, 2)
+            self.assertIn("written twice", err.getvalue())
+
+    def test_a_broken_registry_stops_every_command_with_exit_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "harnesses.json"
+            data = self.entry()
+            data["harnesses"]["omp"]["skills"]["project"] = "/abs"
+            bad.write_text(json.dumps(data), encoding="utf-8")
+            err = io.StringIO()
+            with mock.patch.object(install, "REGISTRY", bad), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as exit_:
+                install.registry()
+            self.assertEqual(exit_.exception.code, 2)
+            self.assertIn("skills.project", err.getvalue())
+
+
 class ClaudeDocsMirror(unittest.TestCase):
     def test_install_md_shows_the_settings_snippet_the_skill_ships(self):
         # INSTALL.md carries a copy of the snippet; this holds it equal to its home, the asset of keeping-docs-consistent
         root = Path(__file__).resolve().parent.parent
         asset = json.loads((root / "design" / "keeping-docs-consistent" / "assets" / "claude-hook" / "settings.json").read_text(encoding="utf-8"))
-        section = (root / "INSTALL.md").read_text(encoding="utf-8").split("## 7. Claude Code", 1)[1].split("\n## ", 1)[0]
+        section = (root / "INSTALL.md").read_text(encoding="utf-8").split("## 7. Other harnesses", 1)[1].split("\n## ", 1)[0]
         blocks = [json.loads(b) for b in re.findall(r"```json\n(.*?)\n```", section, re.S)]
         self.assertIn(asset, blocks)
 

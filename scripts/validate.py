@@ -30,6 +30,10 @@ a SKILL.md it checks:
     convention` and a date or `unverified` (PRINCIPLES §5, same check as scripts/check_sources.py), and SKILL.md does
     not mention sources.md. The stale and unreachable-URL report is `scripts/check_sources.py`, not this script.
 
+It also checks `scripts/harnesses.json`, the harness registry that `install.py` and every project-side script take
+their per-harness facts from (the checks are `install.check_registry`: exactly one primary harness, a folder of its own
+per harness, safe paths, the import syntax, caps, sources with a URL or `house convention` and a date).
+
 Exit status: 0 all skills valid (warnings may print), 1 problems found, 2 usage error.
 
 Denylist file: one token per line, `#` starts a comment, matching is case-insensitive substring; a line starting with
@@ -39,6 +43,7 @@ Denylist file: one token per line, `#` starts a comment, matching is case-insens
 from __future__ import annotations
 import argparse
 import ast
+import json
 import py_compile
 import re
 import subprocess
@@ -245,6 +250,19 @@ def check_vendor_names(root: Path, skills: list[Path]) -> list[str]:
     return errors
 
 
+def check_registry_file() -> list[str]:
+    """Problems with the harness registry next to install.py, which every installer and project-side script takes its
+    facts from (not under --root: the registry belongs to the installer that is running)."""
+    path = install.REGISTRY
+    if not path.is_file():
+        return ["scripts/harnesses.json is missing; it is the one home of per-harness facts (PRINCIPLES §2.5)"]
+    try:
+        data = install.parse_registry(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        return [f"scripts/harnesses.json is not valid JSON ({exc})"]
+    return [f"scripts/harnesses.json: {p}" for p in install.check_registry(data)]
+
+
 def path_exists(skill_dir: Path, target: Path) -> bool:
     """True when target exists. `references/PRINCIPLES.md` is virtual: the installer copies the root PRINCIPLES.md there."""
     if target.resolve() == (skill_dir / "references" / "PRINCIPLES.md").resolve():
@@ -449,6 +467,9 @@ def main() -> int:
     guide = check_readme_guide(root, skills)
     print(f"{'FAIL' if guide else 'ok  '} README.md (skill guide)")
     all_errors += guide
+    registry_problems = check_registry_file()
+    print(f"{'FAIL' if registry_problems else 'ok  '} scripts/harnesses.json (harness registry)")
+    all_errors += registry_problems
     repo_scripts = check_encoding_tree(root / "scripts", root)
     print(f"{'FAIL' if repo_scripts else 'ok  '} scripts (encoding)")
     all_errors += repo_scripts

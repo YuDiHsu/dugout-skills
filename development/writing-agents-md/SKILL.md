@@ -16,7 +16,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 - The tools that read the file and the smallest combined size cap among them.
 - The owner of the file and whose agreement a new nested file needs.
 - The project's check commands and hooks, so the file names them instead of restating them; the one task entry command (such as `just check`) that runs them.
-- The size caps for `scripts/check_instructions_size.py`: lines per file (default 200), and bytes or lines for the whole loaded chain.
+- The size caps for `scripts/check_instructions_size.py`: lines per file (default 200; a smaller cap of a harness the project's lock records applies instead), and bytes or lines for the whole loaded chain.
 - For omp: the path of the generated rules file (default `.omp/RULES.md`) and its size cap in bytes (default 4000), or that the project does not use omp subagents.
 - For Claude Code: whether the project targets it, which asks for generated import-only `CLAUDE.md` files (default: not generated).
 
@@ -53,7 +53,7 @@ omp's task subagents drop every context file named `AGENTS.md` but still receive
 - Marker details, exit codes, the hook entry and the nested-`.omp/` pitfall: read [omp-hard-rules](references/omp-hard-rules.md) before building or wiring the file.
 
 ## Claude Code
-Claude Code reads AGENTS.md itself (v2.1.277 or later) only while no `CLAUDE.md` exists on the path, and ignores it once one does. Do not hand-write a second file. When the adapter declares Claude Code, generate import-only files: `scripts/compile_claude_md.py build` writes a `CLAUDE.md` containing `@AGENTS.md` under a generated banner next to every AGENTS.md, root and nested, and never overwrites a `CLAUDE.md` that has other content (it reports it, exit 1); `check` belongs in the pre-commit hook next to the other generated-file checks (tests: `scripts/test_compile_claude_md.py`). A project that does not declare Claude Code gets no such file. Load rules, the hook entry and `.claude/rules/`: [claude-code](references/claude-code.md).
+Claude Code reads AGENTS.md itself (v2.1.277 or later) only while no `CLAUDE.md` exists on the path, and ignores it once one does. Do not hand-write a second file. When the adapter declares Claude Code (the project pinned skills with `install.py project --agent claude`, which records the harness's facts in the lock), generate import-only files: `scripts/compile_claude_md.py build` writes a `CLAUDE.md` containing `@AGENTS.md` under a generated banner next to every AGENTS.md, root and nested, and never overwrites a `CLAUDE.md` that has other content (it reports it, exit 1); `check` belongs in the pre-commit hook next to the other generated-file checks (tests: `scripts/test_compile_claude_md.py`). The file name, the import syntax and the folders it does not search come from the lock's `harnesses` section (`--harness ID` picks another recorded harness that needs an import-only file; a lock without `harnesses`, a pin before v0.6.0, gets the built-in Claude Code facts and a note). A project that does not declare Claude Code gets no such file. Load rules, the hook entry and `.claude/rules/`: [claude-code](references/claude-code.md).
 
 ## Growing the file
 Start short: the entry command, the red lines, the skills list. Then let the file grow only from evidence.

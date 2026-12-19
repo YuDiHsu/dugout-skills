@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "harnesses": {
+    "omp": {
+      "name": "omp",
+      "primary": true,
+      "min_version": null,
+      "skills": {
+        "project": ".agents/skills",
+        "user": "~/.agents/skills",
+        "link_allowed": true
+      },
+      "instructions": {
+        "file": "AGENTS.md",
+        "generate": "none",
+        "import": {"syntax": "@{path}", "max_depth": 5},
+        "agents_md": {"native": true, "since": null}
+      },
+      "always_loaded": {"file": ".omp/RULES.md", "max_lines": null, "max_bytes": 4000},
+      "rules": {"folder": ".omp/rules", "format": "markdown, front matter keys description and globs"},
+      "sources": [
+        {"claim": "skills are read one level under .agent/skills and .agents/skills, in the project and in the user's home", "source": "https://github.com/can1357/oh-my-pi/blob/main/docs/skills.md", "checked": "2026-12-19"},
+        {"claim": "AGENTS.md is read natively; @ imports recurse up to five hops; RULES.md is the always-applied file, read from the nearest non-empty .omp folder", "source": "https://github.com/can1357/oh-my-pi/blob/main/docs/context-files.md", "checked": "2026-12-19"},
+        {"claim": "path-scoped rules are markdown files in .omp/rules with description and globs", "source": "https://github.com/can1357/oh-my-pi/blob/main/docs/rulebook-matching-pipeline.md", "checked": "2026-12-16"},
+        {"claim": "the 4000-byte cap on RULES.md is the default of compile_rules.py, because the file rides on every request", "source": "house convention (PRINCIPLES §2.4)", "checked": "2026-12-19"}
+      ]
+    },
+    "claude": {
+      "name": "Claude Code",
+      "min_version": null,
+      "skills": {
+        "project": ".claude/skills",
+        "user": "~/.claude/skills",
+        "link_allowed": false
+      },
+      "instructions": {
+        "file": "CLAUDE.md",
+        "generate": "import-only",
+        "import": {"syntax": "@{path}", "max_depth": 4},
+        "agents_md": {"native": true, "since": "2.1.277"}
+      },
+      "always_loaded": {"file": "CLAUDE.md", "max_lines": 200, "max_bytes": null},
+      "rules": {"folder": ".claude/rules", "format": "markdown, front matter key paths (a list of globs)"},
+      "sources": [
+        {"claim": "the documented skill locations are .claude/skills in a project and ~/.claude/skills in the user's home", "source": "https://code.claude.com/docs/en/skills.md", "checked": "2026-12-19"},
+        {"claim": "AGENTS.md is read natively from v2.1.277, only while no CLAUDE.md exists; a CLAUDE.md imports it with @AGENTS.md; imports nest up to four hops; a CLAUDE.md should stay under 200 lines, imported files count with it", "source": "https://code.claude.com/docs/en/memory.md", "checked": "2026-12-19"},
+        {"claim": ".claude/rules/*.md may carry a paths list of globs as the only front matter key read", "source": "https://code.claude.com/docs/en/memory.md", "checked": "2026-12-19"}
+      ]
+    }
+  }
+}

@@ -32,6 +32,14 @@ repos:
         language: unsupported
         pass_filenames: false
         files: ^\.(agents|claude)/
+      # check_targets.py is the superset of the skills-lock entry (copies, generated instruction files such as CLAUDE.md,
+      # size caps, harness facts): keep one of the two. --registry <path to harnesses.json or a clone> is optional.
+      - id: skill-targets
+        name: generated targets are fresh and unedited
+        entry: python <hooks>/check_targets.py
+        language: unsupported
+        pass_filenames: false
+        files: (^|/)(AGENTS|CLAUDE)\.md$|^\.(agents|claude|omp)/
       - id: commit-msg
         name: commit message format
         entry: python <hooks>/check_commit_msg.py --summary-script <none|cjk|latin>

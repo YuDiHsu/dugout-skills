@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -154,6 +155,95 @@ class SizeCheckTest(unittest.TestCase):
         self.assertEqual(bad.returncode, 1)
         helped = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True)
         self.assertEqual(helped.returncode, 0)
+
+    # ---- caps and import rules from the lock's harness facts
+
+    def record(self, **harnesses: dict) -> None:
+        self.put(".agents/skills.lock.json", json.dumps({"harnesses": harnesses, "skills": {}}))
+
+    @staticmethod
+    def facts(generate: str, max_lines=None, max_bytes=None, syntax: str = "@{path}", depth: int = 4) -> dict:
+        return {"instructions": {"generate": generate, "import": {"syntax": syntax, "max_depth": depth}}, "always_loaded": {"file": "X.md", "max_lines": max_lines, "max_bytes": max_bytes}}
+
+    def test_the_cap_is_the_smallest_one_of_the_recorded_import_only_harnesses(self) -> None:
+        self.record(a=self.facts("import-only", max_lines=120), b=self.facts("import-only", max_lines=80, max_bytes=2000), c=self.facts("none", max_lines=10))
+        self.put("AGENTS.md", lines(80))
+        code, out, _ = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("a 120 lines, b 80 lines, b 2000 bytes", out)
+        self.put("AGENTS.md", lines(81))
+        code, out, _ = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("lines 81/80", out)
+        self.assertEqual(self.run_check("--max-lines", "100")[0], 0)  # an explicit option wins
+
+    def test_a_pin_for_a_harness_that_reads_agents_md_itself_keeps_the_default_cap(self) -> None:
+        self.record(omp=self.facts("none", max_bytes=4000))  # the shape of a default (omp only) pin
+        self.put("AGENTS.md", lines(500))
+        code, out, _ = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("OVER AGENTS.md: lines 500/200", out)
+        self.put("AGENTS.md", lines(200))
+        self.assertEqual(self.run_check()[0], 0)
+        self.record(omp=self.facts("none", max_lines=10))  # its own cap is for its own always-loaded file, not AGENTS.md
+        self.assertEqual(self.run_check()[0], 0)
+
+    def test_a_recorded_cap_above_the_default_does_not_raise_it(self) -> None:
+        self.record(big=self.facts("import-only", max_lines=900))
+        self.put("AGENTS.md", lines(201))
+        code, out, _ = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("lines 201/200", out)
+
+    def test_facts_that_cannot_be_used_as_written_are_a_usage_error_not_a_silent_default(self) -> None:
+        self.put("AGENTS.md", lines(500))
+        good = self.facts("import-only", max_lines=200)
+        cases = {
+            "a registry record without harnesses": {"registry": {"version": 1, "sha256": "0" * 64}, "skills": {}},
+            "harnesses that is empty": {"harnesses": {}, "skills": {}},
+            "facts that are a number": {"harnesses": {"claude": 1}, "skills": {}},
+            "a cap that is true": {"harnesses": {"claude": self.facts("import-only", max_lines=True)}, "skills": {}},
+            "a cap that is text": {"harnesses": {"claude": self.facts("import-only", max_lines="200")}, "skills": {}},
+            "a syntax with a line break": {"harnesses": {"claude": self.facts("import-only", syntax="x\n@{path}")}, "skills": {}},
+            "a depth of zero": {"harnesses": {"claude": self.facts("import-only", depth=0)}, "skills": {}},
+        }
+        for label, lock in cases.items():
+            self.put(".agents/skills.lock.json", json.dumps(lock))
+            code, out, err = self.run_check()
+            self.assertEqual(code, 2, label + out)
+            self.assertIn("re-pin with install.py project --force", err, label)
+        self.record(claude=good)
+        self.assertEqual(self.run_check()[0], 1)
+
+    def test_a_lock_without_harness_facts_and_no_lock_use_the_built_in_figures_and_say_so(self) -> None:
+        self.put("AGENTS.md", lines(201))
+        code, out, _ = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("lines 201/200", out)
+        self.assertIn("a pin older than v0.6.0", out)
+        self.put(".agents/skills.lock.json", json.dumps({"skills": {}}))
+        code, out, _ = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("a pin older than v0.6.0", out)
+
+    def test_the_import_syntax_and_the_hop_limit_are_the_recorded_ones(self) -> None:
+        self.record(fake=self.facts("import-only", syntax="&{path}", depth=1))
+        self.put("docs/a.md", "&b.md\n")
+        self.put("docs/b.md", lines(150))
+        self.put("docs/c.md", lines(150))
+        self.put("AGENTS.md", "&docs/a.md and @docs/c.md\n")
+        code, out, _ = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("chain of 2 file(s)", out)  # AGENTS.md and a.md: b.md is a second hop, c.md uses another syntax
+        self.record(fake=self.facts("import-only", syntax="&{path}", depth=2))
+        self.assertIn("chain of 3 file(s)", self.run_check()[1])
+
+    def test_a_lock_that_cannot_be_read_is_a_usage_error(self) -> None:
+        self.put("AGENTS.md", "x\n")
+        self.put(".agents/skills.lock.json", "{ not json")
+        code, _, err = self.run_check()
+        self.assertEqual(code, 2)
+        self.assertIn("skills.lock.json", err)
 
 
 if __name__ == "__main__":
