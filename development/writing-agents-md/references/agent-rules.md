@@ -13,4 +13,4 @@ Decision of the owner, 2026-12-19. The rule, in the order an agent applies it:
 
 One line for AGENTS.md: "An owner question with no answer is pending, not refused: stop that item and what depends on it, never route around it, continue independent work, and when none is left end the turn and list what waits."
 
-Where it is enforced: `reviewing-dangerous-commands` blocks an unanswered `ask` as pending, tells the agent the rule, and queues the call for the owner's batch approval ([queue.md](../../reviewing-dangerous-commands/references/queue.md)). A project whose own tools ask the owner should do the same; a rule in prose alone is not enforcement (PRINCIPLES §2.7).
+Where it is enforced: `reviewing-dangerous-commands` blocks an unanswered `ask` as pending, tells the agent the rule, lists the call in a report, and asks the owner again in one dialog at their next prompt; the approval is kept in the tool's own memory, never in a file the agent can write ([queue.md](../../reviewing-dangerous-commands/references/queue.md)). A project whose own tools ask the owner should do the same; a rule in prose alone is not enforcement (PRINCIPLES §2.7).

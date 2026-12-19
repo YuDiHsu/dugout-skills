@@ -1,17 +1,20 @@
-"""The approval queue: `ask` calls nobody could answer (no dialog, or no answer in time) wait here for the owner.
+"""The pending queue: a report of the `ask` calls nobody answered (no dialog, or no answer in time).
 
-The extension adds an entry when a call is blocked as pending, and shows the pending entries to the owner in one
-dialog at the next interactive moment; only that dialog (the extension calling `resolve`) approves. An approved
-entry is a one-time grant bound to the hash of the exact call (tool, language, text) and to its expiry: the same
-call, run again, is allowed only while the classifier still answers `ask` (`consume`); a `block` or any other
-answer never passes. Nothing here is reachable by an agent: a call that names the queue file or runs a queue
-command other than `queue list` is refused by the classifier (rule `queue-file`)."""
+The file holds pending entries only. It is a report for the owner, `queue list` and handoffs; it approves nothing
+and nothing here can approve. Approvals live only in the memory of the extension process that queued the call and
+showed it to the owner: the extension keeps its own copy of what it queued, offers only that copy in its dialog and
+remembers the owner's answer there. So changing this file can add or drop a line of the report, never run a call.
+
+The extension also binds an approval to what the classifier said when the call was queued: its rules, its objects
+and the content of every file the call names (`bound_digest`), so a `%load` or a script whose file changed is asked
+about again."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -25,8 +28,42 @@ def _now() -> datetime:
 
 
 def call_hash(tool: str, language: str | None, text: str) -> str:
-    """The identity of one call: tool, eval language and the exact (stripped) text."""
-    return hashlib.sha256(f"{tool}\n{language or ''}\n{text}".encode("utf-8")).hexdigest()
+    """The identity of one call: tool, eval language and the exact (stripped) text, as one JSON list, so no two
+    different calls share a hash (a separator inside the language or the text cannot move a boundary)."""
+    return hashlib.sha256(json.dumps([tool, language or "", text], ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+_WORD_SPLIT = re.compile(r"[\s\"'`,()\[\]{}=;|&<>]+")
+_LARGE = 16 * 1024 * 1024
+
+
+def bound_files(text: str, root: Path) -> dict[str, str]:
+    """{word: sha256 of the content} for every word of text that names an existing file, relative to root or
+    absolute: the file of `%load x.py`, a script a command runs, a manifest given with `-f`. A file above 16 MB is
+    bound by size and change time. A relative path after a `cd` is not followed."""
+    out: dict[str, str] = {}
+    for word in dict.fromkeys(_WORD_SPLIT.split(text)):
+        if not word or len(word) > 400 or word.startswith("~") or set(word) <= {".", "/", "\\"}:
+            continue
+        try:
+            path = Path(word)
+            full = path if path.is_absolute() else root / path
+            if not full.is_file():
+                continue
+            size = full.stat().st_size
+            if size > _LARGE:
+                digest = f"large:{size}:{full.stat().st_mtime_ns}"
+            else:
+                digest = hashlib.sha256(full.read_bytes()).hexdigest()
+        except (OSError, ValueError):
+            continue
+        out[word.replace("\\", "/")] = digest
+    return out
+
+
+def bound_digest(text: str, root: Path) -> str:
+    """One hash over bound_files; equal digests mean the same files with the same content."""
+    return hashlib.sha256(json.dumps(sorted(bound_files(text, root).items()), ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
 def queue_path(root: Path, ad: dict[str, Any]) -> Path:
@@ -44,10 +81,9 @@ def load_queue(path: Path) -> dict[str, Any]:
     """The queue file as {"next_id": int, "entries": [dict]}; a missing or unreadable file is an empty queue."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        entries = [e for e in data["entries"] if isinstance(e, dict)]
-        ids = [e["id"] for e in entries if isinstance(e.get("id"), int)]
-        next_id = data["next_id"] if isinstance(data.get("next_id"), int) else 1
-        return {"next_id": max([next_id, *[i + 1 for i in ids]]), "entries": entries}
+        entries = [e for e in data["entries"] if isinstance(e, dict) and isinstance(e.get("id"), int) and not isinstance(e.get("id"), bool)]
+        next_id = data["next_id"] if isinstance(data.get("next_id"), int) and not isinstance(data.get("next_id"), bool) else 1
+        return {"next_id": max([next_id, *[e["id"] + 1 for e in entries]]), "entries": entries}
     except (OSError, ValueError, KeyError, TypeError):
         return {"next_id": 1, "entries": []}
 
@@ -71,34 +107,35 @@ def sweep(path: Path, now: datetime | None = None) -> list[dict[str, Any]]:
 
 
 def pending(path: Path, now: datetime | None = None) -> list[dict[str, Any]]:
-    """The entries that wait for the owner (not approved, not expired), oldest first. Reads only."""
+    """The unexpired entries, oldest first. Reads only. Every entry is pending: the file has no other state."""
     now = now or _now()
-    return [e for e in load_queue(path)["entries"] if e.get("status") == "pending" and not _expired(e, now)]
+    return [e for e in load_queue(path)["entries"] if not _expired(e, now)]
 
 
 def enqueue(path: Path, expiry_hours: int, who: dict[str, Any], tool: str, language: str | None, text: str,
-            reasons: list[str], objects: list[str], now: datetime | None = None) -> dict[str, Any]:
-    """Add a pending entry and return it. The same call that already waits or is approved (unexpired) is returned
-    as it is, so a call tried again keeps its number. The text is stored redacted (the owner reads it); the hash is
-    of the exact text."""
+            reasons: list[str], rules: list[str], objects: list[str], now: datetime | None = None) -> dict[str, Any]:
+    """Add a pending entry and return it. The same call that already waits (unexpired) is returned as it is, so a
+    call tried again keeps its number. The text is stored redacted (the owner reads it); the hash is of the exact
+    call."""
     now = now or _now()
     digest = call_hash(tool, language, text)
     data = load_queue(path)
     for e in data["entries"]:
-        if e.get("hash") == digest and e.get("status") in ("pending", "approved") and not _expired(e, now):
+        if e.get("hash") == digest and not _expired(e, now):
             return e
     data["entries"] = [e for e in data["entries"] if not _expired(e, now)]
     entry = {
         "id": data["next_id"],
         "queued_at": now.strftime(TIME_FORMAT),
         "expires": (now + timedelta(hours=expiry_hours)).strftime(TIME_FORMAT),
-        "status": "pending",
         **{k: who[k] for k in ("session", "agent", "tool_call_id") if isinstance(who.get(k), str)},
         "tool": tool,
         "language": language,
         "text": redact(text),
+        "lines": text.count("\n") + 1,
         "hash": digest,
         "reasons": [redact(r) for r in reasons],
+        "rules": list(rules),
         "objects": list(objects),
     }
     data["next_id"] += 1
@@ -107,45 +144,12 @@ def enqueue(path: Path, expiry_hours: int, who: dict[str, Any], tool: str, langu
     return entry
 
 
-def resolve(path: Path, approve: list[int], reject: list[int], now: datetime | None = None) -> dict[str, list[int]]:
-    """The owner's answer: approve (pending becomes approved, expiry unchanged) or reject (the entry is dropped)
-    the listed ids. An id that is not a live pending entry is reported as missing and changes nothing."""
-    now = now or _now()
+def remove(path: Path, ids: list[int], hashes: list[str]) -> list[dict[str, Any]]:
+    """Drop the entries with one of the ids or call hashes (the owner answered the call, or the extension holds its
+    approval in memory) and return them. Unknown ids and hashes change nothing."""
     data = load_queue(path)
-    done: dict[str, list[int]] = {"approved": [], "rejected": [], "missing": []}
-    for i in approve + reject:
-        entry = next((e for e in data["entries"] if e.get("id") == i and e.get("status") == "pending" and not _expired(e, now)), None)
-        if entry is None:
-            done["missing"].append(i)
-        elif i in approve:
-            entry["status"] = "approved"
-            entry["approved_at"] = now.strftime(TIME_FORMAT)
-            done["approved"].append(i)
-        else:
-            data["entries"].remove(entry)
-            done["rejected"].append(i)
-    if done["approved"] or done["rejected"]:
+    gone = [e for e in data["entries"] if e["id"] in ids or e.get("hash") in hashes]
+    if gone:
+        data["entries"] = [e for e in data["entries"] if e not in gone]
         save_queue(path, data)
-    return done
-
-
-def consume(path: Path, root: Path, ad: dict[str, Any], tool: str, language: str | None, text: str,
-            now: datetime | None = None) -> tuple[dict[str, Any] | None, str]:
-    """Use the approval of exactly this call, once. Returns (entry, "") when an approved, unexpired entry has this
-    call's hash and the classifier, run again now, still answers `ask`; the entry is then deleted. Otherwise
-    (None, why) and the entry stays (it may be used when the verdict is `ask` again, or it expires): a `block`,
-    a `judge` or an `allow` never consumes an approval."""
-    from .classify import classify  # late: classify has no use for the queue
-
-    now = now or _now()
-    digest = call_hash(tool, language, text)
-    data = load_queue(path)
-    entry = next((e for e in data["entries"] if e.get("hash") == digest and e.get("status") == "approved" and not _expired(e, now)), None)
-    if entry is None:
-        return None, "no approved queued entry for this exact call"
-    verdict = classify(tool, text, ad, root, language)["decision"]
-    if verdict != "ask":
-        return None, f"the classifier now answers {verdict}, not ask: the approval of #{entry['id']} does not apply"
-    data["entries"].remove(entry)
-    save_queue(path, data)
-    return entry, ""
+    return gone

@@ -44,7 +44,7 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
 - `grants.ttl_minutes`: how many minutes the owner's Yes for one rule and object is remembered; 0 (the default) is off. Ask the owner before setting it above 0.
 
 - `owner_dialog.timeout_minutes`: how long the owner's dialog waits (1 to 1440, default 60). No answer in that time blocks the call as pending, never as a refusal, and queues it.
-- `queue.file`, `queue.expiry_hours`: the approval queue for calls nobody answered (default `.omp/state/danger-review-queue.json`, 24 hours). Git-ignore the folder of the file; a call may not name it. See `references/queue.md` of the skill.
+- `queue.file`, `queue.expiry_hours`: the report of calls nobody answered, and how long a call waits (default `.omp/state/danger-review-queue.json`, 24 hours). Git-ignore the folder of the file. The file approves nothing (approvals live in the extension's memory); a call may read it, not write it. See `references/queue.md` of the skill.
 
 ## Where things live
 - Extension: `.omp/extensions/danger-review.ts`; judge rule: `.omp/config.yml` (`toolInterceptor`); log: `.omp/logs/danger-review.jsonl`.

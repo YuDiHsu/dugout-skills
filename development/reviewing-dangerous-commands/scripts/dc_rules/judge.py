@@ -55,7 +55,7 @@ def prefilter_pattern(ad: dict[str, Any]) -> str:
     # `reviewed` by the extension; the marker guard and the grants file name always reach the classifier too
     queue_file = ad["queue"]["file"] if isinstance(ad.get("queue"), dict) else QUEUE_REL
     queue_name = re.escape(queue_file.rsplit("/", 1)[-1])
-    queue = rf"{queue_name}|danger_classify[^\n;&|]*?\bqueue\b|dc_rules"  # the approval queue guard (rule `queue-file`) always reaches the classifier
+    queue = rf"{queue_name}|danger_classify[\s\S]{{0,300}}?\bqueue\b"  # what rule `queue-file` may refuse always reaches the classifier
     return "|".join([PREFILTER, MARKER_GUARD, JUDGE, queue, unknown_prefilter(ad), *(r["pattern"] for r in ad["rules"] if r["decision"] != "allow")])
 
 

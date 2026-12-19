@@ -13,10 +13,16 @@ ADAPTER_REL = f".agents/adapters/{SKILL}/adapter.md"
 LOG_REL = ".omp/logs/danger-review.jsonl"
 GRANTS_REL = ".omp/state/danger-review-grants.json"
 QUEUE_REL = ".omp/state/danger-review-queue.json"  # the default of the adapter key queue.file
-# A text that runs a queue command other than `queue list`, or imports the queue module, writes or could write the
-# owner's approval state: refused (rule `queue-file`), like a text naming the grants file. `queue list` only reads.
-QUEUE_COMMAND_RE = re.compile(r"danger_classify\b[^\n;&|]*?\bqueue\b(?![ \t]+list\b)", re.I)
-QUEUE_WORD_RE = re.compile(r"\bqueue\b", re.I)  # with the name `dc_rules` in the same text: the module is being used
+# The queue file is a report of what waits, never approval state (approvals live in the extension's memory), so a
+# call may read it. Rule `queue-file` refuses only what may write it: a `danger_classify.py queue` command other
+# than `queue list` (words taken after quotes, commas, brackets and line continuations are removed), and a command
+# that names the file and is not a plain reader (see `_queue_write` in classify.py).
+QUEUE_WRITE_COMMAND_RE = re.compile(r"danger_classify\.py(?:\s+--?[\w-]+(?:[= ]\s*(?!queue\b)[^\s-]\S*)?)*\s+queue\s+(?!list\b)\S", re.I)
+QUEUE_READERS = frozenset((
+    "cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "wc", "ls", "dir", "stat", "file", "jq", "type",
+    "get-content", "gc", "test", "[", "diff", "cmp", "sha256sum", "md5sum", "echo", "printf",
+))
+QUEUE_GIT_READERS = frozenset(("add", "diff", "status", "log", "show", "commit", "grep", "ls-files", "check-ignore", "blame"))
 DECISIONS = ("allow", "judge", "ask", "block")
 RANK = {d: i for i, d in enumerate(DECISIONS)}
 

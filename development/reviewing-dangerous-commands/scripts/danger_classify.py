@@ -23,8 +23,8 @@ Decisions; the most severe one found anywhere in the text wins:
          across every namespace, removing the file-system root or the home folder), a call that reaches
          this script with a first line that already starts with `danger-review:` (only the omp extension
          may add it, and it strips such lines from the agent's calls before it asks), a
-         text that names the grants file, and a text that names the approval queue file or runs a queue
-         command other than `queue list`
+         text that names the grants file, and a command that may write the queue file (reading it
+         passes) or runs a queue command other than `queue list`
 
 Code cells (language not js) and heredoc bodies fed to a Python interpreter are read as a Python syntax
 tree (`python_view`): only command sinks (subprocess, os.system, ...) and calls that carry string
@@ -33,14 +33,16 @@ literals are reviewed; strings that are plain data (assignments, str.replace, pr
 Commands (options go before the command):
   classify       stdin JSON {"tool": "bash"|"eval", "text": ..., optional "language", "session",
                  "agent", "tool_call_id"} -> one JSON line {"decision", "reasons", "rules", "objects",
-                 "owner", "findings", "mark", "context", "granted"}; appends a redacted line to the
-                 log. An invalid adapter gives "ask".
+                 "owner", "findings", "mark", "context", "granted"}, for an `ask` also "bound" (a hash
+                 over the content of every file the call names); appends a redacted line to the log. An
+                 invalid adapter gives "ask".
   grant          stdin JSON {"findings": [...], "session", "agent", "tool_call_id"}: store the owner's
                  Yes for each grantable `ask` finding for the adapter's grants.ttl_minutes (0 = off)
   log            stdin JSON {"event": ..., ...} -> appends one redacted line to the log
   explain TEXT   classify TEXT (--tool eval for a code cell) and print the decision; no log
-  queue list     show what waits in the approval queue (read-only; `--json` for a machine); the other queue
-                 commands (add, sweep, resolve, consume) belong to the extension, and a call that runs one is refused
+  queue list     show the calls that wait for the owner (read-only; `--json` for a machine). The file is a
+                 report: `queue add`, `remove` and `sweep` keep it and belong to the extension (a call that runs
+                 one is refused), and no command approves a call; approvals live in the extension's memory
   check-adapter  load the adapter and report problems
   patterns       print {"prefilter", "judge", "settings"}: JavaScript-compatible regexes (flag i) and the
                  adapter values the extension needs (dialog timeout, queue file, the names a file tool may not touch)
@@ -121,7 +123,7 @@ try:
         BEARER_RE, FLAG_SECRET_RE, SECRET_RE, URL_CRED_RE, append_log, log_entry, redact,
     )
     from dc_rules.queue import (  # noqa: F401
-        call_hash, consume, enqueue, load_queue, pending, queue_path, resolve, save_queue, sweep,
+        bound_digest, bound_files, call_hash, enqueue, load_queue, pending, queue_path, remove, save_queue, sweep,
     )
     from dc_rules.classify import (  # noqa: F401
         GH_MESSAGE_ALONE_RE, GH_MESSAGE_ATTACHED_RE, GIT_MESSAGE_ALONE_RE, GIT_MESSAGE_ATTACHED_RE, LOAD_RE,
@@ -142,11 +144,12 @@ def _stdin_json() -> dict[str, Any]:
 
 
 def _queue_command(words: list[str], root: Path, adapter_path: Path, log_path: Path, no_log: bool) -> int:
-    """`queue list [--json]` shows what waits. `add`, `sweep`, `resolve` and `consume` (JSON on stdin, JSON answer)
-    are the extension's: the classifier refuses any call from an agent that runs them."""
+    """`queue list [--json]` shows what waits. `add`, `remove` and `sweep` (JSON on stdin, JSON answer) keep the
+    report and are the extension's; a call from an agent that runs them is refused. No queue command approves:
+    approvals live only in the extension's memory."""
     sub = words[0] if words else ""
-    if sub not in ("list", "add", "sweep", "resolve", "consume") or (sub == "list" and words[1:] not in ([], ["--json"])):
-        print("usage: queue list [--json] (the other queue commands belong to the extension)", file=sys.stderr)
+    if sub not in ("list", "add", "remove", "sweep") or (sub == "list" and words[1:] not in ([], ["--json"])) or (sub != "list" and words[1:]):
+        print("usage: queue list [--json] (add, remove and sweep keep the report and belong to the extension; nothing here approves a call)", file=sys.stderr)
         return 2
     try:
         ad = load_adapter(adapter_path)
@@ -155,9 +158,12 @@ def _queue_command(words: list[str], root: Path, adapter_path: Path, log_path: P
         return 1
     path = queue_path(root, ad)
 
-    def log(event: str, entry: dict[str, Any], **more: Any) -> None:
+    def log(event: str, entry: dict[str, Any], payload: dict[str, Any] | None = None, **more: Any) -> None:
+        """One log line for a queue event. `call_sha256` is the call hash (tool, language, text), in its own field:
+        `sha256` stays the hash of the text alone, as on every other line, so lines can be joined on either."""
         if not no_log:
-            append_log(log_path, {**log_entry(event, {"tool": entry.get("tool"), "session": entry.get("session"), "agent": entry.get("agent"), "tool_call_id": entry.get("tool_call_id")}), "queue_id": entry.get("id"), "sha256": entry.get("hash"), "reasons": entry.get("reasons"), **more})
+            who = {k: entry.get(k) for k in ("tool", "session", "agent", "tool_call_id")}
+            append_log(log_path, {**log_entry(event, {**who, **(payload or {})}), "queue_id": entry.get("id"), "call_sha256": entry.get("hash"), **more})
 
     if sub == "list":
         entries = pending(path)
@@ -168,7 +174,8 @@ def _queue_command(words: list[str], root: Path, adapter_path: Path, log_path: P
         else:
             for e in entries:
                 first = (e.get("text") or "").strip().splitlines()[:1]
-                print(f"#{e['id']}  queued {e.get('queued_at')}  expires {e.get('expires')}  {e.get('tool')}  {e.get('hash', '')[:12]}\n    {'; '.join(e.get('reasons') or [])}\n    {first[0][:160] if first else ''}")
+                print(f"#{e['id']}  queued {e.get('queued_at')}  expires {e.get('expires')}  {e.get('tool')}  {e.get('lines', 1)} line(s)  {str(e.get('hash', ''))[:12]}\n    {'; '.join(e.get('reasons') or [])}\n    {first[0][:160] if first else ''}")
+            print("To be asked: run the identical call again in an interactive session. Nothing in this file approves a call.")
         return 0
     if sub == "sweep":
         dropped = sweep(path)
@@ -181,34 +188,22 @@ def _queue_command(words: list[str], root: Path, adapter_path: Path, log_path: P
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    tool, text, language = payload.get("tool"), payload.get("text"), payload.get("language")
+    is_call = tool in ("bash", "eval") and isinstance(text, str) and bool(text) and (language is None or isinstance(language, str))
     if sub == "add":
-        tool, text, language = payload.get("tool"), payload.get("text"), payload.get("language")
-        if tool not in ("bash", "eval") or not isinstance(text, str) or not text or not (language is None or isinstance(language, str)):
+        if not is_call:
             print('error: queue add needs {"tool": "bash"|"eval", "text": string, optional "language": string}', file=sys.stderr)
             return 2
-        reasons, objects = payload.get("reasons"), payload.get("objects")
-        entry = enqueue(path, ad["queue"]["expiry_hours"], payload, tool, language, text,
-                        [str(r) for r in reasons] if isinstance(reasons, list) else [], [str(o) for o in objects] if isinstance(objects, list) else [])
-        log("queue-enqueued", entry, detail=f"queued #{entry['id']}")
-        print(json.dumps({"id": entry["id"], "expires": entry["expires"]}))
+        strings = {k: [str(x) for x in payload[k]] if isinstance(payload.get(k), list) else [] for k in ("reasons", "rules", "objects")}
+        entry = enqueue(path, ad["queue"]["expiry_hours"], payload, tool, language, text, strings["reasons"], strings["rules"], strings["objects"])
+        log("queue-enqueued", entry, {"text": text}, reasons=entry["reasons"], detail=f"queued #{entry['id']}")
+        print(json.dumps({"id": entry["id"], "expires": entry["expires"], "hash": entry["hash"]}))
         return 0
-    if sub == "resolve":
-        ids = {k: [i for i in payload.get(k, []) if isinstance(i, int) and not isinstance(i, bool)] if isinstance(payload.get(k), list) else [] for k in ("approve", "reject")}
-        done = resolve(path, ids["approve"], ids["reject"])
-        for i in done["approved"]:
-            log("queue-approved", {"id": i}, detail="the owner approved in the dialog")
-        for i in done["rejected"]:
-            log("queue-rejected", {"id": i}, detail="the owner rejected in the dialog")
-        print(json.dumps(done))
-        return 0
-    tool, text, language = payload.get("tool"), payload.get("text"), payload.get("language")
-    if tool not in ("bash", "eval") or not isinstance(text, str) or not (language is None or isinstance(language, str)):
-        print('error: queue consume needs {"tool": "bash"|"eval", "text": string, optional "language": string}', file=sys.stderr)
-        return 2
-    entry, why = consume(path, root, ad, tool, language, text)
-    if entry is not None:
-        log("queue-consumed", entry, detail="one-time approval used")
-    print(json.dumps({"consumed": entry["id"] if entry else None, "why": why}))
+    ids = [i for i in payload["ids"] if isinstance(i, int) and not isinstance(i, bool)] if isinstance(payload.get("ids"), list) else []
+    gone = remove(path, ids, [call_hash(tool, language, text)] if is_call else [])
+    for e in gone:
+        log("queue-removed", e, detail="no longer waits (answered, or held by the extension)")
+    print(json.dumps({"removed": [e["id"] for e in gone]}))
     return 0
 
 
@@ -248,7 +243,9 @@ def main(argv: list[str] | None = None) -> int:
                 "owner": ad["owner"],
                 "dialog_timeout_minutes": ad["owner_dialog"]["timeout_minutes"],
                 "queue_file": ad["queue"]["file"],
-                "protected_files": [GRANTS_NAME + ".json", ad["queue"]["file"].rsplit("/", 1)[-1]],  # file tools may not touch these
+                "queue_expiry_hours": ad["queue"]["expiry_hours"],
+                "grants_file": GRANTS_NAME + ".json",  # file tools may not touch it
+                "queue_file_name": ad["queue"]["file"].rsplit("/", 1)[-1],  # file tools may read it, not write it
             }
             print(json.dumps({"prefilter": prefilter_pattern(ad), "judge": judge_pattern(ad), "settings": settings}))
         elif a.command == "judge-rule":
@@ -310,6 +307,8 @@ def main(argv: list[str] | None = None) -> int:
         res = classify(tool, text, load_adapter(adapter_path), root, language)
     except AdapterError as exc:
         res = adapter_failure(exc)
+    if res["decision"] == "ask":
+        res["bound"] = bound_digest(text, root)  # an approval of this call holds only while these files stay as they are
     if not a.no_log:
         append_log(log_path, log_entry("classified", payload, res))
     print(json.dumps(res, ensure_ascii=False))

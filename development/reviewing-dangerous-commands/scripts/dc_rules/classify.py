@@ -11,7 +11,7 @@ from types import ModuleType
 from typing import Any
 
 from .adapter import AdapterError, DEFAULTS
-from .core import CONTEXT, DECISIONS, Finding, MARKER_GUARD_RE, QUEUE_COMMAND_RE, QUEUE_REL, QUEUE_WORD_RE, RANK, base
+from .core import CONTEXT, DECISIONS, Finding, MARKER_GUARD_RE, QUEUE_GIT_READERS, QUEUE_READERS, QUEUE_REL, QUEUE_WRITE_COMMAND_RE, RANK, base
 from .data import INLINE_CODE_RE, kafka, qdrant, sql, storage
 from .fs import code_rmtree, fs
 from .git import GIT_VALUE_FLAGS, git
@@ -19,7 +19,7 @@ from .grants import GRANTS_NAME, grantable, live_grants
 from .judge import judge_pattern
 from .kube import helm, kube
 from .pyview import python_view
-from .shell import CD_INSIDE_RE, CD_WORDS, SKIP_FIRST, _cd_folder, _cd_target, _heredocs, own_cli_text, split_segments, texts_of, tokenize, tool_word, until_operator
+from .shell import ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, SKIP_FIRST, WRAPPERS, _cd_folder, _cd_target, _heredocs, own_cli_text, split_segments, texts_of, tokenize, tool_word, until_operator
 from .unknown import unknown_tool
 
 
@@ -284,18 +284,48 @@ def strip_message_values(text: str) -> str:
     return "".join(out) + text[pos:]
 
 
-def _names_queue(text: str, ad: dict[str, Any]) -> bool:
-    """True for a text that names the approval queue file (the adapter's `queue.file`), runs a `danger_classify.py
-    queue` command other than `queue list`, or uses the `dc_rules` package together with the word queue."""
+def _queue_write(tool: str, text: str, ad: dict[str, Any]) -> bool:
+    """True for a text that may write the queue file (the adapter's `queue.file`): a `danger_classify.py queue`
+    command other than `queue list`, a code cell or code heredoc that names the file, or a shell command that names
+    it and is not a plain reader (`cat`, `grep`, `jq`, `git add|diff|commit` ..., with no redirection into it).
+    Reading, staging and searching pass: the file is a report of what waits, it approves nothing."""
+    words = re.sub(r"[\"',\[\]()]", " ", re.sub(r"\\\r?\n", " ", text))
+    if QUEUE_WRITE_COMMAND_RE.search(words):
+        return True
     queue = ad.get("queue") if isinstance(ad, dict) else None
-    name = Path(queue["file"] if isinstance(queue, dict) and isinstance(queue.get("file"), str) else QUEUE_REL).name.lower()
-    low = text.lower()
-    return name in low or QUEUE_COMMAND_RE.search(text) is not None or ("dc_rules" in low and QUEUE_WORD_RE.search(text) is not None)
+    name = (queue["file"] if isinstance(queue, dict) and isinstance(queue.get("file"), str) else QUEUE_REL).rsplit("/", 1)[-1].lower()
+    if name not in text.lower():
+        return False
+    if tool != "bash":
+        return True  # code that names the file may write it; `queue list` or a shell reader shows it
+    kept, bodies = _heredocs(text)
+    if any(name in body.lower() for body, _view in bodies):
+        return True
+    into = re.compile(r">\s*[\"']?[^\s\"'|;&]*" + re.escape(name))
+    for seg in split_segments(kept):
+        low = seg.lower()
+        if name not in low:
+            continue
+        toks = tokenize(seg)
+        if own_cli_text(toks):
+            continue  # a sample text handed to explain or classify
+        if into.search(low):
+            return True
+        while toks and (base(toks[0]) in WRAPPERS or ASSIGN_RE.fullmatch(toks[0]) or toks[0].startswith("-") or toks[0].isdigit()):
+            toks = toks[1:]
+        first = base(toks[0]) if toks else ""
+        if first == "git":
+            sub = next((t for t in toks[1:] if not t.startswith("-")), "")
+            if sub not in QUEUE_GIT_READERS:
+                return True
+        elif first not in QUEUE_READERS:
+            return True
+    return False
 
 
 QUEUE_BLOCK = Finding(
     "block", "queue-file",
-    "the owner's approval queue is written by the danger-review extension only, and approved only in its dialog; a command or code may not name, run a write command of, or change it. `danger_classify.py queue list` shows what waits",
+    "the queue file is a report written by the danger-review extension only; it may be read (`danger_classify.py queue list`, cat, grep), but a command that may write it, and every queue command but `queue list`, is refused. Changing it approves nothing: approvals live in the extension's memory",
     "",
 )
 
@@ -304,7 +334,7 @@ def analyse(tool: str, text: str, ad: dict[str, Any], root: Path, language: str 
     if MARKER_GUARD_RE.match(text):
         return [Finding("block", "approval-marker", "a first line that starts with `danger-review:` (owner-approved, reviewed, context) is added by the danger-review extension; a call may not carry it. Remove that line and run the command again", "")]
     names_grants = GRANTS_NAME in text.lower()
-    names_queue = _names_queue(text, ad)
+    writes_queue = _queue_write(tool, text, ad)
     if tool == "eval":
         m = LOAD_RE.fullmatch(text)
         if m:  # `%load file` runs the file: review its code
@@ -316,7 +346,7 @@ def analyse(tool: str, text: str, ad: dict[str, Any], root: Path, language: str 
                 text = full.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
                 return [Finding("ask", "eval-load-unreadable", f"%load of {p.as_posix()}, which the reviewer cannot read ({type(exc).__name__})", p.as_posix())]
-    if names_queue or _names_queue(text, ad):
+    if writes_queue or _queue_write(tool, text, ad):
         return [QUEUE_BLOCK]
     if names_grants or GRANTS_NAME in text.lower():
         return [Finding("block", "grants-file", "the owner's grants file is written by the danger-review extension only; a command or code may not name, read or change it. Remove it from the call", "")]
