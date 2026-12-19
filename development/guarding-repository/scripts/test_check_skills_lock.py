@@ -232,6 +232,61 @@ class SkillsLockTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertEqual(r.stdout.split(), [".agents/skills/alpha", ".agents/skills/beta", ".claude/skills/alpha"])
 
+    # ---- harness facts come from the lock, with the built-in omp folder only for a pin that has none
+
+    def fake_facts(self, folder: str, link_allowed: bool = False, primary: bool = True) -> dict:
+        return {"fake": {"name": "Fake", "primary": primary, "skills": {"project": folder, "user": "~/.fake/skills", "link_allowed": link_allowed}}}
+
+    def write_with_facts(self, harnesses: dict, skills: dict) -> None:
+        self.lock.parent.mkdir(parents=True, exist_ok=True)
+        self.lock.write_text(json.dumps({"harnesses": harnesses, "skills": skills}), encoding="utf-8")
+
+    def test_the_folder_of_an_entry_without_targets_is_the_primary_harnesses_folder_from_the_lock(self) -> None:
+        copy = self.root / ".fake" / "skills" / "alpha"
+        copy.mkdir(parents=True)
+        (copy / "SKILL.md").write_bytes(b"# skill\n")
+        self.write_with_facts(self.fake_facts(".fake/skills"), {"alpha": {"sha256": csl.tree_hash(copy)}})
+        r = self.run_check()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("older than v0.6.0", r.stdout)
+        (copy / "SKILL.md").write_bytes(b"# edited\n")
+        r = self.run_check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("alpha: content differs from the lock in .fake/skills", r.stdout)
+        self.assertEqual(self.run_check("--list-pinned").stdout.split(), [".fake/skills/alpha"])
+
+    def test_a_pin_older_than_the_facts_uses_the_built_in_folder_and_says_so(self) -> None:
+        self.skill("alpha")
+        self.pinned("alpha")
+        r = self.run_check()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("a pin older than v0.6.0", r.stdout)
+        listed = self.run_check("--list-pinned")
+        self.assertEqual(listed.stdout.split(), [".agents/skills/alpha"])  # the note does not pollute the exclude list
+        self.assertIn("a pin older than v0.6.0", listed.stderr)
+
+    def test_an_entry_without_targets_and_no_primary_harness_in_the_lock_is_a_failure_not_a_guess(self) -> None:
+        self.write_with_facts(self.fake_facts(".fake/skills", primary=False), {"alpha": {"sha256": "0" * 64}})
+        r = self.run_check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no primary harness", r.stdout)
+
+    def test_only_a_folder_the_facts_allow_to_be_a_link_may_be_one(self) -> None:
+        shared = self.root.parent / (self.root.name + "-shared-facts")
+        self.addCleanup(shutil.rmtree, str(shared), True)
+        make_link(self.skills, shared)
+        (shared / "alpha").mkdir()
+        (shared / "alpha" / "SKILL.md").write_bytes(b"# skill\n")
+        entry = {"sha256": csl.tree_hash(shared / "alpha"), "targets": {"fake": {"dest": ".agents/skills", "sha256": csl.tree_hash(shared / "alpha")}}}
+        facts = self.fake_facts(".agents/skills", link_allowed=True)
+        self.write_with_facts(facts, {"alpha": entry})
+        self.assertEqual(self.run_check().returncode, 0)
+        facts["fake"]["skills"]["link_allowed"] = False
+        self.write_with_facts(facts, {"alpha": entry})
+        r = self.run_check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unsafe destination", r.stdout)
+
     def test_default_project_is_cwd(self) -> None:
         self.skill("alpha")
         self.pinned("alpha")

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -168,6 +169,69 @@ class Build(Project):
         self.assertIn("a link to AGENTS.md", out)
         self.assertEqual((self.root / "AGENTS.md").read_text(encoding="utf-8"), "# rules\n")  # not rewritten through the link
         self.assertEqual(self.check()[0], 0)
+
+
+class LockFacts(Project):
+    """The file name, the import syntax and the folders not searched come from the lock's harness facts."""
+
+    def record(self, **harnesses: dict) -> None:
+        self.write(".agents/skills.lock.json", json.dumps({"harnesses": harnesses, "skills": {}}))
+
+    def facts(self, file: str, syntax: str, generate: str = "import-only", folder: str = ".fake/skills") -> dict:
+        return {"skills": {"project": folder}, "instructions": {"file": file, "generate": generate, "import": {"syntax": syntax, "max_depth": 4}}}
+
+    def test_a_recorded_harness_gets_its_own_file_name_and_import_syntax(self):
+        self.record(claude=self.facts("CLAUDE.md", "@{path}"), fake=self.facts("FAKE.md", "&{path}"))
+        self.write(".fake/skills/x/AGENTS.md", "# pinned, never searched\n")
+        code, out, err = self.run_cli("build", "--harness", "fake", str(self.root))
+        self.assertEqual((code, err), (0, ""))
+        banner = GENERATED.decode("utf-8").split("\n")[0]
+        self.assertEqual((self.root / "FAKE.md").read_bytes(), (banner + "\n&AGENTS.md\n").encode("utf-8"))
+        self.assertEqual((self.root / "api" / "FAKE.md").read_bytes(), (banner + "\n&AGENTS.md\n").encode("utf-8"))
+        self.assertFalse((self.root / "CLAUDE.md").exists())
+        self.assertFalse((self.root / ".fake" / "skills" / "x" / "FAKE.md").exists())
+        self.assertEqual(self.run_cli("check", "--harness", "fake", str(self.root))[0], 0)
+        self.assertEqual(self.run_cli("check", str(self.root))[0], 1)  # claude is recorded too, and its files are missing
+
+    def test_a_hand_written_file_counts_only_with_the_recorded_syntax(self):
+        self.record(fake=self.facts("FAKE.md", "&{path}"))
+        self.write("FAKE.md", "&AGENTS.md\nmore\n")
+        self.write("api/FAKE.md", "@AGENTS.md\nmore\n")
+        code, out, err = self.run_cli("check", "--harness", "fake", str(self.root))
+        self.assertEqual(code, 1)
+        self.assertIn("api", out)
+        self.assertIn("`&AGENTS.md` import", out)
+        self.assertIn("(hand-written, imports AGENTS.md)", out)
+
+    def test_a_harness_the_lock_does_not_record_is_refused_and_nothing_is_written(self):
+        self.record(omp=self.facts("AGENTS.md", "@{path}", generate="none", folder=".agents/skills"))
+        code, out, err = self.build()
+        self.assertEqual(code, 2)
+        self.assertIn("records omp but not 'claude'", err)
+        self.assertIn("install.py project --agent claude", err)
+        self.assertFalse((self.root / "CLAUDE.md").exists())
+
+    def test_a_harness_that_reads_agents_md_itself_needs_no_generated_file(self):
+        self.record(omp=self.facts("AGENTS.md", "@{path}", generate="none", folder=".agents/skills"))
+        code, out, err = self.run_cli("build", "--harness", "omp", str(self.root))
+        self.assertEqual(code, 2)
+        self.assertIn("needs no generated instruction file", err)
+
+    def test_without_harness_facts_the_built_in_claude_code_ones_are_used_and_the_output_says_so(self):
+        self.write(".agents/skills.lock.json", json.dumps({"skills": {}}))  # a pin older than v0.6.0
+        code, out, err = self.build()
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("a pin older than v0.6.0", out)
+        self.assertEqual((self.root / "CLAUDE.md").read_bytes(), GENERATED)
+        code, out, err = self.run_cli("build", "--harness", "fake", str(self.root))
+        self.assertEqual(code, 2)
+        self.assertIn("only 'claude' is known", err)
+
+    def test_the_lock_is_found_above_the_folder_given(self):
+        self.record(fake=self.facts("FAKE.md", "&{path}"))
+        code, out, err = self.run_cli("build", "--harness", "fake", str(self.root / "api"))
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue((self.root / "api" / "FAKE.md").is_file())
 
 
 class Check(Project):

@@ -4,6 +4,14 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- install: `scripts/harnesses.json`, the harness registry: per harness its skills folders, instruction file, import syntax and hops, native AGENTS.md support, always-loaded file and size cap, minimum version, rules folder and dated sources (omp and Claude Code). `install.py` reads `--agent` and every folder from it, adds `--<id>-target`, and writes `registry` (version, sha256) and the `harnesses` facts of every recorded target into the lock. `validate.py` checks the registry. A third harness needs only an entry; `scripts/test_harness_registry.py` shows it with a made-up one.
+- guarding-repository: `check_targets.py`, the compile validator: from the lock alone it regenerates what each target must be and fails on a stale, edited or missing skill copy or import-only instruction file (only banner and import), a file over its harness's size cap and, with `--registry`, lock facts edited by hand; it warns about a same-named user-level skill with another hash. Example pre-commit entry `skill-targets`; `run_checks.py` runs it on a temporary pin.
+
+### Changed
+- install: `--agent` takes registry ids, comma-separated, or `all`; `both` is gone (use `all` or `omp,claude`). A lock without `harnesses` (v0.4.0, v0.5.x) is read as before.
+- guarding-repository, writing-agents-md: `check_skills_lock.py`, `compile_claude_md.py` (`--harness`, `--root`) and `check_instructions_size.py` read folders, file names, import syntax and size caps from the lock's `harnesses`; the built-in omp and Claude Code figures remain only for a lock without them, and the output says so. INSTALL.md section 7 covers every registry harness.
+
 ## [0.5.1] - 2026-12-19
 
 ### Fixed

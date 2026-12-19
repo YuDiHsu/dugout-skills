@@ -13,9 +13,16 @@ Usage:
                              [--chain-max-lines N] [--chain-max-bytes N]
 PATH is an instruction file or a folder searched for files named AGENTS.md (default: the root folder; .git,
 node_modules, .venv, venv, __pycache__ and .tox are skipped). --root is the project root where the chain starts
-(default: the current folder). Caps: --max-lines per file (default 200, the figure Claude Code's memory
-documentation gives per CLAUDE.md file), --max-bytes per file (default off), --chain-max-lines and --chain-max-bytes
-for the whole chain (default off); set them to the smallest cap among the harnesses the project targets.
+(default: the current folder). Caps: --max-lines and --max-bytes per file, --chain-max-lines and --chain-max-bytes for
+the whole chain (default off).
+
+Defaults come from the project's lock, `<root>/.agents/skills.lock.json`, section `harnesses` (the facts `install.py`
+copied from its registry): --max-lines and --max-bytes default to the smallest `always_loaded` cap among the recorded
+harnesses whose instruction file only imports AGENTS.md (`generate: import-only`), because that file loads AGENTS.md
+with it (200 lines for Claude Code); the import syntax and the hop limit are the recorded harnesses' too (the
+deepest limit). A harness that reads AGENTS.md itself adds no cap. A lock with no `harnesses` section (a pin older
+than v0.6.0) and no lock at all use the built-in Claude Code figures (200 lines per file, `@path` imports, four hops),
+and the output says so. An explicit option always wins.
 
 Exit status: 0 every file and chain is within the caps, 1 a cap is exceeded, 2 usage error (no file found, a path
 outside --root, a cap below 1).
@@ -24,24 +31,80 @@ outside --root, a cap below 1).
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-DEFAULT_MAX_LINES = 200
-INSTRUCTION_NAME = "AGENTS.md"
+INSTRUCTION_NAME = "AGENTS.md"  # the hand-written source (PRINCIPLES §2.5), not a harness fact
+LOCK_REL = ".agents/skills.lock.json"  # where a project's lock lives; found before any harness fact is known
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".tox"}
-MAX_IMPORT_DEPTH = 4
 FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 CODE_SPAN_RE = re.compile(r"`[^`\n]*`")
-IMPORT_RE = re.compile(r"(?<![\w@`])@(\S+)")
 TRAILING_PUNCT = ".,;:!?)]}\"'"
 
 
 class UsageError(Exception):
     """Bad arguments or paths (exit 2)."""
+
+
+def import_pattern(syntax: str) -> "re.Pattern[str]":
+    """The regex for an import written `prefix{path}`: the prefix not glued to a word, a backtick or itself."""
+    prefix = syntax[: -len("{path}")]
+    return re.compile(r"(?<![\w`" + re.escape(prefix[-1]) + r"])" + re.escape(prefix) + r"(\S+)")
+
+
+class Rules(NamedTuple):
+    """What a loaded chain follows and where a file is capped, from the lock or the built-in Claude Code figures."""
+
+    patterns: Tuple["re.Pattern[str]", ...]
+    max_depth: int
+    max_lines: Optional[int]
+    max_bytes: Optional[int]
+    note: str
+
+
+# Built-in Claude Code figures (its memory documentation: under 200 lines per CLAUDE.md, imports four hops deep, `@path`):
+# used only when the project has no lock or a lock with no `harnesses` section (a pin older than v0.6.0).
+FALLBACK = Rules((import_pattern("@{path}"),), 4, 200, None, "note: no harness facts in the lock (no lock, or a pin older than v0.6.0); using the built-in Claude Code figures: 200 lines per file, @path imports, four hops")
+
+
+def rules_from_lock(root: Path) -> Rules:
+    """The caps and import rules of the project at `root` from its lock; FALLBACK when the lock has no harness facts."""
+    lock_path = root / LOCK_REL
+    records = None
+    if lock_path.is_file():
+        try:
+            records = json.loads(lock_path.read_text(encoding="utf-8")).get("harnesses")
+        except (OSError, ValueError, AttributeError):
+            raise UsageError(f"cannot read {lock_path}; fix or delete it")
+    if not isinstance(records, dict) or not records:
+        return FALLBACK
+    patterns: Dict[str, "re.Pattern[str]"] = {}
+    depth = 1
+    lines: List[int] = []
+    sizes: List[int] = []
+    capped: List[str] = []
+    for hid, record in sorted(records.items()):
+        ins = record.get("instructions") if isinstance(record, dict) and isinstance(record.get("instructions"), dict) else {}
+        imp = ins.get("import") if isinstance(ins.get("import"), dict) else {}
+        syntax, hops = imp.get("syntax"), imp.get("max_depth")
+        if isinstance(syntax, str) and syntax.endswith("{path}") and len(syntax) > len("{path}"):
+            patterns[syntax] = import_pattern(syntax)
+        if isinstance(hops, int) and not isinstance(hops, bool) and hops >= 1:
+            depth = max(depth, hops)
+        loaded = record.get("always_loaded") if isinstance(record, dict) and isinstance(record.get("always_loaded"), dict) else {}
+        if ins.get("generate") == "import-only":  # the file that imports AGENTS.md loads it, so its cap binds AGENTS.md
+            for key, bucket in (("max_lines", lines), ("max_bytes", sizes)):
+                if isinstance(loaded.get(key), int) and not isinstance(loaded.get(key), bool) and loaded[key] >= 1:
+                    bucket.append(loaded[key])
+                    capped.append(f"{hid} {loaded[key]} {key[4:]}")
+    if not patterns:
+        raise UsageError("the lock's harness facts name no import syntax (instructions.import.syntax); re-pin with install.py project --force")
+    note = "note: caps and imports from the lock's harness facts" + (f" ({', '.join(capped)})" if capped else ": no recorded harness caps AGENTS.md, so only explicit options apply")
+    return Rules(tuple(patterns.values()), depth, min(lines) if lines else None, min(sizes) if sizes else None, note)
 
 
 def count_lines(data: bytes) -> int:
@@ -50,8 +113,8 @@ def count_lines(data: bytes) -> int:
     return data.count(b"\n") + (0 if data.endswith(b"\n") else 1)
 
 
-def import_targets(text: str, source: Path) -> List[Path]:
-    """Files named by `@path` imports in text, resolved against the importing file, existing files only."""
+def import_targets(text: str, source: Path, rules: Rules = FALLBACK) -> List[Path]:
+    """Files named by imports in text (`@path` for Claude Code and omp), resolved against the importing file, existing files only."""
     found: List[Path] = []
     fence: Optional[str] = None
     for line in text.splitlines():
@@ -65,15 +128,17 @@ def import_targets(text: str, source: Path) -> List[Path]:
             continue
         if fence is not None:
             continue
-        for m in IMPORT_RE.finditer(CODE_SPAN_RE.sub("", line)):
-            raw = m.group(1).replace("\\ ", " ").rstrip(TRAILING_PUNCT)
-            if not raw:
-                continue
-            target = Path(os.path.expanduser(raw))
-            if not target.is_absolute():
-                target = source.parent / target
-            if target.is_file():
-                found.append(target.resolve())
+        text_line = CODE_SPAN_RE.sub("", line)
+        for pattern in rules.patterns:
+            for m in pattern.finditer(text_line):
+                raw = m.group(1).replace("\\ ", " ").rstrip(TRAILING_PUNCT)
+                if not raw:
+                    continue
+                target = Path(os.path.expanduser(raw))
+                if not target.is_absolute():
+                    target = source.parent / target
+                if target.is_file():
+                    found.append(target.resolve())
     return found
 
 
@@ -84,7 +149,7 @@ def read_file(path: Path) -> bytes:
         raise UsageError(f"cannot read {path}: {exc}")
 
 
-def collect(path: Path, cache: Dict[Path, bytes], seen: set, depth: int = 0) -> List[Path]:
+def collect(path: Path, cache: Dict[Path, bytes], seen: set, depth: int = 0, rules: Rules = FALLBACK) -> List[Path]:
     """The file itself plus its imports, depth first, each file once."""
     path = path.resolve()
     if path in seen:
@@ -92,10 +157,10 @@ def collect(path: Path, cache: Dict[Path, bytes], seen: set, depth: int = 0) -> 
     seen.add(path)
     data = cache.setdefault(path, read_file(path))
     files = [path]
-    if depth < MAX_IMPORT_DEPTH:
+    if depth < rules.max_depth:
         text = data.decode("utf-8-sig", errors="replace")
-        for target in import_targets(text, path):
-            files.extend(collect(target, cache, seen, depth + 1))
+        for target in import_targets(text, path, rules):
+            files.extend(collect(target, cache, seen, depth + 1, rules))
     return files
 
 
@@ -117,7 +182,7 @@ def discover(paths: Sequence[Path]) -> List[Path]:
     return unique
 
 
-def chain_of(file: Path, root: Path, cache: Dict[Path, bytes]) -> List[Path]:
+def chain_of(file: Path, root: Path, cache: Dict[Path, bytes], rules: Rules = FALLBACK) -> List[Path]:
     """AGENTS.md files from root down to the folder of file (file included), with their imports."""
     try:
         rel = file.parent.relative_to(root)
@@ -131,9 +196,9 @@ def chain_of(file: Path, root: Path, cache: Dict[Path, bytes]) -> List[Path]:
     for folder in folders:
         candidate = folder / INSTRUCTION_NAME
         if candidate.is_file():
-            members.extend(collect(candidate, cache, seen))
+            members.extend(collect(candidate, cache, seen, 0, rules))
     if file not in seen:
-        members.extend(collect(file, cache, seen))
+        members.extend(collect(file, cache, seen, 0, rules))
     return members
 
 
@@ -157,15 +222,19 @@ def run(args: argparse.Namespace) -> int:
     if not root.is_dir():
         raise UsageError(f"--root {args.root} is not a folder")
     files = discover([Path(p) for p in (args.paths or [str(root)])])
+    rules = rules_from_lock(root)
+    max_lines = args.max_lines if args.max_lines is not None else rules.max_lines
+    max_bytes = args.max_bytes if args.max_bytes is not None else rules.max_bytes
+    print(rules.note)
     cache: Dict[Path, bytes] = {}
     failed = 0
     for file in files:
         data = cache.setdefault(file, read_file(file))
         lines, size = count_lines(data), len(data)
-        bad = over(lines, args.max_lines) or over(size, args.max_bytes)
+        bad = over(lines, max_lines) or over(size, max_bytes)
         failed += bad
-        print(f"{'OVER' if bad else 'ok  '} {show(file, root)}: lines {fmt(lines, args.max_lines)}, bytes {fmt(size, args.max_bytes)}")
-        chain = chain_of(file, root, cache)
+        print(f"{'OVER' if bad else 'ok  '} {show(file, root)}: lines {fmt(lines, max_lines)}, bytes {fmt(size, max_bytes)}")
+        chain = chain_of(file, root, cache, rules)
         total_lines = sum(count_lines(cache[c]) for c in chain)
         total_bytes = sum(len(cache[c]) for c in chain)
         bad = over(total_lines, args.chain_max_lines) or over(total_bytes, args.chain_max_bytes)
@@ -199,8 +268,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("paths", nargs="*", help="instruction files or folders to search (default: --root)")
     parser.add_argument("--root", default=".", help="project root where the loaded chain starts (default: current folder)")
-    parser.add_argument("--max-lines", type=positive_int, default=DEFAULT_MAX_LINES, help=f"per-file line cap (default {DEFAULT_MAX_LINES})")
-    parser.add_argument("--max-bytes", type=positive_int, default=None, help="per-file byte cap (default: off)")
+    parser.add_argument("--max-lines", type=positive_int, default=None, help="per-file line cap (default: the smallest cap of the lock's import-only harnesses, 200 without harness facts)")
+    parser.add_argument("--max-bytes", type=positive_int, default=None, help="per-file byte cap (default: the lock's, else off)")
     parser.add_argument("--chain-max-lines", type=positive_int, default=None, help="cap on the lines of a whole loaded chain (default: off)")
     parser.add_argument("--chain-max-bytes", type=positive_int, default=None, help="cap on the bytes of a whole loaded chain (default: off)")
     return parser

@@ -4,6 +4,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -302,6 +303,20 @@ class ValidateEndToEnd(unittest.TestCase):
         r = self.run_validate()
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("'tool.py' is also vendored by cat/", r.stderr)
+
+
+class RegistryCheck(unittest.TestCase):
+    def test_the_registry_next_to_install_py_is_validated_and_a_broken_one_is_reported(self):
+        self.assertEqual(validate.check_registry_file(), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "harnesses.json"
+            for text, message in (("not json", "not valid JSON"), ('{"version": 1, "harnesses": {}}', "non-empty object")):
+                bad.write_text(text, encoding="utf-8")
+                with mock.patch.object(validate.install, "REGISTRY", bad):
+                    found = validate.check_registry_file()
+                self.assertTrue(any(message in p for p in found), found)
+            with mock.patch.object(validate.install, "REGISTRY", Path(tmp) / "missing.json"):
+                self.assertIn("is missing", validate.check_registry_file()[0])
 
 
 if __name__ == "__main__":

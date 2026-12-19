@@ -5,7 +5,9 @@ Stages, in order (`--only` picks some):
   compile   byte-compile every *.py under the root in memory, so syntax newer than the running Python fails
   checks    scripts/validate.py, scripts/check_triggers.py, scripts/check_sources.py (structure only),
             the changelog/roadmap lint and the docs lint of this repository's own documents
-  installs  scripts/install.py dry runs into temporary folders (user level and project level)
+  installs  scripts/install.py dry runs into temporary folders (user level and project level), and one real pin of every
+            skill for every harness of scripts/harnesses.json into a temporary project, followed by
+            compile_claude_md.py build and check_targets.py (the generated targets of a project are fresh)
   tests     every `**/scripts/test_*.py` found under the root, one interpreter per file; a failing file
             fails the run and is named in the summary
 
@@ -117,12 +119,36 @@ def installs_step(root: Path, kind: str) -> Result:
     script = str(root / "scripts" / "install.py")
     with tempfile.TemporaryDirectory() as tmp:
         if kind == "user":
-            argv = [sys.executable, script, "user", "--dry-run", "--agent", "both", "--target", str(Path(tmp) / "skills"), "--claude-target", str(Path(tmp) / "claude-skills")]
+            argv = [sys.executable, script, "user", "--dry-run", "--agent", "all", "--target", str(Path(tmp) / "skills"), "--claude-target", str(Path(tmp) / "claude-skills")]
+        elif kind == "targets":
+            return targets_step(root, script, Path(tmp))
         else:
             project = Path(tmp) / "project"
             project.mkdir()
-            argv = [sys.executable, script, "project", str(project), "--dry-run", "--allow-uncommitted", "--agent", "both"]
+            argv = [sys.executable, script, "project", str(project), "--dry-run", "--allow-uncommitted", "--agent", "all"]
         return run_process(argv, root)
+
+
+def targets_step(root: Path, script: str, tmp: Path) -> Result:
+    """Pin every skill for every harness into a temporary project, generate its instruction files and check every target."""
+    project, home = tmp / "project", tmp / "home"
+    project.mkdir()
+    home.mkdir()
+    (project / "AGENTS.md").write_bytes(b"# Rules\n- one rule\n")
+    compile_md = str(root / "development" / "writing-agents-md" / "scripts" / "compile_claude_md.py")
+    check = str(root / "development" / "guarding-repository" / "scripts" / "check_targets.py")
+    registry = str(root / "scripts" / "harnesses.json")
+    output = []
+    for argv in (
+        [sys.executable, script, "project", str(project), "--allow-uncommitted", "--agent", "all"],
+        [sys.executable, compile_md, "build", str(project)],
+        [sys.executable, check, "--project", str(project), "--home", str(home), "--registry", registry],
+    ):
+        ok, out = run_process(argv, root)
+        output.append(out)
+        if not ok:
+            return False, "\n".join(output)
+    return True, "\n".join(output)
 
 
 def child_env(strict_encoding: bool) -> dict:
@@ -183,6 +209,7 @@ def build_steps(root: Path, stages: List[str], selected: bool = False, jobs: int
     if "installs" in stages:
         for kind in ("user", "project"):
             steps.append(("installs", f"install.py {kind} --dry-run", lambda k=kind: installs_step(root, k)))
+        steps.append(("installs", "install.py project, compile_claude_md.py, check_targets.py", lambda: installs_step(root, "targets")))
     if "tests" in stages and selected and all(importlib.util.find_spec(m) is not None for m in ("pytest", "coverage")):
         tests = discover_recorded_tests(root)
         steps.append(("tests", "selected tests (recorded)", lambda: selected_tests_step(root, tests, jobs, strict)))
