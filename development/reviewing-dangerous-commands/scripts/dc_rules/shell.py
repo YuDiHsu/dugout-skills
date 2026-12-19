@@ -235,16 +235,18 @@ def without_redirects(raws: list[str]) -> list[str]:
     return out
 
 
-def tokenize(s: str, argv: bool = False) -> list[str]:
-    """The words of s with quotes removed. argv: without redirections and their targets, for the arguments of a command."""
+def tokenize(s: str, argv: bool = False, keep_empty: bool = False) -> list[str]:
+    """The words of s with quotes removed. argv: without redirections and their targets, for the arguments of a command.
+    keep_empty: a quoted empty word (`""`) stays as an empty string, which it is as an argument."""
     out = []
     raws = [m.group(0) for m in TOK_RE.finditer(s)]
     for t in without_redirects(raws) if argv else raws:
+        raw_t = t
         if len(t) >= 2 and t[0] == t[-1] and t[0] in "\"'":
             t = t[1:-1]
         else:
             t = t.strip("\"'(),;`")
-        if t:
+        if t or (keep_empty and argv and raw_t in ("\"\"", "''")):
             out.append(t)
     return out
 

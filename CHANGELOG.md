@@ -4,7 +4,14 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-19
+
+### Added
+- reviewing-dangerous-commands: adapter keys `git.own_branches_only` (default `false`) and `git.owner_emails` (the owner's author emails, case-insensitive; repository config is never read, an agent can write it). When `own_branches_only` is `true`, a merged branch is deleted without a question only if its tip and every commit it brought into the protected branch have an author email in `owner_emails`; another or empty author, an empty list or a failed git question keeps the judge. See `references/rules.md`, Git.
+
 ### Fixed
+- reviewing-dangerous-commands: `git -C <path> branch -D b` and `git -C <path> push <remote> --delete b` are checked live in that repository (a relative path is taken from the tracked folder, repeated `-C` compose as git does), like `cd <path> && git ...`, so a merged branch is allowed instead of judged. An unknown folder, `--git-dir` and `--work-tree` keep the judge.
+- reviewing-dangerous-commands: `git -C ""` no longer swallows the subcommand; `update-ref` or `fetch` writing a protected local or remote-tracking ref is judged; `GIT_DIR` or `GIT_WORK_TREE` on the line makes the repository folder unknown; `branch -m a b && branch -D b` (a rename, copy or force earlier on the line) keeps the judge.
 - Release trigger eval: the documented federation rule subject was the name-only form, which GitHub's OIDC `sub` (owner and repository ids after `@`) never matches; every exchange of the first v0.8.0 run got HTTP 401 `match_subject_prefix`. The workflow header and CONTRIBUTING now give `repo:YuDiHsu@46337820/package-skills@1469611366:ref:refs/tags/v*`.
 
 ## [0.8.0] - 2026-12-19
@@ -213,7 +220,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/YuDiHsu/package-skills/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.8.0
 [0.7.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.7.0
 [0.6.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.6.0
