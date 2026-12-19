@@ -69,11 +69,16 @@ def tree_hash(folder: Path) -> str:
 
 
 def plain(text: object) -> Optional[str]:
-    """A folder text with `/` separators and no empty or `.` parts, or None when it is empty or not a text."""
+    """A folder text with `/` separators and no empty or `.` parts, or None when it is empty or not a text. A rooted
+    text (`/x`, `\\x`, `//host/x`) keeps its leading `/`, so `safe_dest` still sees and refuses it."""
     if not isinstance(text, str) or not text.strip():
         return None
-    parts = [p for p in text.strip().replace("\\", "/").split("/") if p not in ("", ".")]
-    return "/".join(parts) or None
+    slashed = text.strip().replace("\\", "/")
+    parts = [p for p in slashed.split("/") if p not in ("", ".")]
+    joined = "/".join(parts)
+    if not joined:
+        return None
+    return "/" + joined if slashed.startswith("/") else joined
 
 
 def plain_name(value: object) -> bool:
