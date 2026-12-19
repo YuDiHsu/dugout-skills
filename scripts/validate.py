@@ -233,6 +233,29 @@ def check_readme_guide(root: Path, skills: list[Path]) -> list[str]:
     return errors
 
 
+QUESTIONNAIRE = Path("development/starting-agent-ready-project/references/questionnaire.md")
+QUESTION_ROW = re.compile(r"^\| (\d+) \|", re.M)
+QUESTION_HEADING = re.compile(r"^#{3,4} Q(\d+)\b", re.M)
+
+
+def check_getting_started(root: Path) -> list[str]:
+    """GETTING-STARTED.md explains exactly the questionnaire's questions (`#### Q<n>` headings), in each language section."""
+    guide, questionnaire = root / "GETTING-STARTED.md", root / QUESTIONNAIRE
+    if not guide.is_file() or not questionnaire.is_file():
+        return []
+    want = {int(n) for n in QUESTION_ROW.findall(questionnaire.read_text(encoding="utf-8"))}
+    head, sep, english = guide.read_text(encoding="utf-8").partition("\n## English")
+    errors = []
+    if not sep:
+        errors.append("GETTING-STARTED.md: no '## English' section")
+    for label, part in (("繁體中文", head), ("English", english)):
+        found = [int(n) for n in QUESTION_HEADING.findall(part)]
+        errors += [f"GETTING-STARTED.md ({label}): lacks a '#### Q{n}' section for questionnaire question {n}" for n in sorted(want - set(found))]
+        errors += [f"GETTING-STARTED.md ({label}): '#### Q{n}' has no question {n} in {QUESTIONNAIRE.as_posix()}" for n in sorted(set(found) - want)]
+        errors += [f"GETTING-STARTED.md ({label}): '#### Q{n}' appears more than once" for n in sorted({n for n in found if found.count(n) > 1})]
+    return errors
+
+
 def check_vendor_names(root: Path, skills: list[Path]) -> list[str]:
     """Two skills may vendor into one project folder, so their vendored file names must differ."""
     owner: dict[str, str] = {}
@@ -467,6 +490,9 @@ def main() -> int:
     guide = check_readme_guide(root, skills)
     print(f"{'FAIL' if guide else 'ok  '} README.md (skill guide)")
     all_errors += guide
+    started = check_getting_started(root)
+    print(f"{'FAIL' if started else 'ok  '} GETTING-STARTED.md (questionnaire coverage)")
+    all_errors += started
     registry_problems = check_registry_file()
     print(f"{'FAIL' if registry_problems else 'ok  '} scripts/harnesses.json (harness registry)")
     all_errors += registry_problems
