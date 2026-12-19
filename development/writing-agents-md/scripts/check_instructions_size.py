@@ -16,13 +16,15 @@ node_modules, .venv, venv, __pycache__ and .tox are skipped). --root is the proj
 (default: the current folder). Caps: --max-lines and --max-bytes per file, --chain-max-lines and --chain-max-bytes for
 the whole chain (default off).
 
-Defaults come from the project's lock, `<root>/.agents/skills.lock.json`, section `harnesses` (the facts `install.py`
-copied from its registry): --max-lines and --max-bytes default to the smallest `always_loaded` cap among the recorded
-harnesses whose instruction file only imports AGENTS.md (`generate: import-only`), because that file loads AGENTS.md
-with it (200 lines for Claude Code); the import syntax and the hop limit are the recorded harnesses' too (the
-deepest limit). A harness that reads AGENTS.md itself adds no cap. A lock with no `harnesses` section (a pin older
-than v0.6.0) and no lock at all use the built-in Claude Code figures (200 lines per file, `@path` imports, four hops),
-and the output says so. An explicit option always wins.
+--max-lines defaults to 200, the house default for an instruction file (the figure Claude Code's memory documentation
+gives per CLAUDE.md file), whatever the project pins for. The project's lock, `<root>/.agents/skills.lock.json`, section
+`harnesses` (the facts `install.py` copied from its registry), can only tighten it: a recorded harness whose instruction
+file only imports AGENTS.md (`generate: import-only`) loads AGENTS.md with that file, so its `always_loaded` cap applies
+when it is smaller, and its `max_bytes` becomes the default of --max-bytes. The import syntax and the hop limit are the
+recorded harnesses' too (the deepest limit). A lock with no `harnesses` section (a pin older than v0.6.0) and no lock at
+all use the built-in figures (200 lines per file, `@path` imports, four hops), and the output says so. A lock whose
+facts are malformed (a `registry` without `harnesses`, a cap that is not a whole number, an import syntax that is not
+one word followed by `{path}`) is a usage error. An explicit option always wins.
 
 Exit status: 0 every file and chain is within the caps, 1 a cap is exceeded, 2 usage error (no file found, a path
 outside --root, a cap below 1).
@@ -66,45 +68,62 @@ class Rules(NamedTuple):
     note: str
 
 
-# Built-in Claude Code figures (its memory documentation: under 200 lines per CLAUDE.md, imports four hops deep, `@path`):
-# used only when the project has no lock or a lock with no `harnesses` section (a pin older than v0.6.0).
-FALLBACK = Rules((import_pattern("@{path}"),), 4, 200, None, "note: no harness facts in the lock (no lock, or a pin older than v0.6.0); using the built-in Claude Code figures: 200 lines per file, @path imports, four hops")
+HOUSE_MAX_LINES = 200  # the default cap of one instruction file whatever the harness; a lock can only lower it
+SYNTAX_RE = re.compile(r"[^\s{}\x00-\x1f\x7f]+\{path\}")  # an import syntax: one word, then {path}
+# Built-in figures (Claude Code's memory documentation: imports four hops deep, written `@path`): used only when the
+# project has no lock or a lock with no `harnesses` section (a pin older than v0.6.0).
+FALLBACK = Rules((import_pattern("@{path}"),), 4, HOUSE_MAX_LINES, None, f"note: no harness facts in the lock (no lock, or a pin older than v0.6.0); using the built-in figures: {HOUSE_MAX_LINES} lines per file, @path imports, four hops")
+
+
+def whole(value: object) -> bool:
+    return type(value) is int and value >= 1
 
 
 def rules_from_lock(root: Path) -> Rules:
-    """The caps and import rules of the project at `root` from its lock; FALLBACK when the lock has no harness facts."""
+    """The caps and import rules of the project at `root` from its lock; FALLBACK when the lock has no harness facts.
+    UsageError for facts that cannot be used as written (a lock can be edited by hand): never a silent default."""
     lock_path = root / LOCK_REL
-    records = None
+    lock: dict = {}
     if lock_path.is_file():
         try:
-            records = json.loads(lock_path.read_text(encoding="utf-8")).get("harnesses")
-        except (OSError, ValueError, AttributeError):
+            lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             raise UsageError(f"cannot read {lock_path}; fix or delete it")
-    if not isinstance(records, dict) or not records:
+        if not isinstance(lock, dict):
+            raise UsageError(f"{lock_path} is not a skills lock; fix or delete it")
+    repin = "re-pin with install.py project --force"
+    if "harnesses" not in lock:
+        if "registry" in lock:  # written by v0.6.0 or later, so the facts were there: not an older pin
+            raise UsageError(f"{lock_path} names a `registry` but has no `harnesses` section (removed by hand?); {repin}")
         return FALLBACK
+    records = lock["harnesses"]
+    if not isinstance(records, dict) or not records:
+        raise UsageError(f"the `harnesses` section of {lock_path} is not a non-empty object; {repin}")
     patterns: Dict[str, "re.Pattern[str]"] = {}
     depth = 1
-    lines: List[int] = []
+    lines: List[int] = [HOUSE_MAX_LINES]
     sizes: List[int] = []
     capped: List[str] = []
     for hid, record in sorted(records.items()):
-        ins = record.get("instructions") if isinstance(record, dict) and isinstance(record.get("instructions"), dict) else {}
+        if not isinstance(record, dict):
+            raise UsageError(f"harness {hid!r}: the lock's facts are not an object; {repin}")
+        ins = record.get("instructions") if isinstance(record.get("instructions"), dict) else {}
         imp = ins.get("import") if isinstance(ins.get("import"), dict) else {}
         syntax, hops = imp.get("syntax"), imp.get("max_depth")
-        if isinstance(syntax, str) and syntax.endswith("{path}") and len(syntax) > len("{path}"):
-            patterns[syntax] = import_pattern(syntax)
-        if isinstance(hops, int) and not isinstance(hops, bool) and hops >= 1:
-            depth = max(depth, hops)
-        loaded = record.get("always_loaded") if isinstance(record, dict) and isinstance(record.get("always_loaded"), dict) else {}
-        if ins.get("generate") == "import-only":  # the file that imports AGENTS.md loads it, so its cap binds AGENTS.md
-            for key, bucket in (("max_lines", lines), ("max_bytes", sizes)):
-                if isinstance(loaded.get(key), int) and not isinstance(loaded.get(key), bool) and loaded[key] >= 1:
-                    bucket.append(loaded[key])
-                    capped.append(f"{hid} {loaded[key]} {key[4:]}")
-    if not patterns:
-        raise UsageError("the lock's harness facts name no import syntax (instructions.import.syntax); re-pin with install.py project --force")
-    note = "note: caps and imports from the lock's harness facts" + (f" ({', '.join(capped)})" if capped else ": no recorded harness caps AGENTS.md, so only explicit options apply")
-    return Rules(tuple(patterns.values()), depth, min(lines) if lines else None, min(sizes) if sizes else None, note)
+        if not isinstance(syntax, str) or SYNTAX_RE.fullmatch(syntax) is None or not whole(hops):
+            raise UsageError(f"harness {hid!r}: instructions.import in the lock needs a `syntax` of one word followed by {{path}} and a whole `max_depth`; {repin}")
+        patterns[syntax] = import_pattern(syntax)
+        depth = max(depth, hops)
+        loaded = record.get("always_loaded") if isinstance(record.get("always_loaded"), dict) else {}
+        for key, bucket in (("max_lines", lines), ("max_bytes", sizes)):
+            value = loaded.get(key)
+            if value is not None and not whole(value):
+                raise UsageError(f"harness {hid!r}: always_loaded.{key} in the lock is {value!r}, not null or a whole number of at least 1; {repin}")
+            if value is not None and ins.get("generate") == "import-only":  # the file that imports AGENTS.md loads it, so its cap binds AGENTS.md
+                bucket.append(value)
+                capped.append(f"{hid} {value} {key[4:]}")
+    note = f"note: imports from the lock's harness facts; caps: {HOUSE_MAX_LINES} lines per file by default" + (f", and from the lock {', '.join(capped)} (the smallest applies)" if capped else "; no recorded harness lowers it")
+    return Rules(tuple(patterns.values()), depth, min(lines), min(sizes) if sizes else None, note)
 
 
 def count_lines(data: bytes) -> int:
@@ -268,7 +287,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("paths", nargs="*", help="instruction files or folders to search (default: --root)")
     parser.add_argument("--root", default=".", help="project root where the loaded chain starts (default: current folder)")
-    parser.add_argument("--max-lines", type=positive_int, default=None, help="per-file line cap (default: the smallest cap of the lock's import-only harnesses, 200 without harness facts)")
+    parser.add_argument("--max-lines", type=positive_int, default=None, help=f"per-file line cap (default {HOUSE_MAX_LINES}, or the smaller cap of a harness the lock records whose instruction file imports AGENTS.md)")
     parser.add_argument("--max-bytes", type=positive_int, default=None, help="per-file byte cap (default: the lock's, else off)")
     parser.add_argument("--chain-max-lines", type=positive_int, default=None, help="cap on the lines of a whole loaded chain (default: off)")
     parser.add_argument("--chain-max-bytes", type=positive_int, default=None, help="cap on the bytes of a whole loaded chain (default: off)")

@@ -20,13 +20,16 @@ Harness facts (the file name, the import syntax, the folders not searched) come 
 (default `claude`) names the harness, and any recorded harness whose facts say `generate: import-only` works the same
 way with its own file name and syntax. The harness must be recorded there, that is, pinned with `install.py project
 --agent`. A lock with no `harnesses` section (a pin older than v0.6.0) and no lock at all use the built-in Claude Code
-facts (`CLAUDE.md`, `@AGENTS.md`), and the output says so.
+facts (`CLAUDE.md`, `@AGENTS.md`), and the output says so. Facts read from a lock are held to the registry's rules,
+because a lock can be edited by hand: the file name is one plain name (no folder, `..`, drive or `:`) and never
+AGENTS.md, the import syntax is one word followed by `{path}`; anything else is a usage error and nothing is written.
 
 Commands (PATH is a folder, searched for AGENTS.md files, or one AGENTS.md; default: the current folder):
   build [PATH ...]   write the missing files; add --dry-run to only report
   check [PATH ...]   exit 1 when an AGENTS.md has no usable CLAUDE.md next to it
 Both take --harness ID and --root DIR (the project root, where the lock is read; default: the nearest folder at or
-above the first PATH that has .agents/skills.lock.json, else that PATH).
+above the first PATH that has .agents/skills.lock.json, looking no higher than the repository root, the first folder
+with `.git`, and never in the home folder, whose `.agents/skills.lock.json` is the user-level lock; else that PATH).
 
 What is already next to an AGENTS.md decides what happens:
   missing or empty                       build writes the generated file
@@ -62,6 +65,7 @@ BASE_SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".tox"
 FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 CODE_SPAN_RE = re.compile(r"`+[^`\n]*`+")
+SYNTAX_RE = re.compile(r"[^\s{}\x00-\x1f\x7f]+\{path\}")  # an import syntax: one word, then {path}
 
 CURRENT, OWN, LINKED, MISSING, EMPTY, EDITED, FOREIGN, BADLINK, NOTFILE, UNREADABLE = (
     "current", "own", "linked", "missing", "empty", "edited", "foreign", "badlink", "notfile", "unreadable")
@@ -100,16 +104,23 @@ def lock_facts(root: Path, harness: str) -> Tuple[Facts, Optional[str]]:
     """The facts of `harness` from the lock of the project at `root`, and a note to print when the built-in ones are used.
     UsageError when the lock records harnesses but not this one, or the harness needs no generated file."""
     lock_path = root / LOCK_REL
-    records = None
+    lock: dict = {}
     if lock_path.is_file():
         try:
-            records = json.loads(lock_path.read_text(encoding="utf-8")).get("harnesses")
-        except (OSError, ValueError, AttributeError):
+            lock = json.loads(lock_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             raise UsageError(f"cannot read {lock_path}; fix or delete it")
-    if not isinstance(records, dict) or not records:
+        if not isinstance(lock, dict):
+            raise UsageError(f"{lock_path} is not a skills lock; fix or delete it")
+    if "harnesses" not in lock:
+        if "registry" in lock:  # written by v0.6.0 or later, so the facts were there: not an older pin
+            raise UsageError(f"{lock_path} names a `registry` but has no `harnesses` section (removed by hand?); re-pin with install.py project --force")
         if harness != FALLBACK.harness:
             raise UsageError(f"the lock has no harness facts, so only {FALLBACK.harness!r} is known; pin with install.py project --agent {harness} to record {harness!r}")
         return FALLBACK, FALLBACK_NOTE
+    records = lock["harnesses"]
+    if not isinstance(records, dict) or not records:
+        raise UsageError(f"the `harnesses` section of {lock_path} is not a non-empty object; re-pin with install.py project --force")
     record = records.get(harness)
     if not isinstance(record, dict):
         raise UsageError(f"the lock records {', '.join(sorted(records))} but not {harness!r}; pin with install.py project --agent {harness} (the harness is declared by being a target)")
@@ -117,24 +128,43 @@ def lock_facts(root: Path, harness: str) -> Tuple[Facts, Optional[str]]:
     syntax = (ins.get("import") or {}).get("syntax") if isinstance(ins.get("import"), dict) else None
     if ins.get("generate") != "import-only":
         raise UsageError(f"harness {harness!r} needs no generated instruction file (its facts say generate: {ins.get('generate')!r})")
-    if not isinstance(ins.get("file"), str) or not isinstance(syntax, str) or not syntax.endswith("{path}") or len(syntax) == len("{path}"):
-        raise UsageError(f"the lock's facts for {harness!r} lack instructions.file or instructions.import.syntax; re-pin with install.py project --force")
+    file = ins.get("file")
+    if not plain_name(file) or str(file).lower() == AGENTS_NAME.lower():
+        raise UsageError(f"the lock's facts for {harness!r} give instructions.file {file!r}, which is not a plain file name other than AGENTS.md; nothing was written. Re-pin with install.py project --force")
+    if not isinstance(syntax, str) or SYNTAX_RE.fullmatch(syntax) is None:
+        raise UsageError(f"the lock's facts for {harness!r} give instructions.import.syntax {syntax!r}, which is not one word followed by {{path}} (such as @{{path}}); nothing was written. Re-pin with install.py project --force")
     skip: Set[str] = set(BASE_SKIP_DIRS)
     for rec in records.values():
         project = (rec.get("skills") or {}).get("project") if isinstance(rec, dict) and isinstance(rec.get("skills"), dict) else None
         if isinstance(project, str) and project.strip("/\\"):
             skip.add(project.replace("\\", "/").strip("/").split("/")[0])
-    return Facts(harness, ins["file"], syntax, frozenset(skip)), None
+    return Facts(harness, str(file), syntax, frozenset(skip)), None
 
 
-def find_root(start: Path) -> Path:
-    """The nearest folder at or above `start` that holds a lock, else `start` itself (a folder)."""
+def plain_name(value: object) -> bool:
+    """One path part and nothing else: no separator, drive, `:`, `..`, control character, leading or trailing space or
+    trailing dot."""
+    return (
+        isinstance(value, str) and bool(value) and value not in (".", "..") and value == value.strip() and not value.endswith(".")
+        and not any(c in value for c in "/\\:") and not any(ord(c) < 32 or ord(c) == 127 for c in value)
+    )
+
+
+def find_root(start: Path, home: Optional[Path] = None) -> Path:
+    """The project root for `start`: the nearest folder at or above it that holds a lock, else `start` itself (a folder).
+    The walk ends at the repository root (the first folder with `.git`) and never looks in the home folder or above it:
+    `~/.agents/skills.lock.json` is the user-level lock, which says nothing about this project."""
     start = start.resolve()
     if start.is_file():
         start = start.parent
+    home = (home or Path.home()).resolve()
     for folder in [start, *start.parents]:
+        if folder == home:
+            break
         if (folder / LOCK_REL).is_file():
             return folder
+        if (folder / ".git").exists():
+            break
     return start
 
 

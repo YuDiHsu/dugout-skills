@@ -257,7 +257,7 @@ def check_registry_file() -> list[str]:
     if not path.is_file():
         return ["scripts/harnesses.json is missing; it is the one home of per-harness facts (PRINCIPLES §2.5)"]
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = install.parse_registry(path.read_text(encoding="utf-8"))
     except ValueError as exc:
         return [f"scripts/harnesses.json is not valid JSON ({exc})"]
     return [f"scripts/harnesses.json: {p}" for p in install.check_registry(data)]

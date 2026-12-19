@@ -138,6 +138,7 @@ class FakeHarness(Tools):
         r = self.install("verify", "--target", str(target), "--fake-target", str(self.home / "elsewhere"))
         self.assertEqual(r.returncode, 1)
         self.assertIn("lock target 'fake'", r.stderr)
+        self.assertIn("pass --fake-target with the folder", r.stderr)
 
     def test_the_instruction_file_and_the_checks_follow_the_facts_in_the_lock(self) -> None:
         self.assertEqual(self.pin("--agent", "all").returncode, 0)
@@ -160,7 +161,19 @@ class FakeHarness(Tools):
         self.assertIn("lines 41/40", size.stdout)
         check = self.run_tool(TARGETS, "--project", str(self.proj), "--home", str(self.home))
         self.assertEqual(check.returncode, 1)
-        self.assertIn("FAKE.md with 1 imported file(s): 43 lines, over the 40 fake allows", check.stdout)
+        self.assertIn("FAKE.md with 1 imported file(s): 41 lines, over the 40 fake allows", check.stdout)
+        # the two checks count the same lines: what passes one at the cap passes the other
+        write(self.proj / "AGENTS.md", "".join(f"- rule {i}\n" for i in range(40)))
+        self.assertEqual(self.run_tool(SIZE, "--root", str(self.proj)).returncode, 0)
+        self.assertEqual(self.run_tool(TARGETS, "--project", str(self.proj), "--home", str(self.home)).returncode, 0)
+        # folders the build skips, at any depth, are not asked for a file by the check either
+        write(self.proj / "svc" / ".fake" / "skills" / "x" / "AGENTS.md", "- nested pinned skill\n")
+        write(self.proj / "pkg" / ".claude" / "AGENTS.md", "- harness folder\n")
+        for harness in ("fake", "claude"):
+            self.assertEqual(self.run_tool(COMPILE, "build", "--harness", harness, str(self.proj)).returncode, 0)
+        self.assertEqual(sorted(p.relative_to(self.proj).as_posix() for p in self.proj.rglob("FAKE.md")), ["FAKE.md", "api/FAKE.md"])
+        check = self.run_tool(TARGETS, "--project", str(self.proj), "--home", str(self.home))
+        self.assertEqual(check.returncode, 0, check.stdout)
         write(self.proj / "AGENTS.md", "- rule\n")
         write(self.proj / "FAKE.md", "&AGENTS.md\nedited\n")
         check = self.run_tool(TARGETS, "--project", str(self.proj), "--home", str(self.home))
@@ -190,7 +203,8 @@ class ShippedRegistry(Tools):
         ok = check()
         self.assertEqual(ok.returncode, 0, ok.stdout)
         self.assertIn("registry compared", ok.stdout)
-        # the lock's facts are the registry's: a hand edit of the lock is caught, an edit of the registry is a warning
+        # the lock's facts are the registry's: a hand edit of the lock is caught, and so is a registry file that is neither
+        # the one the lock was written from nor equal to its facts (only a clone at the lock's commit could tell which moved)
         lock_path = self.proj / ".agents" / "skills.lock.json"
         lock = self.lock()
         lock["harnesses"]["claude"]["always_loaded"]["max_lines"] = 9999
@@ -200,8 +214,10 @@ class ShippedRegistry(Tools):
         self.registry["harnesses"]["claude"]["always_loaded"]["max_lines"] = 150
         self.save_registry()
         newer = check()
-        self.assertEqual(newer.returncode, 0, newer.stdout)
-        self.assertIn("WARN harness 'claude'", newer.stdout)
+        self.assertEqual(newer.returncode, 1, newer.stdout)
+        self.assertIn("give --registry a clone", newer.stdout)
+        self.assertEqual(self.pin("--agent", "all", "--force").returncode, 0)  # a re-pin takes the new facts
+        self.assertEqual(check().returncode, 0)
         # a stale target, an edited copy, an edited instruction file
         write(self.proj / ".claude" / "skills" / "alpha" / "scripts" / "tool.py", "NAME = 'edited'\n")
         self.assertIn("alpha: content differs from the lock in .claude/skills", check().stdout)

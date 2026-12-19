@@ -6,10 +6,13 @@ records and compares it with <project>/.agents/skills.lock.json, the file writte
 `install.py project`. A lock entry with `targets` lists each copy as {harness id: {dest, sha256}}; every recorded copy is
 checked at its project-relative `dest` (a destination that is absolute, rooted, a network path or leaves the project,
 also through a link, is a failure), and an entry pinned for one harness only needs no folder of another. An entry without
-`targets` is the older form: one copy in the folder of the lock's primary harness. That folder, and which folders may be
-a link to a shared folder, come from the lock's `harnesses` section (the facts `install.py` copied from its registry).
-A lock without that section is an older pin (before v0.6.0): the built-in folder `.agents/skills` is used for it, and the
-output says so. In every folder that holds a recorded copy a skill folder that no entry lists fails, so the project's own
+`targets` is the older form: one copy in the folder of the lock's primary harness. That folder comes from the lock's
+`harnesses` section (the facts `install.py` copied from its registry) and is held to the same rules as a `dest`. A lock
+with neither `harnesses` nor `registry` is an older pin (before v0.6.0): the built-in folder `.agents/skills` is used for
+it, and the output says so. Only `.agents/skills` may be a link or junction to a shared folder (it always could), and
+only while the facts do not say otherwise: nothing in the lock can make another folder one. A lock that is malformed
+(a `registry` without `harnesses`, facts that are not objects, a skill name that is not a plain folder name, a target
+without a `sha256`) fails. In every folder that holds a recorded copy a skill folder that no entry lists fails, so the project's own
 skills in another harness's folder are not left unguarded by a broad scanner exclude: pass `--allow-unlocked FOLDER` for
 them and keep them out of the scanners' exclude lists (`--list-pinned` prints the folders to exclude). Use it as a
 pre-commit hook so a hand edit of a pinned skill is caught; change a skill upstream and re-pin instead. Whether the pin
@@ -35,6 +38,7 @@ from typing import Dict, List, NamedTuple, Optional, Set
 SKIP_NAMES = {"__pycache__", ".git", ".DS_Store", ".pytest_cache"}
 LOCK_REL = ".agents/skills.lock.json"  # where the lock lives in a project; found before any harness fact is known
 OLDER_PIN_FOLDER = ".agents/skills"  # built-in fallback, used only for a lock with no `harnesses` section (a pin older than v0.6.0)
+LINK_FOLDER = OLDER_PIN_FOLDER  # the one folder that may be a link to a shared folder; the lock can forbid that, never grant it elsewhere
 OLDER_PIN_NOTE = f"note: the lock has no `harnesses` section (a pin older than v0.6.0); using the built-in folder {OLDER_PIN_FOLDER} for entries without `targets`. Re-pin with install.py project --force to record the harness facts"
 
 
@@ -72,12 +76,35 @@ def plain(text: object) -> Optional[str]:
     return "/".join(parts) or None
 
 
-def harness_records(lock: dict) -> Optional[Dict[str, dict]]:
-    """The facts the lock records per harness, or None for an older pin that has none."""
-    found = lock.get("harnesses")
-    if isinstance(found, dict) and found:
-        return {k: v for k, v in found.items() if isinstance(v, dict)}
-    return None
+def plain_name(value: object) -> bool:
+    """A name that is one path part and nothing else: no separator, drive, `:`, `..`, control character, or a leading
+    or trailing space or trailing dot (which Windows drops, making two names one folder)."""
+    return (
+        isinstance(value, str) and bool(value) and value not in (".", "..") and value == value.strip() and not value.endswith(".")
+        and not any(c in value for c in "/\\:") and not any(ord(c) < 32 or ord(c) == 127 for c in value)
+    )
+
+
+def harness_records(lock: dict, problems: Optional[List[str]] = None) -> Optional[Dict[str, dict]]:
+    """The facts the lock records per harness, or None for an older pin (neither `harnesses` nor `registry`). A lock that
+    names a registry but has no usable facts is not an older pin: {} and a line in `problems`."""
+    problems = [] if problems is None else problems
+    if "harnesses" not in lock:
+        if "registry" not in lock:
+            return None
+        problems.append("the lock names a `registry` but has no `harnesses` section (removed by hand?); re-pin with install.py project --force")
+        return {}
+    found = lock["harnesses"]
+    if not isinstance(found, dict) or not found:
+        problems.append("the lock's `harnesses` section is not a non-empty object of harness id to facts; re-pin with install.py project --force")
+        return {}
+    out: Dict[str, dict] = {}
+    for hid, record in found.items():
+        if isinstance(record, dict):
+            out[hid] = record
+        else:
+            problems.append(f"harness {hid!r}: the lock's facts are not an object; re-pin with install.py project --force")
+    return out
 
 
 def project_folder_of(record: dict) -> Optional[str]:
@@ -98,17 +125,17 @@ def primary_of(lock: dict) -> "tuple[Optional[str], Optional[str]]":
 
 
 def link_folders(lock: dict) -> Set[str]:
-    """The project folders that may be a link or junction to a shared folder (`skills.link_allowed` in the facts)."""
+    """The project folders that may be a link or junction to a shared folder: the built-in `.agents/skills`, and with
+    harness facts only while a harness with that folder says `skills.link_allowed`. The lock can take the allowance
+    away, never give it to another folder (a hand-edited lock would otherwise certify copies outside the project)."""
     records = harness_records(lock)
     if records is None:
-        return {OLDER_PIN_FOLDER}
-    out: Set[str] = set()
+        return {LINK_FOLDER}
     for record in records.values():
         skills = record.get("skills")
-        folder = project_folder_of(record)
-        if folder and isinstance(skills, dict) and skills.get("link_allowed") is True:
-            out.add(folder)
-    return out
+        if project_folder_of(record) == LINK_FOLDER and isinstance(skills, dict) and skills.get("link_allowed") is True:
+            return {LINK_FOLDER}
+    return set()
 
 
 def safe_dest(root: Path, dest: object, links: Optional[Set[str]] = None) -> Optional[str]:
@@ -139,9 +166,13 @@ def copies_of(root: Path, name: str, entry: dict, problems: List[str], lock: Opt
     source = str(entry.get("sha256") or "")
     targets = entry.get("targets")
     if targets is None:
-        hid, folder = primary_of(lock)
-        if folder is None:
+        hid, recorded = primary_of(lock)
+        if recorded is None:
             problems.append(f"{name}: the entry has no `targets` and the lock records no primary harness, so the folder of its copy is unknown")
+            return []
+        folder = safe_dest(root, recorded, links)
+        if folder is None:
+            problems.append(f"{name}: the lock's facts give the primary harness {hid!r} an unsafe skills folder {recorded!r}")
             return []
         return [Copy(name, hid, folder, root / folder / name, source, source)]
     out: List[Copy] = []
@@ -153,7 +184,10 @@ def copies_of(root: Path, name: str, entry: dict, problems: List[str], lock: Opt
         if dest is None:
             problems.append(f"{name}: lock target {agent!r} has an unsafe destination {record.get('dest') if isinstance(record, dict) else record!r}")
             continue
-        out.append(Copy(name, agent, dest, root / dest / name, str(record.get("sha256") or ""), source))
+        digest = record.get("sha256")
+        if not isinstance(digest, str) or not digest.strip():
+            problems.append(f"{name}: lock target {agent!r} has no sha256, so its copy in {dest} cannot be checked; re-pin with install.py project --force")
+        out.append(Copy(name, agent, dest, root / dest / name, digest if isinstance(digest, str) else "", source))
     return out
 
 
@@ -175,9 +209,16 @@ def check_copies(root: Path, lock: dict, problems: List[str], allow_unlocked: Op
     """Check every recorded copy against its record and look for skill folders the lock does not list. Adds one line per
     problem to `problems`; returns the skills folder -> names pinned in it. `allow_unlocked`: None checks every folder, an
     empty set none, otherwise only the folders not in it. `hashes` False only collects the folders."""
-    primary_folder = primary_of(lock)[1]
-    pinned: Dict[str, Set[str]] = {primary_folder: set()} if primary_folder else {}
+    harness_records(lock, problems)  # a lock with unusable facts is reported once
+    primary_folder = safe_dest(root, primary_of(lock)[1], link_folders(lock))
+    # the shared folder is always looked at, as before v0.6.0: a lock that names another primary folder cannot hide a skill there
+    pinned: Dict[str, Set[str]] = {LINK_FOLDER: set()}
+    if primary_folder:
+        pinned.setdefault(primary_folder, set())
     for name, entry in sorted(lock.get("skills", {}).items()):
+        if not plain_name(name):
+            problems.append(f"lock skill name {name!r} is not a plain folder name (a `/`, `\\`, `..`, `:` or drive); remove that entry from the lock by hand")
+            continue
         for copy in copies_of(root, name, entry if isinstance(entry, dict) else {}, problems, lock):
             pinned.setdefault(copy.where, set()).add(name)
             if not hashes:
@@ -219,6 +260,8 @@ def main() -> int:
     if a.list_pinned:
         if older:
             print(OLDER_PIN_NOTE, file=sys.stderr)
+        for line in problems:
+            print(f"FAIL {line}", file=sys.stderr)
         for where, names in sorted(pinned.items()):
             for name in sorted(names):
                 print(f"{where}/{name}")

@@ -7,7 +7,8 @@ Stages, in order (`--only` picks some):
             the changelog/roadmap lint and the docs lint of this repository's own documents
   installs  scripts/install.py dry runs into temporary folders (user level and project level), and one real pin of every
             skill for every harness of scripts/harnesses.json into a temporary project, followed by
-            compile_claude_md.py build and check_targets.py (the generated targets of a project are fresh)
+            compile_claude_md.py build and check_targets.py --registry <root> (the generated targets of a project are
+            fresh and the lock's harness facts are the registry's)
   tests     every `**/scripts/test_*.py` found under the root, one interpreter per file; a failing file
             fails the run and is named in the summary
 
@@ -137,7 +138,7 @@ def targets_step(root: Path, script: str, tmp: Path) -> Result:
     (project / "AGENTS.md").write_bytes(b"# Rules\n- one rule\n")
     compile_md = str(root / "development" / "writing-agents-md" / "scripts" / "compile_claude_md.py")
     check = str(root / "development" / "guarding-repository" / "scripts" / "check_targets.py")
-    registry = str(root / "scripts" / "harnesses.json")
+    registry = str(root)  # the clone: a clean checkout is held to the registry at its commit, a dirty one to the file
     output = []
     for argv in (
         [sys.executable, script, "project", str(project), "--allow-uncommitted", "--agent", "all"],

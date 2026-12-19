@@ -14,15 +14,25 @@ must be in memory:
                           facts give, nothing else; an edited, stale or missing one fails. A hand-written file without
                           the banner is kept when it imports AGENTS.md, as compile_claude_md.py does
   size caps               each recorded harness's always-loaded file within its `max_lines` and `max_bytes`; an
-                          instruction file counts with the files it imports, as the harness loads them
-  harness facts           the facts the lock records equal the registry entry of the version the lock was written from
-                          (--registry): a hand-edited lock fails; a newer registry is only a warning to re-pin
+                          instruction file counts with the files it imports, as the harness loads them (the banner
+                          and import line of a generated file are not counted, so the figure is the one
+                          check_instructions_size.py gives for the AGENTS.md behind it)
+  harness facts           --registry CLONE: the facts the lock records equal the registry at the lock's `commit`, read
+                          from the clone with git (a hand-edited lock fails; a registry that has since changed is a
+                          warning to re-pin). --registry FILE, or a commit the clone cannot show: the facts equal the
+                          file; a difference fails, also when the lock's `registry.sha256` was edited with them
   user-level skills       a skill of the same name in a recorded harness's user folder with a different hash is a
                           warning (a pinned skill should not also exist at user level in another version)
 
 Harness facts (folders, file names, import syntax, caps) are read from the lock's `harnesses` section, never from the
-skill repository. A lock without that section is an older pin (before v0.6.0): only the skill copies are checked and the
-output says so. Use it as a pre-commit hook next to, or instead of, check_skills_lock.py.
+skill repository. A lock can be edited by hand, so every fact this check acts on is held to the registry's rules before
+it is used: a plain instruction file name that is not AGENTS.md, a one-word import prefix, caps that are whole numbers,
+an always-loaded file and skills folders inside the project (only `.agents/skills` may be a link to a shared folder), a
+user folder below the home folder; a fact that breaks one fails the check, it is never skipped or guessed. A lock with
+neither `harnesses` nor `registry` is an older pin (before v0.6.0): only the skill copies are checked and the output
+says so; a `registry` without usable `harnesses` is a failure. AGENTS.md files are looked for everywhere except, at any
+depth, `.git`, `node_modules`, virtual environments and the first folder of every recorded harness's skills path, the
+folders compile_claude_md.py does not build in. Use it as a pre-commit hook next to, or instead of, check_skills_lock.py.
 
 Exit status: 0 everything is fresh (warnings may be printed), 1 a stale, edited, missing or oversized target or a facts
 mismatch, 2 no lock file or usage error.
@@ -35,6 +45,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Dict, List, NamedTuple, Optional, Set, Tuple
@@ -49,6 +60,8 @@ FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
 CODE_SPAN_RE = re.compile(r"`+[^`\n]*`+")
 TRAILING_PUNCT = ".,;:!?)]}\"'"
+COMMIT_RE = re.compile(r"[0-9a-f]{7,64}")
+REGISTRY_IN_REPO = "scripts/harnesses.json"  # where the skill repository keeps its registry
 OLDER_PIN_NOTE = "note: the lock has no `harnesses` section (a pin older than v0.6.0), so only the skill copies are checked; re-pin with install.py project --force to record the harness facts"
 
 
@@ -64,6 +77,8 @@ class Harness(NamedTuple):
     loaded: str  # always-loaded file: a plain name (next to every AGENTS.md) or a project-relative path
     max_lines: Optional[int]
     max_bytes: Optional[int]
+    native: bool  # the harness reads AGENTS.md itself (while no file of its own exists)
+    since: Optional[str]  # the first version that does
 
 
 def dig(record: object, *keys: str) -> object:
@@ -74,11 +89,23 @@ def dig(record: object, *keys: str) -> object:
     return record
 
 
-def cap(value: object) -> Optional[int]:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else None
+def whole(value: object) -> bool:
+    return type(value) is int and value >= 1
 
 
-def read_harnesses(records: Dict[str, dict], problems: List[str]) -> List[Harness]:
+def syntax_ok(value: object) -> bool:
+    """`prefix{path}` with a prefix that is one word: no space, line break, control character or brace."""
+    return isinstance(value, str) and re.fullmatch(r"[^\s{}\x00-\x1f\x7f]+\{path\}", value) is not None
+
+
+def user_folder_ok(value: object) -> bool:
+    return isinstance(value, str) and value.startswith("~/") and all(sl.plain_name(part) for part in value[2:].split("/"))
+
+
+def read_harnesses(root: Path, records: Dict[str, dict], problems: List[str]) -> List[Harness]:
+    """The harnesses of the lock whose facts are usable. Facts this check would act on are held to the registry's rules
+    (a lock can be edited by hand): a plain instruction file name, a one-word import prefix, caps that are whole
+    numbers, an always-loaded file inside the project. Anything else is one line in `problems`, never a guess."""
     out: List[Harness] = []
     for hid, record in sorted(records.items()):
         generate = dig(record, "instructions", "generate")
@@ -86,16 +113,32 @@ def read_harnesses(records: Dict[str, dict], problems: List[str]) -> List[Harnes
         syntax = dig(record, "instructions", "import", "syntax")
         depth = dig(record, "instructions", "import", "max_depth")
         loaded = dig(record, "always_loaded", "file")
+        max_lines, max_bytes = dig(record, "always_loaded", "max_lines"), dig(record, "always_loaded", "max_bytes")
         user = dig(record, "skills", "user")
-        if generate not in ("none", "import-only") or not isinstance(file, str) or not isinstance(loaded, str):
-            problems.append(f"harness {hid!r}: the lock's facts lack instructions.generate, instructions.file or always_loaded.file; re-pin with install.py project --force")
-            continue
-        if generate == "import-only" and not (isinstance(syntax, str) and syntax.endswith("{path}") and len(syntax) > 6 and isinstance(depth, int) and not isinstance(depth, bool) and depth >= 1):
-            problems.append(f"harness {hid!r}: instructions.import needs a `syntax` such as @{{path}} and a `max_depth`; re-pin with install.py project --force")
+        native, since = dig(record, "instructions", "agents_md", "native"), dig(record, "instructions", "agents_md", "since")
+        bad: List[str] = []
+        if generate not in ("none", "import-only"):
+            bad.append("instructions.generate is not none or import-only")
+        if not sl.plain_name(file):
+            bad.append("instructions.file is not a plain file name")
+        elif generate == "import-only" and str(file).lower() == AGENTS_NAME.lower():
+            bad.append("instructions.file of an import-only harness cannot be AGENTS.md")
+        if generate == "import-only" and not (syntax_ok(syntax) and whole(depth)):
+            bad.append("instructions.import needs a one-word `syntax` such as @{path} and a whole `max_depth`")
+        if not (sl.plain_name(loaded) or sl.safe_dest(root, loaded) is not None):
+            bad.append("always_loaded.file is not a file path inside the project")
+        if not all(v is None or whole(v) for v in (max_lines, max_bytes)):
+            bad.append("always_loaded.max_lines and max_bytes are null or a whole number of at least 1")
+        if user is not None and not user_folder_ok(user):
+            bad.append("skills.user is not a folder written ~/...")
+        if native not in (None, True, False) or not (since is None or isinstance(since, str)):
+            bad.append("instructions.agents_md is not {native: true|false, since: version or null}")
+        if bad:
+            problems.append(f"harness {hid!r}: the lock's facts are unusable ({'; '.join(bad)}); re-pin with install.py project --force")
             continue
         out.append(Harness(
-            hid, user if isinstance(user, str) else None, str(generate), file, syntax if isinstance(syntax, str) else "", depth if isinstance(depth, int) else 1,
-            loaded, cap(dig(record, "always_loaded", "max_lines")), cap(dig(record, "always_loaded", "max_bytes")),
+            hid, user if isinstance(user, str) else None, str(generate), str(file), syntax if isinstance(syntax, str) else "", depth if whole(depth) else 1,
+            str(loaded).replace("\\", "/"), max_lines if whole(max_lines) else None, max_bytes if whole(max_bytes) else None, native is True, since if isinstance(since, str) else None,
         ))
     return out
 
@@ -182,9 +225,10 @@ def imports_agents(h: Harness, text: str) -> bool:
 
 
 def agents_files(root: Path, skip: Set[str]) -> List[Path]:
+    """Every AGENTS.md below the root, skipping at any depth the folders compile_claude_md.py skips when it builds."""
     found: List[Path] = []
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not (Path(dirpath) == root and d in skip))
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and d not in skip)
         if AGENTS_NAME in filenames:
             found.append(Path(dirpath) / AGENTS_NAME)
     return sorted(found, key=lambda f: (len(f.parts), str(f)))
@@ -209,7 +253,12 @@ def check_instruction_file(root: Path, h: Harness, agents: Path, problems: List[
             problems.append(f"{shown}: a link to something other than the AGENTS.md next to it (or a dangling one); delete it and {fix}")
         return target if same else None
     if not target.exists():
-        problems.append(f"{shown}: missing, {h.id} would ignore {show(root, agents)}; {fix}")
+        if h.native:
+            since = f" (from version {h.since})" if h.since else ""
+            why = f"{h.id} reads {show(root, agents)} itself{since} only while no {h.file} exists on the path, and the project pins for it, so the import-only file that keeps AGENTS.md loaded in every session and version is expected"
+        else:
+            why = f"{h.id} does not read {show(root, agents)}"
+        problems.append(f"{shown}: missing; {why}; {fix}")
         return None
     if not target.is_file():
         problems.append(f"{shown}: not a file; rename it and {fix}")
@@ -240,13 +289,19 @@ def check_instruction_file(root: Path, h: Harness, agents: Path, problems: List[
 
 
 def check_caps(root: Path, h: Harness, files: List[Path], problems: List[str]) -> None:
+    """Hold each always-loaded file to the harness's caps. An instruction file is measured with what it imports; the two
+    lines of a generated one (banner and import) are this tool's own and are not counted, so the figure is the one
+    check_instructions_size.py reports for the AGENTS.md behind it."""
     if h.max_lines is None and h.max_bytes is None:
         return
     for path in files:
         members = expansion(h, path) if h.generate == "import-only" else [path.resolve()]
+        imported = len(members) - 1
+        if h.generate == "import-only" and read_text(path) == generated_text(h):
+            members = members[1:]
         data = [m.read_bytes() for m in members]
         lines, size = sum(count_lines(d) for d in data), sum(len(d) for d in data)
-        names = "" if len(members) == 1 else f" with {len(members) - 1} imported file(s)"
+        names = "" if not imported else f" with {imported} imported file(s)"
         if h.max_lines is not None and lines > h.max_lines:
             problems.append(f"{show(root, path)}{names}: {lines} lines, over the {h.max_lines} {h.id} allows for {h.loaded}; cut it (writing-agents-md, 'Growing the file')")
         if h.max_bytes is not None and size > h.max_bytes:
@@ -286,7 +341,7 @@ def file_hash(path: Path) -> str:
 def check_stale(root: Path, lock: dict, problems: List[str]) -> None:
     """Targets of one skill must all carry the hash the entry records for the skill."""
     for name, entry in sorted(lock.get("skills", {}).items()):
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or not sl.plain_name(name):
             continue
         scratch: List[str] = []  # unsafe destinations are reported by check_copies
         for copy in sl.copies_of(root, name, entry, scratch, lock):
@@ -303,30 +358,74 @@ def registry_path(given: Optional[Path]) -> Optional[Path]:
     return None
 
 
+def facts_of(entries: object, hid: str) -> Optional[dict]:
+    """What a lock records of a registry entry: the entry without its sources; None when the registry has no such harness."""
+    entry = entries.get(hid) if isinstance(entries, dict) else None
+    return {k: v for k, v in entry.items() if k != "sources"} if isinstance(entry, dict) else None
+
+
+def bytes_hash(data: bytes) -> str:
+    return hashlib.sha256(data if b"\0" in data else data.replace(b"\r\n", b"\n")).hexdigest()
+
+
+def registry_at_commit(clone: Path, commit: object) -> Optional[Tuple[object, str]]:
+    """(the `harnesses` object, the file's hash) of the registry as it was at `commit` in the clone, or None when it
+    cannot be read there (no git, the commit is not in the clone, the file did not exist yet)."""
+    if not isinstance(commit, str) or not COMMIT_RE.fullmatch(commit) or not (clone / ".git").exists():
+        return None
+    try:
+        res = subprocess.run(["git", "-C", str(clone), "show", f"{commit}:{REGISTRY_IN_REPO}"], stdin=subprocess.DEVNULL, capture_output=True, check=False)
+        data = json.loads(res.stdout.decode("utf-8")) if res.returncode == 0 else None
+    except (OSError, ValueError):
+        return None
+    return (data.get("harnesses"), bytes_hash(res.stdout)) if isinstance(data, dict) else None
+
+
 def check_registry(lock: dict, given: Path, problems: List[str], warns: List[str]) -> bool:
-    """Compare the lock's facts with the registry file. True when it could be compared."""
+    """Compare the lock's facts with the registry. True when it could be compared.
+
+    With a clone of the skill repository the registry is read at the lock's `commit`, the version the facts were copied
+    from: any difference is a failure (a hand-edited lock), and a difference from the clone's current file is only a
+    warning (the registry moved on). With a file alone, or when the commit cannot be read (not in the clone, a pin of
+    uncommitted work), the facts must equal the file, or the file must at least be the one the lock was written from
+    (`registry.sha256`) for a difference to be called a hand edit; when both the hash and the facts differ nothing tells
+    an edited lock from a newer registry, so that fails too and says how to settle it."""
     path = registry_path(given)
     if path is None:
         problems.append(f"--registry {given}: no harnesses.json there (give the file, or a clone of the skill repository)")
         return False
     try:
-        registry = json.loads(path.read_text(encoding="utf-8"))
-        entries = registry["harnesses"]
+        entries = json.loads(path.read_text(encoding="utf-8"))["harnesses"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         problems.append(f"{path}: cannot be read as a harness registry ({exc})")
         return False
     recorded = lock.get("registry")
-    same = isinstance(recorded, dict) and recorded.get("sha256") == file_hash(path)
-    for hid, record in sorted((sl.harness_records(lock) or {}).items()):
-        entry = entries.get(hid) if isinstance(entries, dict) else None
-        expected = {k: v for k, v in entry.items() if k != "sources"} if isinstance(entry, dict) else None
+    recorded_sha = recorded.get("sha256") if isinstance(recorded, dict) else None
+    records = sl.harness_records(lock) or {}
+    pinned = registry_at_commit(given, lock.get("commit")) if given.is_dir() and lock.get("dirty") is not True else None
+    if pinned is not None:
+        at = f"the registry at the lock's commit {str(lock.get('commit'))[:12]}"
+        if recorded_sha != pinned[1]:
+            problems.append(f"the lock's registry.sha256 is not the hash of {at} (hand edit?); re-pin with install.py project --force")
+        for hid, record in sorted(records.items()):
+            expected = facts_of(pinned[0], hid)
+            if expected != record:
+                problems.append(f"harness {hid!r}: the facts in the lock {'are not in' if expected is None else 'differ from'} {at} (hand edit?); re-pin with install.py project --force")
+            elif facts_of(entries, hid) != record:
+                warns.append(f"harness {hid!r}: {path} has changed since the lock's commit; update the pin when you want the new facts")
+        return True
+    if given.is_dir() and (given / ".git").exists():
+        warns.append(f"the registry at the lock's commit could not be read from {given} (a pin of uncommitted work, or a commit the clone does not have); comparing with {path}")
+    same = recorded_sha == file_hash(path)
+    for hid, record in sorted(records.items()):
+        expected = facts_of(entries, hid)
         if expected == record:
             continue
-        what = "is not in the registry" if expected is None else "differ from the registry entry"
+        what = "are not in" if expected is None else "differ from"
         if same:
-            problems.append(f"harness {hid!r}: the facts in the lock {what} it was written from (hand edit?); re-pin with install.py project --force")
+            problems.append(f"harness {hid!r}: the facts in the lock {what} the registry it was written from (hand edit?); re-pin with install.py project --force")
         else:
-            warns.append(f"harness {hid!r}: the facts in the lock {what} in {path}, which is not the version the lock was written from; update the pin when you want the new facts")
+            problems.append(f"harness {hid!r}: the facts in the lock {what} {path}, and that file is not the one the lock was written from (registry.sha256 differs), so a hand edit cannot be told from a newer registry; give --registry a clone of the skill repository that has the lock's commit, or re-pin with install.py project --force")
     return True
 
 
@@ -334,13 +433,15 @@ def check_user_level(lock: dict, harnesses: List[Harness], home: Path, warns: Li
     """A skill of the same name at user level with another hash would be shadowed or shadow the pin."""
     seen: Set[str] = set()
     for h in harnesses:
-        if not h.user_folder or not h.user_folder.startswith("~/"):
+        if not h.user_folder:
             continue
         folder = home / h.user_folder[2:]
         if str(folder) in seen:
             continue
         seen.add(str(folder))
         for name, entry in sorted(lock.get("skills", {}).items()):
+            if not sl.plain_name(name):
+                continue
             source = str(entry.get("sha256") or "") if isinstance(entry, dict) else ""
             copy = folder / name
             if source and (copy / "SKILL.md").is_file() and sl.tree_hash(copy) != source:
@@ -372,7 +473,7 @@ def main() -> int:
     if records is None:
         print(OLDER_PIN_NOTE)
     else:
-        harnesses = read_harnesses(records, problems)
+        harnesses = read_harnesses(root, records, problems)
         skip = {parts[0] for r in records.values() for parts in [(sl.project_folder_of(r) or "").split("/")] if parts[0]}
         files, loaded = check_instructions(root, harnesses, skip, problems)
         compared = a.registry is not None and check_registry(lock, a.registry, problems, warns)

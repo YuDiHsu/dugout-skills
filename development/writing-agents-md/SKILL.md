@@ -16,7 +16,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 - The tools that read the file and the smallest combined size cap among them.
 - The owner of the file and whose agreement a new nested file needs.
 - The project's check commands and hooks, so the file names them instead of restating them; the one task entry command (such as `just check`) that runs them.
-- The size caps for `scripts/check_instructions_size.py`: lines per file (default: the smallest cap among the harnesses the project's lock records, 200 lines for Claude Code), and bytes or lines for the whole loaded chain.
+- The size caps for `scripts/check_instructions_size.py`: lines per file (default 200; a smaller cap of a harness the project's lock records applies instead), and bytes or lines for the whole loaded chain.
 - For omp: the path of the generated rules file (default `.omp/RULES.md`) and its size cap in bytes (default 4000), or that the project does not use omp subagents.
 - For Claude Code: whether the project targets it, which asks for generated import-only `CLAUDE.md` files (default: not generated).
 

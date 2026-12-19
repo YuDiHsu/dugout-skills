@@ -287,6 +287,89 @@ class SkillsLockTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("unsafe destination", r.stdout)
 
+    # ---- a lock edited by hand cannot move the check away from the real copies
+
+    def omp_facts(self, folder: str = ".agents/skills") -> dict:
+        return {"omp": {"name": "omp", "primary": True, "skills": {"project": folder, "user": "~/.agents/skills", "link_allowed": True}}}
+
+    def test_a_primary_folder_from_the_lock_that_leaves_the_project_is_a_failure(self) -> None:
+        self.skill("alpha", "# edited after the pin\n")
+        outside = self.root.parent / (self.root.name + "-moved")
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        pristine = outside / "skills" / "alpha"
+        pristine.mkdir(parents=True)
+        (pristine / "SKILL.md").write_bytes(b"# skill\n")
+        entry = {"alpha": {"sha256": csl.tree_hash(pristine)}}
+        for bad in (f"../{outside.name}/skills", (outside / "skills").as_posix(), "~/skills", "C:/abs/skills"):
+            self.write_with_facts(self.omp_facts(bad), entry)
+            r = self.run_check()
+            self.assertEqual(r.returncode, 1, bad)
+            self.assertIn("unsafe skills folder", r.stdout, bad)
+            listed = self.run_check("--list-pinned")
+            self.assertEqual((listed.returncode, listed.stdout), (1, ""), bad)  # nothing outside the project reaches the scanner excludes
+
+    def test_a_primary_folder_moved_inside_the_project_does_not_hide_the_copies_in_the_shared_folder(self) -> None:
+        self.skill("alpha", "# edited after the pin\n")
+        backup = self.root / "backup" / "alpha"
+        backup.mkdir(parents=True)
+        (backup / "SKILL.md").write_bytes(b"# skill\n")
+        self.write_with_facts(self.omp_facts("backup"), {"alpha": {"sha256": csl.tree_hash(backup)}})
+        r = self.run_check()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(".agents/skills/alpha: present but not in the lock", r.stdout)
+
+    def test_the_lock_cannot_make_another_folder_a_link_to_copies_outside(self) -> None:
+        outside = self.root.parent / (self.root.name + "-lnk")
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        (outside / "alpha").mkdir(parents=True)
+        (outside / "alpha" / "SKILL.md").write_bytes(b"# skill\n")
+        make_link(self.root / "lnk", outside)
+        self.claude_copy("alpha", "# edited after the pin\n")
+        digest = csl.tree_hash(outside / "alpha")
+        facts = {"claude": {"name": "Claude Code", "primary": True, "skills": {"project": "lnk", "user": "~/.claude/skills", "link_allowed": True}}}
+        self.write_with_facts(facts, {"alpha": {"sha256": digest, "targets": {"claude": {"dest": "lnk", "sha256": digest}}}})
+        r = self.run_check()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("unsafe destination", r.stdout)
+
+    def test_a_registry_record_without_usable_harness_facts_is_a_failure_not_an_older_pin(self) -> None:
+        self.skill("alpha")
+        digest = csl.tree_hash(self.skills / "alpha")
+        for harnesses in (None, {}, {"omp": 1}, []):
+            lock = {"registry": {"version": 1, "sha256": "0" * 64}, "skills": {"alpha": {"sha256": digest}}}
+            if harnesses is not None:
+                lock["harnesses"] = harnesses
+            self.lock.write_text(json.dumps(lock), encoding="utf-8")
+            r = self.run_check()
+            self.assertEqual(r.returncode, 1, harnesses)
+            self.assertNotIn("older than v0.6.0", r.stdout, harnesses)
+            self.assertIn("re-pin with install.py project --force", r.stdout, harnesses)
+
+    def test_a_skill_name_that_is_a_path_is_refused_and_never_listed(self) -> None:
+        self.skill("alpha")
+        victim = self.root.parent / (self.root.name + "-victim")
+        self.addCleanup(shutil.rmtree, str(victim), True)
+        victim.mkdir()
+        (victim / "SKILL.md").write_bytes(b"# not ours\n")
+        for bad in (f"../../../{victim.name}", "sub/alpha", "C:alpha", "..", "alpha."):
+            lock = {"skills": {"alpha": {"sha256": csl.tree_hash(self.skills / "alpha")}, bad: {"sha256": csl.tree_hash(victim)}}}
+            self.lock.write_text(json.dumps(lock), encoding="utf-8")
+            r = self.run_check()
+            self.assertEqual(r.returncode, 1, bad)
+            self.assertIn("is not a plain folder name", r.stdout, bad)
+            listed = self.run_check("--list-pinned")
+            self.assertEqual(listed.returncode, 1, bad)
+            self.assertEqual(listed.stdout.split(), [".agents/skills/alpha"], bad)
+            self.assertIn("is not a plain folder name", listed.stderr, bad)
+
+    def test_a_target_without_a_hash_is_a_failure_not_a_copy_that_always_matches(self) -> None:
+        self.claude_copy("alpha", "# anything at all\n")
+        for empty in ("", None, "   "):
+            self.write_targets("alpha", {"claude": {"dest": ".claude/skills", "sha256": empty}})
+            r = self.run_check()
+            self.assertEqual(r.returncode, 1, repr(empty))
+            self.assertIn("lock target 'claude' has no sha256", r.stdout, repr(empty))
+
     def test_default_project_is_cwd(self) -> None:
         self.skill("alpha")
         self.pinned("alpha")

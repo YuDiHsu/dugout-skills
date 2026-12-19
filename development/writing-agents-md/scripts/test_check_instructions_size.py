@@ -177,12 +177,43 @@ class SizeCheckTest(unittest.TestCase):
         self.assertIn("lines 81/80", out)
         self.assertEqual(self.run_check("--max-lines", "100")[0], 0)  # an explicit option wins
 
-    def test_a_harness_that_reads_agents_md_itself_sets_no_cap(self) -> None:
-        self.record(omp=self.facts("none", max_lines=10))
-        self.put("AGENTS.md", lines(300))
+    def test_a_pin_for_a_harness_that_reads_agents_md_itself_keeps_the_default_cap(self) -> None:
+        self.record(omp=self.facts("none", max_bytes=4000))  # the shape of a default (omp only) pin
+        self.put("AGENTS.md", lines(500))
         code, out, _ = self.run_check()
-        self.assertEqual(code, 0, out)
-        self.assertIn("no recorded harness caps AGENTS.md", out)
+        self.assertEqual(code, 1, out)
+        self.assertIn("OVER AGENTS.md: lines 500/200", out)
+        self.put("AGENTS.md", lines(200))
+        self.assertEqual(self.run_check()[0], 0)
+        self.record(omp=self.facts("none", max_lines=10))  # its own cap is for its own always-loaded file, not AGENTS.md
+        self.assertEqual(self.run_check()[0], 0)
+
+    def test_a_recorded_cap_above_the_default_does_not_raise_it(self) -> None:
+        self.record(big=self.facts("import-only", max_lines=900))
+        self.put("AGENTS.md", lines(201))
+        code, out, _ = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("lines 201/200", out)
+
+    def test_facts_that_cannot_be_used_as_written_are_a_usage_error_not_a_silent_default(self) -> None:
+        self.put("AGENTS.md", lines(500))
+        good = self.facts("import-only", max_lines=200)
+        cases = {
+            "a registry record without harnesses": {"registry": {"version": 1, "sha256": "0" * 64}, "skills": {}},
+            "harnesses that is empty": {"harnesses": {}, "skills": {}},
+            "facts that are a number": {"harnesses": {"claude": 1}, "skills": {}},
+            "a cap that is true": {"harnesses": {"claude": self.facts("import-only", max_lines=True)}, "skills": {}},
+            "a cap that is text": {"harnesses": {"claude": self.facts("import-only", max_lines="200")}, "skills": {}},
+            "a syntax with a line break": {"harnesses": {"claude": self.facts("import-only", syntax="x\n@{path}")}, "skills": {}},
+            "a depth of zero": {"harnesses": {"claude": self.facts("import-only", depth=0)}, "skills": {}},
+        }
+        for label, lock in cases.items():
+            self.put(".agents/skills.lock.json", json.dumps(lock))
+            code, out, err = self.run_check()
+            self.assertEqual(code, 2, label + out)
+            self.assertIn("re-pin with install.py project --force", err, label)
+        self.record(claude=good)
+        self.assertEqual(self.run_check()[0], 1)
 
     def test_a_lock_without_harness_facts_and_no_lock_use_the_built_in_figures_and_say_so(self) -> None:
         self.put("AGENTS.md", lines(201))

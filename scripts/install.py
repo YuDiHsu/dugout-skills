@@ -228,28 +228,66 @@ def say(tag: str, message: str) -> None:
 
 # ----------------------------------------------------------------------------------------------- harness registry
 
-HARNESS_ID = re.compile(r"^[a-z][a-z0-9-]*$")
+HARNESS_ID = re.compile(r"[a-z][a-z0-9-]*")
 RESERVED_IDS = {"all"}
-VERSION_TEXT = re.compile(r"^\d+(\.\d+)*$")
+VERSION_TEXT = re.compile(r"\d+(\.\d+)*")
+IMPORT_SYNTAX = re.compile(r"[^\s{}\x00-\x1f\x7f]+\{path\}")  # one word, then {path}
+INSTRUCTION_SOURCE = "AGENTS.md"  # the hand-written file every generated instruction file imports (PRINCIPLES §2.5)
+
+
+def _whole(value: object) -> bool:
+    return type(value) is int and value >= 1
 
 
 def _is_cap(value: object) -> bool:
-    return value is None or (isinstance(value, int) and not isinstance(value, bool) and value >= 1)
+    return value is None or _whole(value)
+
+
+def _clean(text: str) -> bool:
+    return not any(ord(c) < 32 or ord(c) == 127 for c in text)
 
 
 def _is_text(value: object) -> bool:
-    return isinstance(value, str) and bool(value.strip())
+    return isinstance(value, str) and bool(value.strip()) and _clean(value)
+
+
+def _part_ok(part: str) -> bool:
+    """A path part that names the same folder on every system: no control character or `:`, no leading or trailing
+    space and no trailing dot (Windows drops those, so `.agents.` would be `.agents`)."""
+    return bool(part) and part not in (".", "..") and part == part.strip() and not part.endswith(".") and ":" not in part and _clean(part)
 
 
 def _plain_name(value: object) -> bool:
-    return isinstance(value, str) and "/" not in value and "\\" not in value and ":" not in value and value not in ("", ".", "..")
+    return isinstance(value, str) and "/" not in value and "\\" not in value and _part_ok(value)
 
 
 def _rel_ok(value: object) -> bool:
     try:
-        return safe_rel(value, "path") == value
+        return isinstance(value, str) and safe_rel(value, "path") == value and all(_part_ok(p) for p in value.split("/"))
     except ValueError:
         return False
+
+
+def _overlap(a: str, b: str) -> bool:
+    """Two relative folders are the same or one is inside the other (compared without case: a registry is used on
+    every system)."""
+    pa, pb = a.lower().split("/"), b.lower().split("/")
+    n = min(len(pa), len(pb))
+    return pa[:n] == pb[:n]
+
+
+def parse_registry(text: str) -> object:
+    """The registry document; ValueError for invalid JSON and for a key written twice in one object (the second would
+    silently win)."""
+    def pairs(items: list) -> dict:
+        seen: dict = {}
+        for key, value in items:
+            if key in seen:
+                raise ValueError(f"the key {key!r} is written twice in one object")
+            seen[key] = value
+        return seen
+
+    return json.loads(text, object_pairs_hook=pairs)
 
 
 def _source_ok(value: object) -> bool:
@@ -290,26 +328,26 @@ def check_harness(h: object, where: str) -> list[str]:
 
     need(_is_text(top["name"]), "name", "expected a non-empty text")
     need("primary" not in top or isinstance(top["primary"], bool), "primary", "expected true or false")
-    need(top["min_version"] is None or (isinstance(top["min_version"], str) and VERSION_TEXT.match(top["min_version"]) is not None), "min_version", "expected null or a version such as 2.1.277")
+    need(top["min_version"] is None or (isinstance(top["min_version"], str) and VERSION_TEXT.fullmatch(top["min_version"]) is not None), "min_version", "expected null or a version such as 2.1.277")
     skills = _object(top["skills"], f"{where}.skills", {"project", "user", "link_allowed"}, problems)
     if skills is not None:
-        need(_rel_ok(skills["project"]), "skills.project", "expected a folder relative to the project, with `/`, no `..`, drive or `:`")
+        need(_rel_ok(skills["project"]), "skills.project", "expected a folder relative to the project, with `/`, no `..`, drive, `:`, control character, or a part that ends in a dot or space")
+        need(not (_rel_ok(skills["project"]) and skills["project"].lower() == LOCK_FOLDER), "skills.project", f"`{LOCK_FOLDER}` itself holds the lock and the adapters; name a folder below it")
         need(isinstance(skills["user"], str) and skills["user"].startswith("~/") and _rel_ok(skills["user"][2:]), "skills.user", "expected `~/...` below the home folder")
         need(isinstance(skills["link_allowed"], bool), "skills.link_allowed", "expected true or false")
     ins = _object(top["instructions"], f"{where}.instructions", {"file", "generate", "import", "agents_md"}, problems)
     if ins is not None:
         need(_plain_name(ins["file"]), "instructions.file", "expected a plain file name")
         need(ins["generate"] in ("none", "import-only"), "instructions.generate", 'expected "none" or "import-only"')
-        need(not (ins["generate"] == "import-only" and ins["file"] == "AGENTS.md"), "instructions.file", "an import-only file cannot be named AGENTS.md, the source it imports")
+        need(not (ins["generate"] == "import-only" and isinstance(ins["file"], str) and ins["file"].lower() == INSTRUCTION_SOURCE.lower()), "instructions.file", "an import-only file cannot be named AGENTS.md (in any case), the source it imports")
         imp = _object(ins["import"], f"{where}.instructions.import", {"syntax", "max_depth"}, problems)
         if imp is not None:
-            syntax = imp["syntax"]
-            need(isinstance(syntax, str) and syntax.endswith("{path}") and 0 < len(syntax) - 6 and not re.search(r"[\s{}]", syntax[:-6]), "instructions.import.syntax", "expected a prefix without spaces or braces followed by {path}, such as @{path}")
-            need(isinstance(imp["max_depth"], int) and not isinstance(imp["max_depth"], bool) and imp["max_depth"] >= 1, "instructions.import.max_depth", "expected a whole number of at least 1")
+            need(isinstance(imp["syntax"], str) and IMPORT_SYNTAX.fullmatch(imp["syntax"]) is not None, "instructions.import.syntax", "expected a prefix without spaces, line breaks or braces followed by {path}, such as @{path}")
+            need(_whole(imp["max_depth"]), "instructions.import.max_depth", "expected a whole number of at least 1")
         amd = _object(ins["agents_md"], f"{where}.instructions.agents_md", {"native", "since"}, problems)
         if amd is not None:
             need(isinstance(amd["native"], bool), "instructions.agents_md.native", "expected true or false")
-            need(amd["since"] is None or (isinstance(amd["since"], str) and VERSION_TEXT.match(amd["since"]) is not None), "instructions.agents_md.since", "expected null or a version")
+            need(amd["since"] is None or (isinstance(amd["since"], str) and VERSION_TEXT.fullmatch(amd["since"]) is not None), "instructions.agents_md.since", "expected null or a version")
             need(amd["since"] is None or amd["native"] is True, "instructions.agents_md.since", "a version needs native: true")
     loaded = _object(top["always_loaded"], f"{where}.always_loaded", {"file", "max_lines", "max_bytes"}, problems)
     if loaded is not None:
@@ -339,16 +377,16 @@ def check_registry(data: object) -> list[str]:
     top = _object(data, "harnesses.json", {"version", "harnesses"}, problems)
     if top is None:
         return problems
-    if top["version"] != REGISTRY_VERSION:
-        problems.append(f"version: this installer reads version {REGISTRY_VERSION}, the file says {top['version']!r}")
+    if type(top["version"]) is not int or top["version"] != REGISTRY_VERSION:
+        problems.append(f"version: this installer reads version {REGISTRY_VERSION} (a whole number), the file says {top['version']!r}")
     items = top["harnesses"]
     if not isinstance(items, dict) or not items:
         return problems + ["harnesses: expected a non-empty object of id to entry"]
     primaries: list[str] = []
-    folders: dict[str, str] = {}
+    valid: dict[str, dict] = {}
     for hid, entry in items.items():
-        where = f"harnesses.{hid}"
-        if not HARNESS_ID.match(hid) or hid in RESERVED_IDS:
+        where = f"harnesses.{hid!r}" if not HARNESS_ID.fullmatch(hid) else f"harnesses.{hid}"
+        if not HARNESS_ID.fullmatch(hid) or hid in RESERVED_IDS:
             problems.append(f"{where}: the id must be lowercase letters, digits and `-`, start with a letter, and not be one of {', '.join(sorted(RESERVED_IDS))}")
         found = check_harness(entry, where)
         problems += found
@@ -356,10 +394,14 @@ def check_registry(data: object) -> list[str]:
             continue
         if entry.get("primary"):
             primaries.append(hid)
-        folder = os.path.normcase(entry["skills"]["project"])
-        if folder in folders:
-            problems.append(f"{where}.skills.project: {entry['skills']['project']!r} is already the folder of {folders[folder]}; every harness needs its own")
-        folders[folder] = hid
+        for other, earlier in valid.items():  # every harness needs folders and a generated file of its own
+            for key, label in (("project", "the same folder as, or nested with,"), ("user", "the same user folder as, or nested with,")):
+                if _overlap(entry["skills"][key], earlier["skills"][key]):
+                    problems.append(f"{where}.skills.{key}: {entry['skills'][key]!r} is {label} {earlier['skills'][key]!r} of {other}; every harness needs its own")
+            mine, theirs = entry["instructions"], earlier["instructions"]
+            if mine["generate"] == theirs["generate"] == "import-only" and mine["file"].lower() == theirs["file"].lower():
+                problems.append(f"{where}.instructions.file: {mine['file']!r} is already the generated file of {other}; two harnesses cannot write one file")
+        valid[hid] = entry
     if len(primaries) != 1:
         problems.append(f"harnesses: exactly one entry must have primary: true (the default of --agent and the owner of the lock's older entry form), found {len(primaries)}")
     return problems
@@ -378,7 +420,7 @@ def registry() -> dict:
     key = (str(REGISTRY), st.st_mtime_ns, st.st_size)
     if key not in _registry_cache:
         try:
-            data = json.loads(REGISTRY.read_text(encoding="utf-8"))
+            data = parse_registry(REGISTRY.read_text(encoding="utf-8"))
         except ValueError as exc:
             fail(f"{REGISTRY} is not valid JSON ({exc})")
         problems = check_registry(data)
@@ -787,7 +829,7 @@ def target_folder(project: Path, agent: str, dest: object, what: str) -> Path:
 def user_target_folder(agent: str, dest: object, expected: Path | None) -> Path:
     """The folder of a user-level target: written as `~/...` or an absolute local path, never relative, rooted without
     a drive, a `~user` form or a network path, and equal to the folder this command was told to use (the default or the
-    given --target / --claude-target). ValueError otherwise."""
+    one given with --target for the primary harness, --<id>-target for another). ValueError otherwise."""
     if not isinstance(dest, str) or not dest.strip():
         raise ValueError(f"lock target {agent!r}: expected a non-empty destination")
     text = dest.strip()
@@ -802,20 +844,22 @@ def user_target_folder(agent: str, dest: object, expected: Path | None) -> Path:
     if not folder.is_absolute() or ".." in folder.parts:
         raise ValueError(f"lock target {agent!r} destination {dest!r} must be `~/...` or an absolute local path without `..`")
     if expected is not None and lexical(folder) != lexical(expected):
+        option = "--" + target_option(agent).replace("_", "-")
         raise ValueError(
             f"lock target {agent!r} destination {dest!r} is not the folder this command uses ({expected}); "
-            "pass --target / --claude-target with the folder the skills were installed to, or edit the lock by hand"
+            f"pass {option} with the folder the skills were installed to, or edit the lock by hand"
         )
     return folder
 
 
-def locked_targets(project: Path | None, entry: object, primary_dir: Path, expected: dict[str, Path] | None = None) -> dict[str, tuple[str, Path, str]]:
+def locked_targets(project: Path | None, entry: object, primary_dir: Path, expected: dict[str, Path] | None = None, need_digest: bool = True) -> dict[str, tuple[str, Path, str]]:
     """The copies a lock entry records, as {agent: (destination text, folder, sha256)}.
 
     An entry without `targets` is the older form: one copy of the primary harness (omp) in `primary_dir` hashed by the
     entry's `sha256`. Raises ValueError for a malformed record or a destination that leaves the project (project level)
     or is not the folder the command was told to use (user level, `expected`), so a lock edited by hand or by a bad
-    merge cannot make install, verify or uninstall touch anything outside it."""
+    merge cannot make install, verify or uninstall touch anything outside it. A target record without a `sha256` is
+    refused too (`need_digest`; an install writes the record anew, so it does not need one)."""
     if not isinstance(entry, dict):
         return {}
     raw = entry.get("targets")
@@ -834,8 +878,19 @@ def locked_targets(project: Path | None, entry: object, primary_dir: Path, expec
             folder = target_folder(project, agent, dest, "lock target destination")
         else:
             folder = user_target_folder(agent, dest, (expected or {}).get(agent))
-        out[agent] = (str(dest), folder, str(rec.get("sha256") or ""))
+        digest = rec.get("sha256")
+        if not isinstance(digest, str) or not digest.strip():
+            if need_digest:
+                raise ValueError(f"lock target {agent!r} has no sha256, so its copy cannot be told from an edited one; reinstall the skill with `--force`, which records it")
+            digest = ""
+        out[agent] = (str(dest), folder, digest)
     return out
+
+
+def bad_skill_name(name: object) -> bool:
+    """A key of the lock's `skills` that is not one plain folder name (a `/`, `\\`, `..`, `:` or drive): joined to a skills
+    folder it would name a place outside it, so verify and uninstall refuse it."""
+    return not _plain_name(name)
 
 
 def same_folder(a: Path, b: Path) -> bool:
@@ -915,7 +970,7 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
         entry = lock.get("skills", {}).get(s.name)
         recorded: dict[str, tuple[str, Path, str]] = {}
         try:
-            recorded = locked_targets(project, entry, dest_dir, folders)
+            recorded = locked_targets(project, entry, dest_dir, folders, need_digest=False)
         except ValueError as exc:
             fail(f"{s.name}: lock target entry: {exc}")
         for agent in harness_ids():  # an agent already recorded for this skill is refreshed whatever --agent says
@@ -1085,7 +1140,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
     errors: list[str] = []
     warns: list[str] = []
     lock = load_lock(lock_path)
-    locked = lock.get("skills", {})
+    locked = dict(lock.get("skills", {}))
+    for name in sorted(n for n in locked if bad_skill_name(n)):  # never joined to a folder: it could name a place outside it
+        errors.append(f"lock skill name {name!r} is not a plain folder name (a `/`, `\\`, `..`, `:` or drive); remove that entry from {lock_path} by hand")
+        del locked[name]
     copies: dict[str, dict[str, tuple[str, Path, str]]] = {}  # skill -> agent -> (destination text, folder, sha256)
     for name, entry in sorted(locked.items()):
         try:
@@ -1185,6 +1243,8 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     vendored: dict[str, tuple[str, Path, dict[str, str]]] = {}
     copies: dict[str, dict[str, tuple[str, Path, str]]] = {}
     for name in names:  # every lock record is checked before anything is removed
+        if bad_skill_name(name):
+            fail(f"lock skill name {name!r} is not a plain folder name (a `/`, `\\`, `..`, `:` or drive), so it would name a place outside the skills folder. Nothing was removed; remove that entry from {lock_path} by hand and repeat")
         try:
             record = locked_vendor(project, locked.get(name))
         except ValueError as exc:

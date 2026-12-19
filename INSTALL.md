@@ -203,7 +203,7 @@ python <REPO>/scripts/install.py user --agent all [--claude-target DIR]       # 
 ```sh
 python <PROJECT>/.agents/skills/guarding-repository/scripts/check_targets.py --project <PROJECT> [--registry <REPO>]
 ```
-It fails on a skill copy that is missing, edited or stale, an instruction file next to an AGENTS.md that is missing, edited or no longer imports it (`CLAUDE.md` holds only a banner and `@AGENTS.md`), an always-loaded file over its harness's size cap, and, with `--registry`, lock facts that were edited by hand; it warns about facts the registry has since changed and about the same skill at user level with another hash.
+It fails on a skill copy that is missing, edited or stale, an instruction file next to an AGENTS.md that is missing, edited or no longer imports it (`CLAUDE.md` holds only a banner and `@AGENTS.md`), an always-loaded file over its harness's size cap, and harness facts in the lock that no registry would accept (a path as a file name, a folder outside the project). With `--registry <REPO>` (a clone) it reads the registry at the lock's commit and fails when the lock's facts differ from it, so a hand-edited lock is caught; a registry that changed since is a warning to re-pin. With `--registry <file>` a difference from that file fails. It also warns about the same skill at user level with another hash.
 
 **Instructions.** Claude Code reads `AGENTS.md` itself (v2.1.277 or later) only while no `CLAUDE.md` exists on the path; one `CLAUDE.md` (also a developer's private `CLAUDE.local.md`) makes it ignore `AGENTS.md`. When the project declares Claude Code, generate import-only files and keep `AGENTS.md` the one source:
 ```sh
