@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -284,6 +285,30 @@ def vendor_folder(project: Path, dest: str) -> Path:
     return folder
 
 
+def locked_vendor(project: Path, entry: object) -> tuple[str, Path, dict[str, str]] | None:
+    """The vendor record of one lock entry as (destination, folder, {file name: hash}), or None when the skill has
+    none. The one place a lock's vendor record is read: install, verify and uninstall all refuse (ValueError) a
+    destination that leaves the project and a file name that is not a plain name (a `/`, `\\`, `..`, drive or
+    absolute path), so a lock that was edited by hand or by a bad merge cannot point any of them outside the folder."""
+    vendor = entry.get("vendor") if isinstance(entry, dict) else None
+    if not vendor:
+        return None
+    if not isinstance(vendor, dict) or not isinstance(vendor.get("files") or {}, dict):
+        raise ValueError('lock vendor entry must be {"dest": folder, "files": {name: sha256}}')
+    dest = safe_rel(vendor.get("dest"), "lock vendor destination")
+    files: dict[str, str] = {}
+    for name, digest in (vendor.get("files") or {}).items():
+        if not isinstance(name, str) or "/" in name or "\\" in name or safe_rel(name, "lock vendor file") != name:
+            raise ValueError(f"lock vendor file {name!r} is not a plain file name")
+        files[name] = str(digest)
+    return dest, vendor_folder(project, dest), files
+
+
+def same_path(a: str, b: str) -> bool:
+    """Two project-relative paths name the same place: compared without case where the system ignores it (Windows)."""
+    return os.path.normcase(a) == os.path.normcase(b)
+
+
 def parse_vendor_dest(values: list[str] | None, skills: list["Skill"]) -> dict[str, str]:
     """`--vendor-dest SKILL=FOLDER` (repeatable) to {skill: normalised folder}; exits 2 on a usage error."""
     out: dict[str, str] = {}
@@ -335,17 +360,13 @@ def plan_vendor(skill: "Skill", project: Path, wanted: str | None, lock: dict, c
         plan = VendorPlan(None, None)
         plan.problems.append(f"{skill.name}: {exc}")
         return plan
-    prev = (lock.get("skills", {}).get(skill.name) or {}).get("vendor") or {}
-    if not manifest and not prev:
-        return None
     plan = VendorPlan(None, None)
-    prev_files: dict[str, str] = dict(prev.get("files") or {})
     try:
-        prev_dest = safe_rel(prev["dest"], "lock vendor destination") if prev else None
-        for name in prev_files:
-            if "/" in name or "\\" in name or safe_rel(name, "lock vendor file") != name:
-                raise ValueError(f"lock vendor file {name!r} is not a plain file name")
-        if prev_dest and wanted and wanted != prev_dest:
+        prev = locked_vendor(project, lock.get("skills", {}).get(skill.name))
+        if not manifest and prev is None:
+            return None
+        prev_dest, prev_files = (prev[0], prev[2]) if prev else (None, {})
+        if prev_dest and wanted and not same_path(wanted, prev_dest):  # the lock's spelling is kept
             raise ValueError(f"{skill.name} is vendored in {prev_dest!r}; run `uninstall --project` for it first to move it to {wanted!r} (files are removed only when unedited)")
         dest = prev_dest or wanted
         folder = vendor_folder(project, dest) if dest else None
@@ -361,11 +382,11 @@ def plan_vendor(skill: "Skill", project: Path, wanted: str | None, lock: dict, c
         target = folder / name
         shown = f"{dest}/{name}"
         new = file_hash(src)
-        owner = claimed.get(shown)
+        owner = claimed.get(os.path.normcase(shown))
         if owner and owner != skill.name:
             plan.problems.append(f"{shown} is already vendored by {owner}; two skills cannot ship the same file name into one folder")
             continue
-        claimed[shown] = skill.name
+        claimed[os.path.normcase(shown)] = skill.name
         plan.files[name] = new
         if target.is_dir() and not target.is_symlink():
             plan.problems.append(f"{shown} is a folder; the install needs a file there")
@@ -422,16 +443,6 @@ def remove_empty(folder: Path) -> None:
         pass
 
 
-def vendor_edits(project: Path, entry: dict) -> list[str]:
-    """Vendored files of a lock entry that are edited (hash differs); [] when all match or are gone."""
-    vendor = entry.get("vendor") or {}
-    if not vendor:
-        return []
-    folder = vendor_folder(project, vendor["dest"])
-    return [f"{vendor['dest']}/{n}" for n, h in sorted((vendor.get("files") or {}).items()) if (folder / n).is_file() and file_hash(folder / n) != h]
-
-
-
 # ----------------------------------------------------------------------------------------------- install
 
 
@@ -473,7 +484,14 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
     if not pinned and getattr(args, "vendor_dest", None):
         fail("--vendor-dest applies to `project` only: vendored files belong to one project")
     adopt = bool(getattr(args, "adopt", False))
-    claimed = {f"{v['dest']}/{n}": name for name, e in lock.get("skills", {}).items() for v in [e.get("vendor") or {}] for n in (v.get("files") or {})}
+    claimed: dict[str, str] = {}  # vendored file (case folded where the system folds it) -> the skill that owns it
+    for name, entry in lock.get("skills", {}).items():
+        try:
+            known = locked_vendor(project, entry) if pinned else None
+        except ValueError:
+            continue  # reported for that skill when it is planned
+        for fname in known[2] if known else ():
+            claimed[os.path.normcase(f"{known[0]}/{fname}")] = name
 
     plan = []  # (skill, action, hash, vendor plan)
     conflicts = 0
@@ -507,7 +525,7 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
         say(f"{prefix}{action}", f"{s.rel} -> {dest_dir / s.name}{note}")
         if vp is not None and vp.skipped:
             say(f"{prefix}vendor", vp.skipped)
-        for op, name, _src, detail in (vp.ops if vp is not None else []):
+        for op, name, _src, detail in (vp.ops if vp is not None and action != "conflict" else []):  # a skill in conflict does none of them
             say(f"{prefix}vendor {op}", f"{vp.dest}/{name}" + (f"  ({detail})" if detail else ""))
     for problem in vendor_conflicts:
         print(f"error: vendor: {problem}", file=sys.stderr)
@@ -575,28 +593,24 @@ def verify_vendor(project: Path, skills_dir: Path, locked: dict, errors: list[st
     """Check the vendored copies against the lock and the pinned skill. Returns the number of files checked."""
     checked = 0
     for name, entry in sorted(locked.items()):
-        vendor = entry.get("vendor") or {}
         pinned = skills_dir / name
         try:
             shipped = read_vendor_manifest(pinned) if pinned.is_dir() else {}
         except ValueError as exc:
             errors.append(f"{name}: pinned skill: {exc}")
             continue
-        if not vendor:
-            if shipped:
-                warns.append(f"{name} ships files for the project ({', '.join(sorted(shipped))}) that were not vendored; install with --vendor-dest {name}=<folder> if the project needs them")
-            continue
         try:
-            folder = vendor_folder(project, vendor.get("dest"))
-            files = dict(vendor.get("files") or {})
-            for fname in files:
-                if "/" in fname or "\\" in fname or safe_rel(fname, "lock vendor file") != fname:
-                    raise ValueError(f"lock vendor file {fname!r} is not a plain file name")
+            record = locked_vendor(project, entry)
         except ValueError as exc:
             errors.append(f"{name}: lock vendor entry: {exc}")
             continue
+        if record is None:
+            if shipped:
+                warns.append(f"{name} ships files for the project ({', '.join(sorted(shipped))}) that were not vendored; install with --vendor-dest {name}=<folder> if the project needs them")
+            continue
+        dest, folder, files = record
         for fname, want in sorted(files.items()):
-            shown = f"{vendor['dest']}/{fname}"
+            shown = f"{dest}/{fname}"
             path = folder / fname
             checked += 1
             if fname not in shipped:
@@ -609,7 +623,7 @@ def verify_vendor(project: Path, skills_dir: Path, locked: dict, errors: list[st
             elif fname in shipped and file_hash(shipped[fname]) != want:
                 errors.append(f"{shown}: the lock does not match the pinned {name} copy; re-run `project --force`")
         for fname in sorted(set(shipped) - set(files)):
-            errors.append(f"{vendor['dest']}/{fname}: shipped by the pinned {name} but not in the lock; re-run `project --force`")
+            errors.append(f"{dest}/{fname}: shipped by the pinned {name} but not in the lock; re-run `project --force`")
     return checked
 
 
@@ -675,6 +689,14 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     names = [s.name for s in select(list(repo.values()), args.select)] if args.select is not None else sorted(set(locked) | set(repo))
     removed: list[str] = []
     refused = 0
+    vendored: dict[str, tuple[str, Path, dict[str, str]]] = {}
+    for name in names:  # every lock record is checked before anything is removed
+        try:
+            record = locked_vendor(project, locked.get(name))
+        except ValueError as exc:
+            fail(f"{name}: lock vendor entry: {exc}. Nothing was removed; repair that record in the lock by hand (`dest` is a folder inside the project, the keys of `files` are plain file names in it) and repeat")
+        if record:
+            vendored[name] = record
     for name in names:
         target = dest_dir / name
         if not (target.is_symlink() or target.exists()):
@@ -685,19 +707,15 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
             say("skip", f"{target}: modified or not installed by this repository; pass --force to remove it")
             refused += 1
             continue
-        vendor = (locked.get(name) or {}).get("vendor") or {}
-        if vendor:
-            try:
-                edited = vendor_edits(project, locked[name])
-            except ValueError as exc:
-                fail(f"{name}: lock vendor entry: {exc}")
+        if name in vendored:
+            dest, folder, files = vendored[name]
+            edited = [f"{dest}/{n}" for n, h in sorted(files.items()) if (folder / n).is_file() and file_hash(folder / n) != h]
             if edited and not args.force:
                 say("skip", f"{target}: vendored {', '.join(edited)} was edited; pass --force to remove it with the skill")
                 refused += 1
                 continue
-            folder = vendor_folder(project, vendor["dest"])
-            for fname in sorted(vendor.get("files") or {}):
-                say("dry-run remove" if args.dry_run else "remove", f"{vendor['dest']}/{fname}  (vendored)")
+            for fname in sorted(files):
+                say("dry-run remove" if args.dry_run else "remove", f"{dest}/{fname}  (vendored)")
                 if not args.dry_run and (folder / fname).is_file():
                     (folder / fname).unlink()
             if not args.dry_run:

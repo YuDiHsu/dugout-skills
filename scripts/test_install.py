@@ -148,7 +148,10 @@ class Vendoring(unittest.TestCase):
         opts.update(kw)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = install.cmd_uninstall(argparse.Namespace(**opts))
+            try:
+                code = install.cmd_uninstall(argparse.Namespace(**opts))
+            except SystemExit as exc:
+                code = exc.code
         return code, out.getvalue(), err.getvalue()
 
     def lock(self):
@@ -286,6 +289,51 @@ class Vendoring(unittest.TestCase):
         code, out, err = self.install(dest=None, force=True)
         self.assertEqual(code, 1)
         self.assertIn("..", err)
+
+    def test_a_lock_file_name_that_leaves_the_folder_is_refused_by_install_verify_and_uninstall(self):
+        # The reviewer's probe: a lock whose vendor file key is `../../x` (hash matching the target) made
+        # `uninstall --project` delete x outside the vendor folder; only install and verify checked the name.
+        self.install()
+        victim = self.proj.parent / "victim.txt"
+        victim.write_bytes(b"keep me\n")
+        inside = self.proj / "kept.txt"
+        inside.write_bytes(b"keep me too\n")
+        for key, target in (("../../../victim.txt", victim), ("../../kept.txt", inside), (str(victim), victim), ("sub/a.py", self.folder / "a.py")):
+            lock = self.lock()
+            lock["skills"]["alpha"]["vendor"]["files"] = {key: install.file_hash(target), "a.py": lock["skills"]["alpha"]["vendor"]["files"]["a.py"]}
+            (self.proj / ".agents" / LOCK).write_bytes(json.dumps(lock).encode("utf-8"))
+            for run in (lambda: self.uninstall(select=["alpha"]), lambda: self.uninstall(select=["alpha"], force=True), lambda: self.uninstall(),
+                        lambda: self.install(dest=None, force=True), self.verify):
+                code, out, err = run()
+                self.assertIn(code, (1, 2), key)
+                self.assertIn("is not a plain file name", err, key)
+            self.assertEqual((victim.read_bytes(), inside.read_bytes()), (b"keep me\n", b"keep me too\n"), key)
+            self.assertTrue((self.folder / "a.py").exists() and (self.proj / ".agents" / "skills" / "alpha").exists(), key)  # nothing was removed at all
+            self.assertEqual(self.lock()["skills"]["alpha"]["vendor"]["files"].keys(), lock["skills"]["alpha"]["vendor"]["files"].keys())
+
+    def test_the_same_folder_in_another_case_is_not_a_move_where_the_system_ignores_case(self):
+        self.install()
+        code, out, err = self.install(dest=("alpha=Tools/TS", "beta=tools/ts"))
+        if install.same_path("Tools/TS", "tools/ts"):  # Windows: the same folder, so nothing changes and the lock keeps its spelling
+            self.assertEqual((code, err), (0, ""), out)
+            self.assertEqual(self.lock()["skills"]["alpha"]["vendor"]["dest"], "tools/ts")
+        else:  # a case-sensitive system: another folder, which is a move
+            self.assertEqual(code, 1)
+            self.assertIn("uninstall --project", err)
+        self.assertEqual(self.install(dest=("alpha=other",))[0], 1)  # a really different folder is a move everywhere
+
+    def test_a_skill_in_conflict_prints_no_file_operations(self):
+        # The reviewer's probe: a vendor conflict still printed `[vendor write]` and `[vendor delete]` for operations that were not applied.
+        self.install()
+        fake_repo(self.repo, {**V2, "cat/alpha/vendor.json": manifest("scripts/a.py", "scripts/d.py"), "cat/alpha/scripts/d.py": "D = 1\n"})
+        self.write_copy("d.py", "D = 'mine'\n")  # unlisted: alpha is in conflict; a.py would be updated and b.py deleted
+        code, out, err = self.install(force=True)
+        self.assertEqual(code, 1)
+        self.assertIn("[conflict] cat/alpha", out)
+        self.assertEqual([line for line in out.splitlines() if "vendor" in line and "tools/ts/" in line and "c.py" not in line], [])
+        self.assertIn("[vendor unchanged] tools/ts/c.py", out)  # beta is not in conflict: its line stays
+        self.assertEqual((self.folder / "a.py").read_text(encoding="utf-8"), "A = 1\n")
+        self.assertTrue((self.folder / "b.py").exists())
 
     def test_verify_fails_on_an_edited_a_missing_and_an_extra_managed_file(self):
         self.install()
