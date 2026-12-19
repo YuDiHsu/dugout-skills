@@ -1,0 +1,29 @@
+name: Sources online
+
+# Weekly check that every source URL of every skill still answers (scripts/check_sources.py --online --strict). The checks of
+# pull requests stay offline (ci.yml); this run needs the network, so a dead link, a row older than a year or an `unverified`
+# row fails it here and nowhere else. GitHub emails a failed scheduled run to the person who last changed the cron line below,
+# or who re-enabled the workflow (https://docs.github.com/en/actions/concepts/workflows-and-actions/notifications-for-workflow-runs,
+# checked 2026-12-19); scheduled runs happen only on the default branch, and GitHub disables them after 60 days without
+# repository activity. A manual run: Actions, Sources online, Run workflow.
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"  # Mondays 05:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sources:
+    name: sources (online, strict)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Request every source URL
+        run: python scripts/check_sources.py --online --strict

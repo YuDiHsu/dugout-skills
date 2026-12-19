@@ -1,0 +1,76 @@
+name: Release trigger eval
+
+# The model trigger evaluation of scripts/check_triggers.py, run before a release is published (never on pull requests).
+# A tag push `v*` starts it; the release (`gh release create`) is made only after this run passed (CONTRIBUTING.md, Releasing).
+#
+# Credentials: no API key. The job proves its identity to Anthropic with the GitHub OIDC token (Workload Identity Federation)
+# and gets a short-lived access token. The federation rule of the owner matches only the subject prefix
+# `repo:YuDiHsu/package-skills:ref:refs/tags/v` of the owner YuDiHsu, so the exchange works only for a run on a `v*` tag:
+# a manual run (workflow_dispatch) must choose a tag in "Use workflow from", on a branch it stops at the first step.
+# Repository variables (Settings, Secrets and variables, Actions, Variables; they are IDs, not secrets):
+#   ANTHROPIC_FEDERATION_RULE_ID (fdrl_...), ANTHROPIC_ORGANIZATION_ID (a UUID), ANTHROPIC_SERVICE_ACCOUNT_ID (svac_...),
+#   ANTHROPIC_WORKSPACE_ID (wrkspc_...). The access token may expire within minutes; the SDK renews it (see the step below).
+# Sources (checked 2026-12-19): https://platform.claude.com/docs/en/manage-claude/wif-providers/github-actions and .../wif-reference.
+#
+# Model and thresholds: model `claude-haiku-5-5` (Claude API id, https://platform.claude.com/docs/en/models/haiku-5-5/overview,
+# checked 2026-12-19), the same model as the last measured run (recall 0.995, precision 0.958 on v0.4.0 through omp, 183 should-trigger
+# and 109 should-not-trigger requests). The model samples, so a rerun differs by a request or two; the floors leave room for that and
+# for a few new requests, and still fail on a description that stops being found:
+#   recall    0.97  (0.995 minus 0.025: up to 5 of the 183 should-trigger requests may be missed; the last run missed 1)
+#   precision 0.92  (0.958 minus 0.038: the pair count is smaller than the request count, so one wrong pair moves it more)
+# Lower a floor only with the evidence of a rerun; raise it when several releases in a row measure well above it.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-triggers-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  trigger-eval:
+    name: model trigger evaluation (claude-haiku-5-5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+      ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+      ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+      ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+    steps:
+      - name: Require a v* tag
+        if: github.ref_type != 'tag' || !startsWith(github.ref_name, 'v')
+        run: |
+          echo "::error title=Not a release tag::This job runs on a tag v*, not on ${GITHUB_REF}. The federation rule accepts only tag refs. Re-run with Use workflow from set to the tag."
+          exit 1
+      - name: Require the repository variables
+        run: |
+          missing=""
+          for name in ANTHROPIC_FEDERATION_RULE_ID ANTHROPIC_ORGANIZATION_ID ANTHROPIC_SERVICE_ACCOUNT_ID ANTHROPIC_WORKSPACE_ID; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error title=Missing repository variables::Add these under Settings, Secrets and variables, Actions, Variables:$missing"
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install the Anthropic SDK (pinned)
+        run: python -m pip install "anthropic==2.23.0"
+      - name: Run the trigger evaluation in model mode
+        # Each model call is its own process: scripts/anthropic_ask.py builds anthropic.WorkloadIdentityCredentials, whose identity token
+        # provider fetches a fresh GitHub OIDC token (audience https://api.anthropic.com) from the runner for every exchange; the SDK
+        # exchanges it, renews the access token before it expires and drops it on a 401. No token is printed or put on a command line.
+        run: >
+          python scripts/check_triggers.py --jobs 4 --timeout 300 --min-recall 0.97 --min-precision 0.92
+          --model-cmd "python $GITHUB_WORKSPACE/scripts/anthropic_ask.py --model claude-haiku-5-5 --system 'Answer only in the requested format.'"
