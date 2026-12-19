@@ -40,7 +40,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 1. Run the validator; fix every finding in the skill, not in the validator.
 2. Test-install into temporary folders (user level and a project); never into the real user folder.
 3. Write `evals/triggers.json` (5-8 requests that must find the skill, 3-5 near-misses that belong to a sibling; format in [references/skill-anatomy.md](references/skill-anatomy.md)) and run the repository's trigger check if it has one. Change the description only for a real gap.
-4. Dry-run the skill on a small real task in a scratch project: activate it from a plain request and check it found the adapter, followed the steps and reported back as written. Adjust the description if it did not activate.
+4. Dry-run the skill on a small real task in a scratch project: activate it from a plain request and check it found the adapter, followed the steps and reported back as written. Adjust the description if it did not activate. For a skill whose result a program can check, add 3-5 task evals (format in [references/skill-anatomy.md](references/skill-anatomy.md), Task evals) and compare a run with the skill against one without it.
 5. Add the skill to the repository's tables and changelog in the same commit.
 
 ## Revise it

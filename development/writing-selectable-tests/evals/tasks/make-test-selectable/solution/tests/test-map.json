@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "test_roots": [
+    "tests"
+  ],
+  "always_all": [
+    "tests/test-map.json",
+    "**/conftest.py"
+  ],
+  "external_reads": {
+    "git": []
+  }
+}

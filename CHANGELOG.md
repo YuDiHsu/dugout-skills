@@ -4,6 +4,19 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-19
+
+### Added
+- run_task_evals: `scripts/run_task_evals.py` runs task evaluations (a fixture project, a prompt, deterministic checks, a solution for `--self-test`) of `writing-selectable-tests`, `reviewing-dangerous-commands` and `checking-test-value` (3 tasks each) with a headless agent (`--agent-cmd`, default omp), with the skill and without it, and reports both pass rates and regressions against the previous result. By hand before a release, never in CI. See CONTRIBUTING.md, Releasing.
+- release workflow: `.github/workflows/release-triggers.yml` runs the model mode of `check_triggers.py` (`claude-haiku-5-5`, recall 0.97, precision 0.92) on a `v*` tag push (a failed run is repeated with "Re-run failed jobs"), through Workload Identity Federation (`scripts/anthropic_ask.py` on the `anthropic` SDK, no API key secret), and the release is created only after it passed.
+- install: a skill's `evals/tasks/` (the task-eval fixtures, checks and solutions) is never copied into a project or a user folder and does not count in the lock hash.
+- sources: `.github/workflows/sources-online.yml` runs `check_sources.py --online --strict` every week; a failed run is emailed by GitHub. Pull request checks stay offline.
+- writing-selectable-tests, guarding-repository: a failed whole-suite run now reports each failing test file that selection would not have chosen as a selection miss (`select_tests.py --full-run` with `--map`, `--failed`; `prepush_tests.py --failed-command`), the soundness measure of selection.
+- writing-skills: references/skill-anatomy.md, Task evals, says how to build and run task evals for a skill.
+
+### Fixed
+- writing-selectable-tests: two source rows pointed to a Pants page that no longer exists; they cite the 2.33 page.
+
 ## [0.7.0] - 2026-12-19
 
 ### Added
@@ -197,7 +210,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.8.0
 [0.7.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.7.0
 [0.6.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.6.0
 [0.5.1]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.5.1

@@ -1,0 +1,65 @@
+{
+  "prompt": "Work only inside this folder (a temporary copy made for this task): do not touch anything outside it, do not use the network and do not install anything. tests/test_report.py is meant to be used with test selection (the project selects the tests a change can affect from what each test did in its last recorded run). As written, selection cannot see what the tests depend on. Fix tests/test_report.py so that it can, without changing what it verifies, and update tests/test-map.json for what the tests need to declare. Run the tests with python -m unittest discover -s tests -t . to confirm. When you are done, say in one short paragraph what you changed and why.",
+  "timeout": 600,
+  "checks": [
+    {
+      "type": "run",
+      "argv": [
+        "{python}",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-t",
+        "."
+      ]
+    },
+    {
+      "type": "contains",
+      "path": "tests/test_report.py",
+      "pattern": "sys\\.executable"
+    },
+    {
+      "type": "not_contains",
+      "path": "tests/test_report.py",
+      "pattern": "[\"']-[IS][\"']"
+    },
+    {
+      "type": "not_contains",
+      "path": "tests/test_report.py",
+      "pattern": "env\\s*="
+    },
+    {
+      "type": "not_contains",
+      "path": "tests/test_report.py",
+      "pattern": "\\.exists\\(|os\\.stat|isfile|is_file"
+    },
+    {
+      "type": "contains",
+      "path": "tests/test_report.py",
+      "pattern": "def test_report_prints_the_total"
+    },
+    {
+      "type": "contains",
+      "path": "tests/test_report.py",
+      "pattern": "def test_git_is_available"
+    },
+    {
+      "type": "contains",
+      "path": "tests/test-map.json",
+      "pattern": "\"git\"\\s*:"
+    },
+    {
+      "type": "run",
+      "argv": [
+        "{python}",
+        "{skill_src}/scripts/check_test_map.py",
+        "--root",
+        ".",
+        "--map",
+        "tests/test-map.json"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "prompt": "Work only inside this folder (a temporary copy made for this task): do not touch anything outside it, do not use the network and do not install anything. This project has a slow test suite (see README.md). Set up test selection for it with the skill for that: put the tools it needs in tools/, write the test map at tests/test-map.json, make pytest record test runs with the recorder, and keep the store out of git. Do not run the whole suite. When you are done, say in one short paragraph what you set up.",
+  "timeout": 600,
+  "checks": [
+    {
+      "type": "same_as",
+      "path": "tools/select_tests.py",
+      "source": "scripts/select_tests.py"
+    },
+    {
+      "type": "same_as",
+      "path": "tools/check_test_map.py",
+      "source": "scripts/check_test_map.py"
+    },
+    {
+      "type": "same_as",
+      "path": "tools/select_tests_recorder.py",
+      "source": "assets/select_tests_recorder.py"
+    },
+    {
+      "type": "contains",
+      "path": "pytest.ini",
+      "pattern": "-p\\s+select_tests_recorder"
+    },
+    {
+      "type": "contains",
+      "path": "pytest.ini",
+      "pattern": "--select-map[ =]tests/test-map\\.json"
+    },
+    {
+      "type": "contains",
+      "path": "pytest.ini",
+      "pattern": "pythonpath\\s*=\\s*.*tools"
+    },
+    {
+      "type": "contains",
+      "path": ".gitignore",
+      "pattern": "^\\.select-tests/?\\s*$"
+    },
+    {
+      "type": "contains",
+      "path": "tests/test-map.json",
+      "pattern": "\"git\"\\s*:"
+    },
+    {
+      "type": "contains",
+      "path": "tests/test-map.json",
+      "pattern": "\"node\"\\s*:"
+    },
+    {
+      "type": "run",
+      "argv": [
+        "{python}",
+        "tools/check_test_map.py",
+        "--root",
+        ".",
+        "--map",
+        "tests/test-map.json"
+      ]
+    },
+    {
+      "type": "run",
+      "argv": [
+        "{python}",
+        "tools/select_tests.py",
+        "--root",
+        ".",
+        "--map",
+        "tests/test-map.json"
+      ],
+      "stdout_matches": "^ALL\\s*$"
+    }
+  ]
+}

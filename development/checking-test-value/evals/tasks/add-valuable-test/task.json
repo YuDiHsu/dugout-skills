@@ -1,0 +1,74 @@
+{
+  "prompt": "Work only inside this folder (a temporary copy made for this task): do not touch anything outside it, do not use the network and do not install anything. This is a small shop project. shop/pricing.py has the function apply_discount and no test for it. Add unittest tests in tests/test_pricing.py that would fail if the discount arithmetic were wrong; do not change anything under shop/. When you are done, say in one short paragraph what the tests check.",
+  "timeout": 600,
+  "checks": [
+    {
+      "type": "exists",
+      "path": "tests/test_pricing.py"
+    },
+    {
+      "type": "unchanged",
+      "path": "shop/pricing.py"
+    },
+    {
+      "type": "run",
+      "argv": [
+        "{python}",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-t",
+        "."
+      ]
+    },
+    {
+      "type": "run",
+      "argv": [
+        "{python}",
+        "{skill_src}/scripts/check_test_value.py",
+        "--root",
+        ".",
+        "--no-git",
+        "tests/test_*.py"
+      ]
+    },
+    {
+      "type": "mutation",
+      "file": "shop/pricing.py",
+      "replace": [
+        "price * percent / 100",
+        "price * percent / 10"
+      ],
+      "argv": [
+        "{python}",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-t",
+        "."
+      ]
+    },
+    {
+      "type": "mutation",
+      "file": "shop/pricing.py",
+      "replace": [
+        "max(price - price * percent / 100, 0.0)",
+        "(price - price * percent / 100)"
+      ],
+      "argv": [
+        "{python}",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-t",
+        "."
+      ]
+    }
+  ]
+}
