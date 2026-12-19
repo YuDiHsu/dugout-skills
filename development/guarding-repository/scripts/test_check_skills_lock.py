@@ -117,6 +117,47 @@ class SkillsLockTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("cannot read", r.stderr)
 
+    def claude_copy(self, name: str, text: str = "# skill\n") -> Path:
+        folder = self.root / ".claude" / "skills" / name
+        (folder / "scripts").mkdir(parents=True, exist_ok=True)
+        (folder / "SKILL.md").write_bytes(text.encode("utf-8"))
+        (folder / "scripts" / "tool.py").write_bytes("print(1)\n".encode("utf-8"))
+        return folder
+
+    def write_targets(self, name: str, agents: dict) -> None:
+        self.lock.parent.mkdir(parents=True, exist_ok=True)
+        entry = {"sha256": "unused", "targets": agents}
+        self.lock.write_text(json.dumps({"skills": {name: entry}}), encoding="utf-8")
+
+    def test_every_recorded_copy_is_checked(self) -> None:
+        omp, claude = self.skill("alpha"), self.claude_copy("alpha")
+        digest = csl.tree_hash(omp)
+        self.write_targets("alpha", {"omp": {"dest": ".agents/skills", "sha256": digest}, "claude": {"dest": ".claude/skills", "sha256": digest}})
+        self.assertEqual(self.run_check().returncode, 0)
+        (claude / "scripts" / "tool.py").write_text("print(2)\n", encoding="utf-8")
+        r = self.run_check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("alpha: content differs from the lock in .claude/skills", r.stdout)
+
+    def test_a_claude_only_pin_needs_no_agents_folder_and_other_claude_skills_are_left_alone(self) -> None:
+        claude = self.claude_copy("alpha")
+        self.claude_copy("our-own-skill")
+        self.write_targets("alpha", {"claude": {"dest": ".claude/skills", "sha256": csl.tree_hash(claude)}})
+        r = self.run_check()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertFalse(self.skills.exists())
+
+    def test_a_missing_claude_copy_and_an_unsafe_destination_fail(self) -> None:
+        self.write_targets("alpha", {"claude": {"dest": ".claude/skills", "sha256": "0" * 64}})
+        r = self.run_check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("alpha: locked but missing", r.stdout)
+        for bad in ("../outside", "/abs", "C:/abs", "~/x", ""):
+            self.write_targets("alpha", {"claude": {"dest": bad, "sha256": "0" * 64}})
+            r = self.run_check()
+            self.assertEqual(r.returncode, 1, bad)
+            self.assertIn("unsafe destination", r.stdout, bad)
+
     def test_default_project_is_cwd(self) -> None:
         self.skill("alpha")
         self.pinned("alpha")

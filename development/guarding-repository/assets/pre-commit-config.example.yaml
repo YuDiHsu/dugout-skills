@@ -1,19 +1,19 @@
 # Example local hooks; copy into the project's .pre-commit-config.yaml and adjust paths and flags from the adapter.
 # `language: unsupported` needs pre-commit 4.4.0 or later; older versions call it `system`.
-# Pinned skill copies under .agents/skills/ are excluded from the scanners (they contain the patterns the scanners detect); check_skills_lock.py guards those copies.
+# Pinned skill copies under .agents/skills/ (and .claude/skills/ when the project pins for Claude Code too) are excluded from the scanners (they contain the patterns the scanners detect); check_skills_lock.py guards those copies.
 default_install_hook_types: [pre-commit, commit-msg, pre-push]
 repos:
   - repo: local
     hooks:
       - id: secrets
         name: block environment files and secrets
-        entry: python <hooks>/check_secrets.py --exclude "<hooks>/*" --exclude ".agents/skills/*"
+        entry: python <hooks>/check_secrets.py --exclude "<hooks>/*" --exclude ".agents/skills/*" --exclude ".claude/skills/*"
         language: unsupported
         pass_filenames: false
         always_run: true
       - id: guardrails
         name: block new suppressions, deleted tests, workstation paths
-        entry: python <hooks>/check_guardrails.py --skip <hooks>/ --skip .agents/skills/
+        entry: python <hooks>/check_guardrails.py --skip <hooks>/ --skip .agents/skills/ --skip .claude/skills/
         language: unsupported
         pass_filenames: false
         always_run: true
@@ -28,7 +28,7 @@ repos:
         entry: python <hooks>/check_skills_lock.py
         language: unsupported
         pass_filenames: false
-        files: ^\.agents/
+        files: ^\.(agents|claude)/
       - id: commit-msg
         name: commit message format
         entry: python <hooks>/check_commit_msg.py --summary-script <none|cjk|latin>

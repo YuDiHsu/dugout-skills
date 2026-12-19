@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- install: `--agent omp|claude|both` on `user`, `project` and `uninstall` (default omp, existing locks and projects are unchanged). Claude Code copies go to `.claude/skills` (project) or `~/.claude/skills` (user, `--claude-target`); the one lock records each copy under `targets` with `dest` and `sha256`, `verify` checks every copy, `uninstall` removes only the recorded ones, and a recorded target is refreshed by every later install. See INSTALL.md, section 7.
+- writing-agents-md: `scripts/compile_claude_md.py` (`build`, `check`) writes an import-only `CLAUDE.md` (`@AGENTS.md` under a generated banner) next to every AGENTS.md, only when the project declares Claude Code, and never overwrites a `CLAUDE.md` with other content. `references/claude-code.md` records how Claude Code loads AGENTS.md, CLAUDE.md and `.claude/rules/`.
+- working-on-windows, guarding-repository: Claude Code forms of the omp rules in `assets/claude-rules/`: `powershell-utf8-bom.md` (`paths: **/*.ps1`) and `git-safety.md`, which is advice loaded every session because Claude Code rules have no command condition.
+- keeping-docs-consistent: `scripts/docs_impact_claude_hook.py`, a SessionStart and Stop hook for Claude Code that lists the documents a session leaves out of date as non-blocking feedback (`additionalContext`); the settings entry is `assets/claude-hook/settings.json`, see `references/docs-impact.md`.
+
+### Changed
+- guarding-repository: `check_skills_lock.py` checks every copy a lock entry records under `targets` (a Claude Code only pin needs no `.agents/skills`), and the example hook config also excludes `.claude/skills/` from the secret and guardrail scanners.
+- README: the automation targets omp and Claude Code; the danger-review extension, the RULES.md compile step and the model trigger evals stay omp. ROADMAP: the Claude Code target is delivered; the danger-review port remains, to be discussed with the owner.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added

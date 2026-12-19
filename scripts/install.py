@@ -14,6 +14,14 @@ Subcommands
   verify                  list installed skills, check front-matter name == folder name and lock hashes
   uninstall               remove installed skills (only ones this tool put there, unless --force)
 
+Agents: `--agent omp|claude|both` (install and uninstall; default omp, so nothing changes for existing users) chooses
+which harness folders receive a copy. omp is the shared `.agents/skills` folder; claude is `.claude/skills` in a project
+or ~/.claude/skills at user level (override with --claude-target), the only folders Claude Code scans. Every copy of a
+skill is identical. The one lock (`.agents/skills.lock.json`, next to the omp folder at user level) records each copy
+under `skills.<name>.targets.<agent>` as `dest` and `sha256`; an entry installed for omp only has no `targets` key,
+exactly as before. A recorded target is refreshed by every later install of that skill, `verify` checks every recorded
+copy, and `uninstall` removes every recorded copy (or one agent's with --agent) when it is unedited.
+
 Vendored files: a skill may ship files the using project must hold itself (scripts its hooks call), listed in the skill's
 `vendor.json` (`{"files": ["scripts/x.py", ...]}`; the Agent Skills front matter has no field for it). `project` copies
 them, flat, into one folder per skill that the project names (`--vendor-dest SKILL=FOLDER`, kept in the lock), and records
@@ -46,6 +54,8 @@ DEFAULT_SOURCE = "https://github.com/YuDiHsu/package-skills.git"
 SKIP_NAMES = {"__pycache__", ".git", ".DS_Store", ".pytest_cache"}
 LOCK_NAME = "skills.lock.json"
 PRINCIPLES = REPO / "PRINCIPLES.md"
+AGENTS = ("omp", "claude")
+PROJECT_DEST = {"omp": ".agents/skills", "claude": ".claude/skills"}
 
 
 def categories() -> list[Path]:
@@ -274,15 +284,20 @@ def file_hash(path: Path) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def vendor_folder(project: Path, dest: str) -> Path:
-    """The destination folder inside the project; ValueError when it escapes the project (also through a symlink)."""
-    rel = safe_rel(dest, "vendor destination")
+def project_folder(project: Path, dest: object, what: str) -> Path:
+    """A folder inside the project; ValueError when it escapes the project (also through a symlink)."""
+    rel = safe_rel(dest, what)
     folder = project / rel
     try:
         folder.resolve().relative_to(project.resolve())
     except ValueError:
-        raise ValueError(f"vendor destination {dest!r} resolves outside the project {project}") from None
+        raise ValueError(f"{what} {dest!r} resolves outside the project {project}") from None
     return folder
+
+
+def vendor_folder(project: Path, dest: str) -> Path:
+    """The vendor destination folder inside the project."""
+    return project_folder(project, dest, "vendor destination")
 
 
 def locked_vendor(project: Path, entry: object) -> tuple[str, Path, dict[str, str]] | None:
@@ -446,15 +461,105 @@ def remove_empty(folder: Path) -> None:
 # ----------------------------------------------------------------------------------------------- install
 
 
+def project_of(args: argparse.Namespace) -> Path | None:
+    """The project root when the command works on a project (`project PATH`, `--project PATH`), else None (user level)."""
+    given = getattr(args, "path", None)
+    if given is None:
+        given = getattr(args, "project", None)
+    if given is None:
+        return None
+    project = Path(given).expanduser().resolve()
+    if not project.is_dir():
+        fail(f"project folder {project} does not exist")
+    return project
+
+
 def resolve_dirs(args: argparse.Namespace) -> tuple[Path, Path]:
-    """Return (skills dir, lock file) for user/project/verify/uninstall."""
-    if getattr(args, "path", None) is not None or getattr(args, "project", None) is not None:
-        project = Path(args.path if getattr(args, "path", None) is not None else args.project).expanduser().resolve()
-        if not project.is_dir():
-            fail(f"project folder {project} does not exist")
+    """Return (omp skills dir, lock file) for user/project/verify/uninstall."""
+    project = project_of(args)
+    if project is not None:
         return project / ".agents" / "skills", project / ".agents" / LOCK_NAME
     target = Path(args.target).expanduser().resolve() if getattr(args, "target", None) else Path.home() / ".agents" / "skills"
     return target, target.parent / LOCK_NAME
+
+
+def claude_dir(args: argparse.Namespace) -> Path:
+    """The Claude Code skills folder: <project>/.claude/skills, or ~/.claude/skills (or --claude-target) at user level."""
+    project = project_of(args)
+    if project is not None:
+        return project / ".claude" / "skills"
+    given = getattr(args, "claude_target", None)
+    return Path(given).expanduser().resolve() if given else Path.home() / ".claude" / "skills"
+
+
+def wanted_agents(choice: str | None) -> list[str]:
+    """`--agent` value to the agents it names; omp when it is not given."""
+    return {"claude": ["claude"], "both": ["omp", "claude"]}.get(choice or "omp", ["omp"])
+
+
+def lock_dest(folder: Path, project: Path | None) -> str:
+    """How the lock names a skills folder: relative to the project, or ~/... / absolute at user level."""
+    folder = folder.resolve()
+    if project is not None:
+        return folder.relative_to(project.resolve()).as_posix()
+    try:
+        return "~/" + folder.relative_to(Path.home().resolve()).as_posix()
+    except ValueError:
+        return folder.as_posix()
+
+
+def locked_targets(project: Path | None, entry: object, omp_dir: Path) -> dict[str, tuple[str, Path, str]]:
+    """The copies a lock entry records, as {agent: (destination text, folder, sha256)}.
+
+    An entry without `targets` is the older form: one omp copy in `omp_dir` hashed by the entry's `sha256`. Raises
+    ValueError for a malformed record or a destination that leaves the project, so a lock edited by hand or by a bad
+    merge cannot make install, verify or uninstall touch anything outside it."""
+    if not isinstance(entry, dict):
+        return {}
+    raw = entry.get("targets")
+    if raw is None:
+        return {"omp": (lock_dest(omp_dir, project), omp_dir, str(entry.get("sha256") or ""))}
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError('lock "targets" must be {"omp"|"claude": {"dest": folder, "sha256": hash}}')
+    out: dict[str, tuple[str, Path, str]] = {}
+    for agent, rec in raw.items():
+        if agent not in AGENTS or not isinstance(rec, dict):
+            raise ValueError(f'lock target {agent!r}: expected "omp" or "claude" with {{"dest": folder, "sha256": hash}}')
+        dest = rec.get("dest")
+        if project is not None:
+            folder = project_folder(project, dest, "lock target destination")
+        elif isinstance(dest, str) and dest.strip():
+            folder = Path(dest).expanduser()
+        else:
+            raise ValueError(f"lock target {agent!r}: expected a non-empty destination")
+        out[agent] = (str(dest), folder, str(rec.get("sha256") or ""))
+    return out
+
+
+def same_folder(a: Path, b: Path) -> bool:
+    return os.path.normcase(str(a.resolve())) == os.path.normcase(str(b.resolve()))
+
+
+def target_records(copies: dict[str, tuple[str, Path, str]]) -> dict | None:
+    """The `targets` object for a lock entry; None when the skill has only the omp copy (the older form, no key)."""
+    if set(copies) == {"omp"}:
+        return None
+    return {agent: {"dest": dest, "sha256": digest} for agent, (dest, _, digest) in sorted(copies.items())}
+
+
+class SkillPlan:
+    """What an install does to one skill's copies and vendored files, decided before anything is written."""
+
+    def __init__(self, skill: "Skill", digest: str) -> None:
+        self.skill = skill
+        self.digest = digest
+        self.acts: list[tuple[str, Path, str]] = []  # (agent, skills folder, install|replace|unchanged|conflict)
+        self.vendor: VendorPlan | None = None
+        self.problems: list[str] = []
+
+    @property
+    def conflict(self) -> bool:
+        return bool(self.problems) or any(act == "conflict" for _, _, act in self.acts)
 
 
 def cmd_install(args: argparse.Namespace, mode: str) -> int:
@@ -479,11 +584,13 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
     if lock and lock.get("source") is not None and not same_source(lock["source"], info["source"]) and not args.force:
         fail(f"{lock_path} belongs to another source ({lock.get('source')}); pass --force to take it over")
 
-    project = Path(args.path).expanduser().resolve() if pinned else None
+    project = project_of(args) if pinned else None
     wanted = parse_vendor_dest(getattr(args, "vendor_dest", None), discover()) if pinned else {}
     if not pinned and getattr(args, "vendor_dest", None):
         fail("--vendor-dest applies to `project` only: vendored files belong to one project")
     adopt = bool(getattr(args, "adopt", False))
+    requested = wanted_agents(getattr(args, "agent", None))
+    folders = {"omp": dest_dir, "claude": claude_dir(args)}
     claimed: dict[str, str] = {}  # vendored file (case folded where the system folds it) -> the skill that owns it
     for name, entry in lock.get("skills", {}).items():
         try:
@@ -493,79 +600,102 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
         for fname in known[2] if known else ():
             claimed[os.path.normcase(f"{known[0]}/{fname}")] = name
 
-    plan = []  # (skill, action, hash, vendor plan)
-    conflicts = 0
-    vendor_conflicts: list[str] = []
+    plans: list[SkillPlan] = []
     for s in skills:
-        target = dest_dir / s.name
-        src_hash = source_hash(s)
-        if target.is_symlink() or target.exists():
-            same = not target.is_symlink() and target.is_dir() and tree_hash(target) == src_hash
-            if same:
-                action = "unchanged"
-            elif args.force:
-                action = "replace"
+        sp = SkillPlan(s, source_hash(s))
+        entry = lock.get("skills", {}).get(s.name)
+        recorded: dict[str, tuple[str, Path, str]] = {}
+        try:
+            recorded = locked_targets(project, entry, dest_dir)
+        except ValueError as exc:
+            fail(f"{s.name}: lock target entry: {exc}")
+        for agent in AGENTS:  # an agent already recorded for this skill is refreshed whatever --agent says
+            if agent not in requested and agent not in recorded:
+                continue
+            folder = folders[agent]
+            if agent in recorded and not same_folder(recorded[agent][1], folder):
+                if agent in requested:
+                    sp.problems.append(f"{s.name} has its {agent} copy in {recorded[agent][0]!r}, not {lock_dest(folder, project)!r}; run `uninstall --agent {agent}` for it first to move it")
+                folder = recorded[agent][1]
+            target = folder / s.name
+            if target.is_symlink() or target.exists():
+                same = not target.is_symlink() and target.is_dir() and tree_hash(target) == sp.digest
+                act = "unchanged" if same else ("replace" if args.force else "conflict")
             else:
-                action = "conflict"
-        else:
-            action = "install"
-        vp = None
-        if pinned and action != "conflict":
-            vp = plan_vendor(s, project, wanted.get(s.name), lock, claimed, adopt, args.force)
-            if vp is not None and vp.problems:
-                action = "conflict"
-                vendor_conflicts += vp.problems
-        if action == "conflict":
-            conflicts += 1
-        plan.append((s, action, src_hash, vp))
+                act = "install"
+            sp.acts.append((agent, folder, act))
+        if pinned and not sp.conflict:
+            sp.vendor = plan_vendor(s, project, wanted.get(s.name), lock, claimed, adopt, args.force)
+            if sp.vendor is not None:
+                sp.problems += sp.vendor.problems
+        plans.append(sp)
 
+    conflicts = sum(1 for sp in plans if sp.conflict)
     prefix = "dry-run " if args.dry_run else ""
-    for s, action, _, vp in plan:
-        note = "  (differs from the source; use --force to overwrite)" if action == "conflict" and not (vp and vp.problems) else ""
-        say(f"{prefix}{action}", f"{s.rel} -> {dest_dir / s.name}{note}")
+    for sp in plans:
+        for agent, folder, act in sp.acts:
+            shown = f"{sp.skill.rel} -> {folder / sp.skill.name}"
+            if sp.problems or act == "conflict":
+                note = "  (differs from the source; use --force to overwrite)" if act == "conflict" and not sp.problems else ""
+                say(f"{prefix}conflict", f"{shown}{note}")
+            elif sp.conflict:
+                say(f"{prefix}blocked", f"{shown}  (another copy of this skill is in conflict; nothing changed)")
+            else:
+                say(f"{prefix}{act}", shown)
+        vp = sp.vendor
         if vp is not None and vp.skipped:
             say(f"{prefix}vendor", vp.skipped)
-        for op, name, _src, detail in (vp.ops if vp is not None and action != "conflict" else []):  # a skill in conflict does none of them
+        for op, name, _src, detail in (vp.ops if vp is not None and not sp.conflict else []):  # a skill in conflict does none of them
             say(f"{prefix}vendor {op}", f"{vp.dest}/{name}" + (f"  ({detail})" if detail else ""))
-    for problem in vendor_conflicts:
-        print(f"error: vendor: {problem}", file=sys.stderr)
+    for sp in plans:
+        for problem in sp.problems:
+            print(f"error: {'vendor: ' if sp.vendor is not None and problem in sp.vendor.problems else ''}{problem}", file=sys.stderr)
     if conflicts:
-        if vendor_conflicts:
+        if any(sp.problems for sp in plans):
             print(f"{conflicts} skill(s) cannot be installed (see the errors above); nothing was changed for them.", file=sys.stderr)
         else:
             print(f"{conflicts} skill(s) already exist with different content; nothing was changed for them. Re-run with --force to overwrite.", file=sys.stderr)
 
     if not args.dry_run:
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        for s, action, _, vp in plan:
-            target = dest_dir / s.name
-            if action in ("install", "replace"):
-                if action == "replace":
-                    remove(target)
-                copy_skill(s, target)
-            if vp is not None and action != "conflict" and vp.folder is not None:
-                apply_vendor(vp)
+        for sp in plans:
+            if sp.conflict:
+                continue
+            for agent, folder, act in sp.acts:
+                target = folder / sp.skill.name
+                if act in ("install", "replace"):
+                    folder.mkdir(parents=True, exist_ok=True)
+                    if act == "replace":
+                        remove(target)
+                    copy_skill(sp.skill, target)
+            if sp.vendor is not None and sp.vendor.folder is not None:
+                apply_vendor(sp.vendor)
         entries = dict(lock.get("skills", {}))
         old_source = lock.get("source")
         if entries and old_source is not None and not same_source(old_source, info["source"]):
             print(f"[lock] warning: taking over {lock_path} from source {old_source}; keeping its entries, which still describe what is installed: {', '.join(sorted(entries))}", file=sys.stderr)
-        for s, action, h, vp in plan:
-            if action != "conflict":
-                entries[s.name] = {"path": s.rel, "commit": info["commit"], "sha256": h}
-                vendor = vp.entry() if vp is not None else None
-                if vendor:
-                    entries[s.name]["vendor"] = vendor
-        installed_any = any(a != "conflict" for _, a, _, _ in plan)
-        if installed_any:
+        for sp in plans:
+            if sp.conflict:
+                continue
+            entries[sp.skill.name] = {"path": sp.skill.rel, "commit": info["commit"], "sha256": sp.digest}
+            vendor = sp.vendor.entry() if sp.vendor is not None else None
+            if vendor:
+                entries[sp.skill.name]["vendor"] = vendor
+            copies = {agent: (lock_dest(folder, project), folder, sp.digest) for agent, folder, _ in sp.acts}
+            records = target_records(copies)
+            if records:
+                entries[sp.skill.name]["targets"] = records
+        if any(not sp.conflict for sp in plans):
             write_lock(lock_path, {"source": info["source"], "commit": info["commit"], "dirty": info["dirty"], "skills": dict(sorted(entries.items()))})
             say("lock", f"wrote {lock_path}")
     else:
         say("dry-run lock", f"would write {lock_path} (source {info['source']}, commit {info['commit']})")
 
     if pinned and args.scaffold_adapters:
-        scaffold(project, [s for s, a, _, _ in plan if a != "conflict"], args.dry_run)
+        scaffold(project, [sp.skill for sp in plans if not sp.conflict], args.dry_run)
     if pinned and not args.dry_run:
         print("\nNext: register each skill in the nearest AGENTS.md covering the paths it acts on (root only for repository-wide skills) and fill its adapter (see INSTALL.md, step 'Adapters').")
+    if "claude" in requested and not args.dry_run:
+        print("\nClaude Code scans only .claude/skills. It reads AGENTS.md itself (v2.1.277 or later) as long as no CLAUDE.md exists; to keep AGENTS.md the one source once a CLAUDE.md appears, or on older versions, generate import-only CLAUDE.md files with the writing-agents-md skill (INSTALL.md, 'Claude Code').")
     return 1 if conflicts else 0
 
 
@@ -589,13 +719,14 @@ def scaffold(project: Path, skills: list[Skill], dry: bool) -> None:
 # ----------------------------------------------------------------------------------------------- verify
 
 
-def verify_vendor(project: Path, skills_dir: Path, locked: dict, errors: list[str], warns: list[str]) -> int:
-    """Check the vendored copies against the lock and the pinned skill. Returns the number of files checked."""
+def verify_vendor(project: Path, pinned_copies: dict[str, Path], locked: dict, errors: list[str], warns: list[str]) -> int:
+    """Check the vendored copies against the lock and the pinned skill (`pinned_copies`: skill name to one installed
+    copy of it). Returns the number of files checked."""
     checked = 0
     for name, entry in sorted(locked.items()):
-        pinned = skills_dir / name
+        pinned = pinned_copies.get(name)
         try:
-            shipped = read_vendor_manifest(pinned) if pinned.is_dir() else {}
+            shipped = read_vendor_manifest(pinned) if pinned is not None and pinned.is_dir() else {}
         except ValueError as exc:
             errors.append(f"{name}: pinned skill: {exc}")
             continue
@@ -627,53 +758,83 @@ def verify_vendor(project: Path, skills_dir: Path, locked: dict, errors: list[st
     return checked
 
 
+def folder_key(folder: Path) -> str:
+    return os.path.normcase(str(folder.resolve()))
+
+
 def cmd_verify(args: argparse.Namespace) -> int:
     dest_dir, lock_path = resolve_dirs(args)
+    project = project_of(args)
     errors: list[str] = []
     warns: list[str] = []
-    if not dest_dir.is_dir():
-        print(f"error: skills folder {dest_dir} does not exist", file=sys.stderr)
-        return 1
     lock = load_lock(lock_path)
     locked = lock.get("skills", {})
+    copies: dict[str, dict[str, tuple[str, Path, str]]] = {}  # skill -> agent -> (destination text, folder, sha256)
+    for name, entry in sorted(locked.items()):
+        try:
+            copies[name] = locked_targets(project, entry, dest_dir)
+        except ValueError as exc:
+            errors.append(f"{name}: lock target entry: {exc}")
+    # every skills folder to list: the omp folder when it exists, and each folder a lock entry records a copy in
+    scan: dict[str, tuple[str, Path]] = {}
+    if dest_dir.is_dir():
+        scan[folder_key(dest_dir)] = ("omp", dest_dir)
+    for recs in copies.values():
+        for agent, (_, folder, _) in recs.items():
+            if folder.is_dir():
+                scan.setdefault(folder_key(folder), (agent, folder))
+    if not scan:
+        print(f"error: skills folder {dest_dir} does not exist", file=sys.stderr)
+        return 1
     repo_skills = {s.name: s for s in discover()} if PRINCIPLES.is_file() else {}
-    found = {}
-    for child in sorted(dest_dir.iterdir()):
-        skill_md = child / "SKILL.md"
-        if not skill_md.is_file():
-            continue
-        name = front_matter_name(skill_md)
-        status = "ok"
-        if name != child.name:
-            status = "NAME MISMATCH"
-            errors.append(f"{child}: front-matter name {name!r} does not equal the folder name {child.name!r}")
-        h = tree_hash(child.resolve()) if child.exists() else "-"
-        entry = locked.get(child.name)
-        if entry:
-            if entry.get("sha256") and entry["sha256"] != h and not child.is_symlink():
-                status = "MODIFIED"
-                errors.append(f"{child}: content differs from the lock (modified after install); reinstall with --force or restore it")
-            if args.against_source and child.name in repo_skills and source_hash(repo_skills[child.name]) != h:
-                warns.append(f"{child.name}: differs from this repository's current version; update it")
-        found[child.name] = status
-        origin = "locked" if entry else "unmanaged"
-        print(f"{status:<14} {child.name:<40} {h[:12]}  {origin}")
-    vendored = verify_vendor(lock_path.parent.parent, dest_dir, locked, errors, warns)
+    found: dict[str, str] = {}  # skill name -> status, in any scanned folder
+    present: set[tuple[str, str]] = set()  # (folder key, skill name)
+    for key, (agent, folder) in scan.items():
+        for child in sorted(folder.iterdir()):
+            skill_md = child / "SKILL.md"
+            if not skill_md.is_file():
+                continue
+            name = front_matter_name(skill_md)
+            status = "ok"
+            if name != child.name:
+                status = "NAME MISMATCH"
+                errors.append(f"{child}: front-matter name {name!r} does not equal the folder name {child.name!r}")
+            h = tree_hash(child.resolve()) if child.exists() else "-"
+            record = next((rec for a, rec in copies.get(child.name, {}).items() if folder_key(rec[1]) == key), None)
+            if record:
+                if record[2] and record[2] != h and not child.is_symlink():
+                    status = "MODIFIED"
+                    errors.append(f"{child}: content differs from the lock (modified after install); reinstall with --force or restore it")
+                if args.against_source and child.name in repo_skills and source_hash(repo_skills[child.name]) != h:
+                    warns.append(f"{child}: differs from this repository's current version; update it")
+            if status != "ok" or child.name not in found:
+                found[child.name] = status
+            present.add((key, child.name))
+            origin = ("locked" if record else "unmanaged") + (f" ({agent})" if agent != "omp" else "")
+            print(f"{status:<14} {child.name:<40} {h[:12]}  {origin}")
+    pinned_copies: dict[str, Path] = {}
+    for name, recs in copies.items():
+        for _, folder, _ in recs.values():
+            if (folder / name / "SKILL.md").is_file():
+                pinned_copies[name] = folder / name
+                break
+    vendored = verify_vendor(lock_path.parent.parent, pinned_copies, locked, errors, warns)
     if not found:
-        errors.append(f"no skills found in {dest_dir} (expected <name>/SKILL.md folders)")
-    for name in locked:
-        if name not in found:
-            errors.append(f"locked skill {name!r} is missing from {dest_dir}")
+        errors.append(f"no skills found in {', '.join(str(f) for _, f in scan.values())} (expected <name>/SKILL.md folders)")
+    for name, recs in copies.items():
+        for _, (_, folder, _) in sorted(recs.items()):
+            if (folder_key(folder), name) not in present:
+                errors.append(f"locked skill {name!r} is missing from {folder}")
     if args.select is not None:
         for s in select(list(repo_skills.values()), args.select):
             if s.name not in found:
-                errors.append(f"expected skill {s.name!r} is not installed in {dest_dir}")
+                errors.append(f"expected skill {s.name!r} is not installed in {', '.join(str(f) for _, f in scan.values())}")
     for w in warns:
         print(f"warning: {w}", file=sys.stderr)
     if errors:
         print("verification failed:\n  " + "\n  ".join(errors), file=sys.stderr)
         return 1
-    print(f"verification passed: {len(found)} skill(s) in {dest_dir}" + (f", {vendored} vendored file(s)" if vendored else ""))
+    print(f"verification passed: {len(found)} skill(s) in {', '.join(str(f) for _, f in scan.values())}" + (f", {vendored} vendored file(s)" if vendored else ""))
     return 0
 
 
@@ -682,14 +843,18 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def cmd_uninstall(args: argparse.Namespace) -> int:
     dest_dir, lock_path = resolve_dirs(args)
-    project = lock_path.parent.parent
+    project = lock_path.parent.parent  # the base of vendored files
+    scope = project_of(args)
     lock = load_lock(lock_path)
     locked = lock.get("skills", {})
     repo = {s.name: s for s in discover()}
     names = [s.name for s in select(list(repo.values()), args.select)] if args.select is not None else sorted(set(locked) | set(repo))
-    removed: list[str] = []
+    only = wanted_agents(args.agent) if getattr(args, "agent", None) else None  # None: every copy the lock records
+    defaults = {"omp": dest_dir, "claude": claude_dir(args)}  # where a skill the lock does not list would be
+    removed: dict[str, set[str]] = {}  # skill -> the agents whose copy was removed
     refused = 0
     vendored: dict[str, tuple[str, Path, dict[str, str]]] = {}
+    copies: dict[str, dict[str, tuple[str, Path, str]]] = {}
     for name in names:  # every lock record is checked before anything is removed
         try:
             record = locked_vendor(project, locked.get(name))
@@ -697,36 +862,68 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
             fail(f"{name}: lock vendor entry: {exc}. Nothing was removed; repair that record in the lock by hand (`dest` is a folder inside the project, the keys of `files` are plain file names in it) and repeat")
         if record:
             vendored[name] = record
+        try:
+            copies[name] = locked_targets(scope, locked.get(name), dest_dir)
+        except ValueError as exc:
+            fail(f"{name}: lock target entry: {exc}. Nothing was removed; repair that record in the lock by hand (`dest` is a folder inside the project) and repeat")
     for name in names:
-        target = dest_dir / name
-        if not (target.is_symlink() or target.exists()):
+        recs = copies[name]
+        if name in locked and recs:
+            agents = [a for a in recs if only is None or a in only]
+            folders = {a: recs[a][1] for a in agents}
+            digests = {a: recs[a][2] for a in agents}
+        else:  # not in the lock: the folders of the agents asked for, omp by default
+            agents = only if only is not None else ["omp"]
+            folders = {a: defaults[a] for a in agents}
+            digests = {a: "" for a in agents}
+        present = [a for a in agents if (folders[a] / name).is_symlink() or (folders[a] / name).exists()]
+        if not present:
             continue
-        h = tree_hash(target.resolve()) if not target.is_symlink() else None
-        ours = target.is_symlink() or (name in locked and locked[name].get("sha256") == h) or (name in repo and source_hash(repo[name]) == h)
-        if not ours and not args.force:
-            say("skip", f"{target}: modified or not installed by this repository; pass --force to remove it")
-            refused += 1
-            continue
-        if name in vendored:
+        refuse = False
+        for a in present:
+            target = folders[a] / name
+            h = tree_hash(target.resolve()) if not target.is_symlink() else None
+            ours = target.is_symlink() or (bool(digests[a]) and digests[a] == h) or (name in repo and source_hash(repo[name]) == h)
+            if not ours and not args.force:
+                say("skip", f"{target}: modified or not installed by this repository; pass --force to remove it")
+                refuse = True
+        final = name in locked and bool(recs) and set(recs) <= set(present)  # no recorded copy remains afterwards
+        if not refuse and final and name in vendored:
             dest, folder, files = vendored[name]
             edited = [f"{dest}/{n}" for n, h in sorted(files.items()) if (folder / n).is_file() and file_hash(folder / n) != h]
             if edited and not args.force:
-                say("skip", f"{target}: vendored {', '.join(edited)} was edited; pass --force to remove it with the skill")
-                refused += 1
-                continue
+                say("skip", f"{folders[present[0]] / name}: vendored {', '.join(edited)} was edited; pass --force to remove it with the skill")
+                refuse = True
+        if refuse:
+            refused += 1
+            continue
+        if final and name in vendored:
+            dest, folder, files = vendored[name]
             for fname in sorted(files):
                 say("dry-run remove" if args.dry_run else "remove", f"{dest}/{fname}  (vendored)")
                 if not args.dry_run and (folder / fname).is_file():
                     (folder / fname).unlink()
             if not args.dry_run:
                 remove_empty(folder)
-        say("dry-run remove" if args.dry_run else "remove", str(target))
-        if not args.dry_run:
-            remove(target)
-        removed.append(name)
+        for a in present:
+            target = folders[a] / name
+            say("dry-run remove" if args.dry_run else "remove", str(target))
+            if not args.dry_run:
+                remove(target)
+        removed[name] = set(present)
     if not args.dry_run and locked and removed:
-        for name in removed:
-            locked.pop(name, None)
+        for name, gone in removed.items():
+            if name not in locked:
+                continue
+            remaining = {a: rec for a, rec in copies[name].items() if a not in gone}
+            if not remaining:
+                locked.pop(name, None)
+                continue
+            records = target_records(remaining)
+            if records:
+                locked[name]["targets"] = records
+            else:
+                locked[name].pop("targets", None)
         if locked:
             lock["skills"] = locked
             write_lock(lock_path, lock)
@@ -744,6 +941,12 @@ def cmd_list(_: argparse.Namespace) -> int:
 
 
 # ----------------------------------------------------------------------------------------------- cli
+
+
+AGENT_HELP = (
+    "which harness folders get a copy: omp (.agents/skills, default), claude (.claude/skills in a project, ~/.claude/skills at user level) or both; "
+    "a copy the lock already records for a skill is refreshed whatever this says"
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -764,6 +967,8 @@ def build_parser() -> argparse.ArgumentParser:
     u = sub.add_parser("user", help="install into ~/.agents/skills/<name>/")
     common(u)
     u.add_argument("--target", metavar="DIR", help="skills folder to install into (default ~/.agents/skills)")
+    u.add_argument("--claude-target", metavar="DIR", help="Claude Code skills folder for --agent claude|both (default ~/.claude/skills)")
+    u.add_argument("--agent", choices=("omp", "claude", "both"), help=AGENT_HELP)
     u.add_argument("--force", action="store_true", help="replace existing folders whose content differs")
     u.add_argument("--allow-uncommitted", action="store_true", help=argparse.SUPPRESS)
     u.set_defaults(func=lambda a: cmd_install(a, "user"))
@@ -771,6 +976,7 @@ def build_parser() -> argparse.ArgumentParser:
     pr = sub.add_parser("project", help="pin a copy into <project>/.agents/skills/ and write skills.lock.json")
     pr.add_argument("path", help="project root")
     common(pr)
+    pr.add_argument("--agent", choices=("omp", "claude", "both"), help=AGENT_HELP)
     pr.add_argument("--force", action="store_true", help="replace existing folders whose content differs")
     pr.add_argument("--allow-uncommitted", action="store_true", help="pin even if this repository has no commit or uncommitted skill changes (lock is then not reproducible)")
     pr.add_argument("--vendor-dest", action="append", metavar="SKILL=FOLDER", help="folder (relative to the project, no `..`) that receives the files the skill lists in vendor.json; repeatable; kept in the lock, so an update needs it only the first time")
@@ -788,6 +994,8 @@ def build_parser() -> argparse.ArgumentParser:
     x = sub.add_parser("uninstall", help="remove installed skills")
     x.add_argument("--project", metavar="PATH", help="uninstall from PATH/.agents/skills instead of the user level")
     x.add_argument("--target", metavar="DIR", help="skills folder to remove from (default ~/.agents/skills)")
+    x.add_argument("--claude-target", metavar="DIR", help="Claude Code skills folder, for a user-level skill the lock does not record (default ~/.claude/skills)")
+    x.add_argument("--agent", choices=("omp", "claude", "both"), help="remove only this agent's copies (default: every copy the lock records, or the omp copy of a skill it does not list)")
     x.add_argument("--select", nargs="+", metavar="SEL", default=None, help="skills to remove (default: every skill of this repository that is installed)")
     x.add_argument("--dry-run", action="store_true", help="print what would be removed")
     x.add_argument("--force", action="store_true", help="also remove folders that were modified or not installed by this tool")

@@ -5,7 +5,7 @@ Copy to `.agents/adapters/guarding-repository/adapter.md` in the project and fil
 ## Paths
 - Hook scripts in the project: `<folder>`; pre-commit config: `<path>`.
 - Licence exceptions file: `<path>` (JSON `{"exceptions": {"<package>": "<reason>"}}`); requirement files checked: `<paths>`.
-- Agent rules (for example omp rules): `<folder>`.
+- Agent rules (omp rules folder, or `.claude/rules/` for Claude Code): `<folder>`.
 
 ## Rules
 - Commit message: types `<list>`, summary language `<none|cjk|latin>`, maximum `<N>` characters.

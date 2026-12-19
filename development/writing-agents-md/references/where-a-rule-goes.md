@@ -22,5 +22,10 @@ A rule can pass question 1 and still matter at 4: when a tool enforces it, the t
 - Sticky rules are a different thing: `RULES.md` is always carried in full (question 4).
 - Source: omp's rulebook documentation, `omp://rulebook-matching-pipeline.md` (sections "Native provider", "`description`", "`globs`", "`alwaysApply`"), and `omp://context-files.md` ("Sticky rules vs normal context"). Other harnesses use other formats; check the harness before copying the file.
 
+## Path-scoped rule files in Claude Code
+- A Markdown file at `<project>/.claude/rules/<name>.md` whose YAML front matter has a `paths` list of globs (`"src/api/**/*.ts"`, brace expansion allowed); the body is the rule text. `paths` is the only field read, any other key is ignored without an error.
+- The rule loads into context when Claude reads, writes or edits a matching file. Without `paths` the file loads at launch like `.claude/CLAUDE.md`, so a rule that every task needs belongs in AGENTS.md instead.
+- Rules are context, not enforcement (question 1 still comes first). Details: [claude-code](claude-code.md).
+
 ## When a rule fits two rows
 The earlier row wins. A procedure that also needs a hard boundary keeps the procedure in the skill and the boundary alone as a hard-rule line.

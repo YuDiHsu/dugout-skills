@@ -18,6 +18,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 - The project's check commands and hooks, so the file names them instead of restating them; the one task entry command (such as `just check`) that runs them.
 - The size caps for `scripts/check_instructions_size.py`: lines per file (default 200), and bytes or lines for the whole loaded chain.
 - For omp: the path of the generated rules file (default `.omp/RULES.md`) and its size cap in bytes (default 4000), or that the project does not use omp subagents.
+- For Claude Code: whether the project targets it, which asks for generated import-only `CLAUDE.md` files (default: not generated).
 
 ## Include only what the agent cannot find
 - Keep: environment traps, exact commands, boundaries on shared or external systems, decisions not visible in code (as pointers to decision records), git and commit rules.
@@ -50,6 +51,9 @@ omp's task subagents drop every context file named `AGENTS.md` but still receive
 - Mark a line only when it is a hard boundary a subagent must obey without reading anything else: a forbidden action, a shared or external system to leave alone, a commit or push rule. Background, commands and procedures stay unmarked; the file rides on every request, so keep it to a few lines.
 - Wrap the marked lines in `<!-- hard-rules:start -->` ... `<!-- hard-rules:end -->`, build with `scripts/compile_rules.py build AGENTS.md` (tests: `scripts/test_compile_rules.py`), run `check` in a pre-commit hook and commit the generated file (`check` exits 1 when it is missing, stale or hand-edited).
 - Marker details, exit codes, the hook entry and the nested-`.omp/` pitfall: read [omp-hard-rules](references/omp-hard-rules.md) before building or wiring the file.
+
+## Claude Code
+Claude Code reads AGENTS.md itself (v2.1.277 or later) only while no `CLAUDE.md` exists on the path, and ignores it once one does. Do not hand-write a second file. When the adapter declares Claude Code, generate import-only files: `scripts/compile_claude_md.py build` writes a `CLAUDE.md` containing `@AGENTS.md` under a generated banner next to every AGENTS.md, root and nested, and never overwrites a `CLAUDE.md` that has other content (it reports it, exit 1); `check` belongs in the pre-commit hook next to the other generated-file checks (tests: `scripts/test_compile_claude_md.py`). A project that does not declare Claude Code gets no such file. Load rules, the hook entry and `.claude/rules/`: [claude-code](references/claude-code.md).
 
 ## Growing the file
 Start short: the entry command, the red lines, the skills list. Then let the file grow only from evidence.

@@ -3,7 +3,11 @@
 
 Works offline and without a clone of the skill repository: it recomputes the content hash of every folder under
 <project>/.agents/skills/ and compares it with <project>/.agents/skills.lock.json, the file written by the skill
-repository's `install.py project`. Use it as a pre-commit hook so a hand edit of a pinned skill is caught; change a
+repository's `install.py project`. A lock entry with `targets` (a project that also pins for Claude Code) lists each
+copy as {agent: {dest, sha256}}; every recorded copy is checked at its project-relative `dest` (a destination that is
+absolute or leaves the project is a failure), and an entry installed for Claude Code only needs no `.agents/skills`
+folder. Folders in `.agents/skills/` that no entry lists fail; other folders in `.claude/skills/` are the project's own
+skills and are not looked at. Use it as a pre-commit hook so a hand edit of a pinned skill is caught; change a
 skill upstream and re-pin instead. Whether the pin is the newest version needs the network and is checked when
 skills are updated, not here.
 
@@ -40,6 +44,25 @@ def tree_hash(folder: Path) -> str:
     return h.hexdigest()
 
 
+def copies_of(root: Path, skills_dir: Path, name: str, entry: dict, problems: list[str]) -> list[tuple[str, Path, str]]:
+    """The copies a lock entry records as (where, folder, sha256): the entry's `targets`, or one copy in skills_dir."""
+    targets = entry.get("targets")
+    if targets is None:
+        return [(str(skills_dir.relative_to(root).as_posix()), skills_dir / name, entry.get("sha256") or "")]
+    out: list[tuple[str, Path, str]] = []
+    if not isinstance(targets, dict) or not targets:
+        problems.append(f"{name}: lock entry has no usable targets")
+        return out
+    for agent, record in sorted(targets.items()):
+        dest = record.get("dest") if isinstance(record, dict) else None
+        parts = dest.replace("\\", "/").split("/") if isinstance(dest, str) else [".."]
+        if not isinstance(dest, str) or not dest.strip() or dest.startswith(("/", "~")) or ":" in dest or ".." in parts:
+            problems.append(f"{name}: lock target {agent!r} has an unsafe destination {dest!r}")
+            continue
+        out.append((dest, root / dest / name, record.get("sha256") or ""))
+    return out
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     p.add_argument("--project", type=Path, default=Path("."), help="project root (default: current folder)")
@@ -60,11 +83,11 @@ def main() -> int:
 
     problems: list[str] = []
     for name, entry in sorted(locked.items()):
-        folder = skills_dir / name
-        if not (folder / "SKILL.md").is_file():
-            problems.append(f"{name}: locked but missing from {skills_dir}")
-        elif entry.get("sha256") and tree_hash(folder) != entry["sha256"]:
-            problems.append(f"{name}: content differs from the lock (hand edit?); change the skill upstream and re-pin")
+        for where, folder, digest in copies_of(root, skills_dir, name, entry, problems):
+            if not (folder / "SKILL.md").is_file():
+                problems.append(f"{name}: locked but missing from {folder.parent}")
+            elif digest and tree_hash(folder) != digest:
+                problems.append(f"{name}: content differs from the lock in {where} (hand edit?); change the skill upstream and re-pin")
     if not a.allow_unlocked and skills_dir.is_dir():
         for folder in sorted(skills_dir.iterdir()):
             if (folder / "SKILL.md").is_file() and folder.name not in locked:
