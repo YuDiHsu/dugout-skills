@@ -48,6 +48,14 @@ What is left to do, in priority order inside each section. No dates. A finished 
 - Depends on: Compile validator.
 - Docs: `PRINCIPLES.md` (§2.5, §3.4), `INSTALL.md`.
 
+### Tools as an installable package
+- Status: Not started
+- Goal: the scripts that projects vendor today (`select_tests.py`, `check_test_map.py`, the recorder, `check_test_value.py`) can also be installed as a normal dependency, once vendoring costs more than it saves.
+- Deliverables: a package in this repository with its own `pyproject.toml` that shares the repository tag as its version, builds the same files from the skills (one source, no second copy), and is published where projects can install it; INSTALL.md and the skills say when to vendor and when to depend.
+- Done when: a sample project installs the package, runs the selector and the test-value check from it, and `verify` has nothing to say about vendored copies.
+- Depends on: any one of these conditions holding: other projects ask for the tools as a normal dependency; CI images would `pip install` them instead of copying files; the size or the upgrade frequency of vendored copies disturbs projects' pull request diffs or lint; the recorder or `check_test_value.py` needs frequent fixes for Python or pytest upgrades, so one pin per project is not enough.
+- Docs: `INSTALL.md` (Vendored files), `development/writing-selectable-tests/SKILL.md`, `development/checking-test-value/SKILL.md`.
+
 ### Path-scoped rule target
 - Status: Not started
 - Goal: rules for one file type across folders compile into each harness's native form when a project needs them.

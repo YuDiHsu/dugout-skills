@@ -8,7 +8,10 @@
 - `PRINCIPLES.md`：全 repo 共用的原則，設計與開發皆適用（安裝時複製到各 skill 的 `references/PRINCIPLES.md`）
 - `design/`（一般設計）、`design/game/`（遊戲設計）、`development/`（軟體開發）：每個技能做什麼、何時用，見文末「技能導覽 / Skill guide」
 
-安裝、驗證、更新、移除：請代理依 [INSTALL.md](INSTALL.md) 執行（也可直接用 `python scripts/install.py`）。撰寫規則見 [AGENTS.md](AGENTS.md)；檢查：`python scripts/validate.py`。
+安裝、驗證、更新、移除：請代理依 [INSTALL.md](INSTALL.md) 執行（也可直接用 `python scripts/install.py`）。參與貢獻見 [CONTRIBUTING.md](CONTRIBUTING.md)，撰寫規則見 [AGENTS.md](AGENTS.md)；檢查：`python scripts/run_checks.py`。
+
+### 可攜性的現況
+技能格式（Agent Skills 規格）是可攜的，但自動化目前以 omp 為目標：`reviewing-dangerous-commands` 的 danger-review 擴充、由 AGENTS.md 編譯出 `.omp/RULES.md` 的流程，以及用模型驗證觸發的 `scripts/check_triggers.py --model-cmd`（範例指令為 omp）。其他代理環境的支援尚未做，列在 [ROADMAP.md](ROADMAP.md)。
 
 ### 結構與選擇性安裝
 - 核心層：`design/`（一般設計）與 `development/`（軟體開發）是通用技能，與任何領域無關，多數專案只需要這一層。
@@ -32,7 +35,10 @@ Portable, generic skills for coding agents (Agent Skills specification), grouped
 - `PRINCIPLES.md`: repository-wide principles for design and development work (the installer copies it into each skill as `references/PRINCIPLES.md`)
 - `design/` (general design), `design/game/` (game design), `development/` (software development): what each skill does and when to use it is in "技能導覽 / Skill guide" at the end
 
-Install, verify, update and uninstall: an agent follows [INSTALL.md](INSTALL.md) (or runs `python scripts/install.py`). Authoring rules: [AGENTS.md](AGENTS.md); check with `python scripts/validate.py`.
+Install, verify, update and uninstall: an agent follows [INSTALL.md](INSTALL.md) (or runs `python scripts/install.py`). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md); authoring rules: [AGENTS.md](AGENTS.md); check with `python scripts/run_checks.py`.
+
+### How portable it is today
+The skill format (the Agent Skills specification) is portable, but the automation currently targets omp: the danger-review extension of `reviewing-dangerous-commands`, the compile step from AGENTS.md to `.omp/RULES.md`, and the model trigger evals (`scripts/check_triggers.py --model-cmd`, whose documented command is omp). Support for other harnesses is not built yet; it is in [ROADMAP.md](ROADMAP.md).
 
 ### Layout and installing one layer
 - Core layer: `design/` (general design) and `development/` (software development) hold general-purpose skills that do not depend on any domain; most projects need only these.
@@ -66,6 +72,7 @@ One row per skill: what it does and when to use it. Agents load a skill by its `
 | [`tuning-balance-with-simulation`](design/game/tuning-balance-with-simulation/SKILL.md) | 用模擬器而非手算檢查與調整平衡；改任何平衡數值或讀平衡報告時用 | Check and tune game balance with a simulator instead of hand calculation; use when any balance number changes |
 | [`writing-game-copy`](design/game/writing-game-copy/SKILL.md) | 撰寫或審查遊戲內文字，貼合世界觀、具體、性別中立並經文化審查；寫或審文案時用 | Draft or review in-game text that fits the lore, is concrete, gender-neutral and culturally reviewed |
 | **`development/`** | | |
+| [`checking-test-value`](development/checking-test-value/SKILL.md) | 找出無法失敗、護不住行為的測試（斷言常數、搜尋原始碼文字），附只會變小的基準檔；審查或撰寫測試、接進 pre-commit 時用 | Find tests that cannot fail (an assert on a constant, a literal searched in source text) with a baseline that only shrinks; use when reviewing or writing tests |
 | [`guarding-repository`](development/guarding-repository/SKILL.md) | 用工具強制的護欄：commit 與 push hook、密鑰與授權檢查、共用工作目錄的 snapshot hook、伺服器端保護；設定或調整 hook 時用 | Guard rails enforced by tools: commit and push hooks, secret and licence checks, a snapshot hook for shared working trees, server-side protection |
 | [`posting-issues-and-prs`](development/posting-issues-and-prs/SKILL.md) | issue 與 PR 的標題與標籤慣例，先看目標 repo 既有慣例；開或改 issue、PR 前用 | One title and label convention for issues and pull requests, after surveying the target repository; use before opening or relabelling one |
 | [`reviewing-dangerous-commands`](development/reviewing-dangerous-commands/SKILL.md) | 審查代理將執行的指令：放行、交判定模型、問負責人或擋下；設定或調整指令審查時用 | Review the commands an agent is about to run: allow, judge, ask the owner or block; use when setting up or tuning command review |
@@ -74,7 +81,7 @@ One row per skill: what it does and when to use it. Agents load a skill by its `
 | [`working-on-windows`](development/working-on-windows/SKILL.md) | 避開 Windows 上的常見陷阱：PowerShell、編碼、Python stub、路徑與換行；在 Windows 下執行指令或寫腳本時用 | Avoid common Windows traps: PowerShell, encodings, the Python stub, paths and line endings |
 | [`writing-agents-md`](development/writing-agents-md/SKILL.md) | 撰寫或審查 AGENTS.md：放什麼、刪什麼、規則該放哪一層；建立、修改或檔案膨脹時用 | Write or review AGENTS.md: what to include, what to cut, where each rule belongs |
 | [`writing-engineering-records`](development/writing-engineering-records/SKILL.md) | 每個里程碑一份有證據的工程紀錄，含驗收、限制與待辦追蹤；步驟完成時用 | One evidence-based engineering record per milestone step, with acceptance, limits and tracked follow-ups |
-| [`writing-selectable-tests`](development/writing-selectable-tests/SKILL.md) | 記錄每個測試實際碰過的檔案，只跑改動影響到的測試，全套測試當安全網；寫測試或設定測試選擇時用 | Run only the tests a change can affect, from a record of what each test touched, with the full suite as the safety net |
+| [`writing-selectable-tests`](development/writing-selectable-tests/SKILL.md) | 記錄每個測試實際碰過的檔案，只跑改動影響到的測試，全套測試當安全網；寫測試或設定測試選擇時用（全套只要幾分鐘的專案不需要） | Run only the tests a change can affect, from a record of what each test touched, with the full suite as the safety net (not needed when the whole suite runs in a few minutes) |
 | [`writing-session-handoffs`](development/writing-session-handoffs/SKILL.md) | 工作未完成時寫簡短交接，讓下一個 session 或代理接手；重開 session 或交接時用 | A short handoff for work still in flight, so another session or agent can continue |
 | [`writing-skills`](development/writing-skills/SKILL.md) | 撰寫、通用化或審查可攜技能：命名、description、結構、驗證；建立或修改技能時用 | Write, generalise or review a portable skill: naming, description, structure, validation |
 | [`writing-weekly-reports`](development/writing-weekly-reports/SKILL.md) | 從 commit 與 session 紀錄整理週報，用白話依日期與主題分組；要寫週報或工作摘要時用 | A weekly or period work report from commits and session history, in plain words grouped by date and topic |

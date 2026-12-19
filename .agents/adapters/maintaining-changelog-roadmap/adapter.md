@@ -17,7 +17,7 @@
 - Terms the lint bans: none.
 
 ## Checks
-In order: `python design/maintaining-changelog-roadmap/scripts/check_changelog.py --owner-section "Owner decisions"`, then `python scripts/run_checks.py` before a pull request (the changelog lint is one of its steps).
+In order: `python design/maintaining-changelog-roadmap/scripts/check_changelog.py --owner-section "Owner decisions" --max-entry-chars 600`, then `python scripts/run_checks.py` before a pull request (the changelog lint is one of its steps).
 
 ## See also
 - `AGENTS.md` (validation and merge rules), `.agents/docs-impact.json` (a changed skill or script needs a changelog entry).
