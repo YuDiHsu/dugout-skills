@@ -192,7 +192,8 @@ class EndToEnd(unittest.TestCase):
         self.addCleanup(rte.rmtree, self.tmp)
         self.root = self.tmp / "repo"
         (self.root / "scripts").mkdir(parents=True)
-        shutil.copyfile(str(HERE / "install.py"), str(self.root / "scripts" / "install.py"))
+        for name in ("install.py", "harnesses.json"):  # the installer and the harness registry it reads
+            shutil.copyfile(str(HERE / name), str(self.root / "scripts" / name))
         shutil.copyfile(str(REPO / "PRINCIPLES.md"), str(self.root / "PRINCIPLES.md"))
         write(self.root / "category" / "demo" / "SKILL.md", SKILL_MD)
         task = self.root / "category" / "demo" / "evals" / "tasks" / "answer"
