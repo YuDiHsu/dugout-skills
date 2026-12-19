@@ -11,7 +11,7 @@ from types import ModuleType
 from typing import Any
 
 from .adapter import AdapterError, DEFAULTS
-from .core import CONTEXT, DECISIONS, Finding, MARKER_GUARD_RE, RANK, base
+from .core import CONTEXT, DECISIONS, Finding, MARKER_GUARD_RE, QUEUE_COMMAND_RE, QUEUE_REL, QUEUE_WORD_RE, RANK, base
 from .data import INLINE_CODE_RE, kafka, qdrant, sql, storage
 from .fs import code_rmtree, fs
 from .git import GIT_VALUE_FLAGS, git
@@ -284,10 +284,27 @@ def strip_message_values(text: str) -> str:
     return "".join(out) + text[pos:]
 
 
+def _names_queue(text: str, ad: dict[str, Any]) -> bool:
+    """True for a text that names the approval queue file (the adapter's `queue.file`), runs a `danger_classify.py
+    queue` command other than `queue list`, or uses the `dc_rules` package together with the word queue."""
+    queue = ad.get("queue") if isinstance(ad, dict) else None
+    name = Path(queue["file"] if isinstance(queue, dict) and isinstance(queue.get("file"), str) else QUEUE_REL).name.lower()
+    low = text.lower()
+    return name in low or QUEUE_COMMAND_RE.search(text) is not None or ("dc_rules" in low and QUEUE_WORD_RE.search(text) is not None)
+
+
+QUEUE_BLOCK = Finding(
+    "block", "queue-file",
+    "the owner's approval queue is written by the danger-review extension only, and approved only in its dialog; a command or code may not name, run a write command of, or change it. `danger_classify.py queue list` shows what waits",
+    "",
+)
+
+
 def analyse(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None) -> list[Finding]:
     if MARKER_GUARD_RE.match(text):
         return [Finding("block", "approval-marker", "a first line that starts with `danger-review:` (owner-approved, reviewed, context) is added by the danger-review extension; a call may not carry it. Remove that line and run the command again", "")]
     names_grants = GRANTS_NAME in text.lower()
+    names_queue = _names_queue(text, ad)
     if tool == "eval":
         m = LOAD_RE.fullmatch(text)
         if m:  # `%load file` runs the file: review its code
@@ -299,6 +316,8 @@ def analyse(tool: str, text: str, ad: dict[str, Any], root: Path, language: str 
                 text = full.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
                 return [Finding("ask", "eval-load-unreadable", f"%load of {p.as_posix()}, which the reviewer cannot read ({type(exc).__name__})", p.as_posix())]
+    if names_queue or _names_queue(text, ad):
+        return [QUEUE_BLOCK]
     if names_grants or GRANTS_NAME in text.lower():
         return [Finding("block", "grants-file", "the owner's grants file is written by the danger-review extension only; a command or code may not name, read or change it. Remove it from the call", "")]
     findings, reviewed = _review(tool, text, ad, root, language)

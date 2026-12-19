@@ -13,10 +13,35 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from functools import lru_cache
 from pathlib import Path
 
 from dc_cases import PROJECT, VEC_DROP
 from dc_testlib import SCRIPT, SCRIPTS, SKILL_DIR, dc
+
+
+NODE_FLAGS = ["--input-type=module"]  # how every test here starts node; the capability probe uses the same flags
+NODE_NEEDED = (
+    "node with TypeScript type stripping (default from Node 23.6 and 22.18, "
+    "https://nodejs.org/api/typescript.html): install Node 22.18+ or 24+"
+)
+
+
+@lru_cache(maxsize=None)
+def node_cannot_strip_types(node: str) -> str:
+    """Probe the environment, never the extension: load a one-line .mts with a type annotation through the
+    same flags and loader path the tests use. Returns "" when node can run TypeScript, else why it cannot."""
+    with tempfile.TemporaryDirectory(prefix="dr-probe-") as tmp:
+        probe = Path(tmp) / "probe.mts"
+        probe.write_text("const x: number = 1; console.log(x)\n", encoding="utf-8")
+        js = "import { pathToFileURL } from 'node:url'; await import(pathToFileURL(process.argv[1]).href);"
+        try:
+            res = subprocess.run([node, *NODE_FLAGS, "-e", js, str(probe)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        except (OSError, subprocess.SubprocessError) as err:
+            return f"node did not start ({err}); {NODE_NEEDED}"
+    if res.returncode == 0 and res.stdout.strip() == "1":
+        return ""
+    return f"node cannot run a TypeScript file ({(res.stderr.strip().splitlines() or ['exit %d' % res.returncode])[0][:120]}); {NODE_NEEDED}"
 
 
 class ExtensionTests(unittest.TestCase):
@@ -26,7 +51,10 @@ class ExtensionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.node = shutil.which("node")
         if not self.node:
-            self.skipTest("node is not installed")
+            self.skipTest("node is not installed; " + NODE_NEEDED)
+        cannot = node_cannot_strip_types(self.node)  # only the environment can skip; a broken extension must fail below
+        if cannot:
+            self.skipTest(cannot)
         if " " in sys.executable:
             self.skipTest("DANGER_REVIEW_PYTHON cannot name a Python path with spaces")
         self.tmp = Path(tempfile.mkdtemp(prefix="dr-ext-"))
@@ -54,23 +82,41 @@ class ExtensionTests(unittest.TestCase):
             "import { readFileSync, writeFileSync } from 'node:fs'; import { pathToFileURL } from 'node:url';"
             "const { default: ext } = await import(pathToFileURL(process.env.DR_EXT).href);"
             "const h = {}; ext({ setLabel() {}, on(n, f) { h[n] = f; } });"
-            "const out = []; const dialogs = [];"
+            "const realSet = globalThis.setTimeout; const timers = [];"  # a dialog timer (a minute or more) fires after 30 ms; the others are real
+            "globalThis.setTimeout = (f, ms, ...a) => { if (ms >= 60000) timers.push(ms); return realSet(f, ms >= 60000 ? 30 : ms, ...a); };"
+            "const out = []; const dialogs = []; const dismissed = []; const notices = [];"
+            # the owner's answer to a dialog: the choice is the option's position (0 defer, 1 yes or approve, 2 no or choose or reject)
+            "const answer = (c, options) => {"
+            "  if (options[1] && options[1].startsWith('Approve all')) return options[c.batch === 'all' ? 1 : c.batch === 'choose' ? 2 : 0];"
+            "  if (options[1] === 'Approve this call') return options[{ approve: 1, reject: 2 }[(c.each || []).shift()] || 0];"
+            "  if (c.answer === 'defer') return options[0]; if (c.answer === 'none') return undefined;"
+            "  return c.yes ? options[1] : options[2]; };"
             "for (const c of JSON.parse(readFileSync(0, 'utf8'))) {"
             "  const ctx = { cwd: process.env.DR_ROOT, hasUI: c.ui !== false,"
-            "    ui: { confirm: async (title, message) => { dialogs.push({ id: c.id, title, message }); return c.yes; } },"
+            "    ui: { select: (title, options, opts) => { dialogs.push({ id: c.id, title, message: title, options, signal: !!(opts && opts.signal) });"
+            "      if (c.answer === 'hang' || (c.batch === 'hang' && options[1].startsWith('Approve all'))) return new Promise((resolve) => opts.signal.addEventListener('abort', () => { dismissed.push(c.id); resolve(undefined); }));"  # nobody answers
+            "      return Promise.resolve(answer(c, options)); }, notify: (m) => notices.push(m) },"
             "    agent: { kind: 'main', name: 'test' }, sessionManager: { getSessionId: () => 's1' } };"
             "  out.push((await h.tool_call({ toolName: c.tool, toolCallId: c.id, input: c.input }, ctx)) ?? null);"
             "  if (c.ran) await h.tool_result({ toolName: c.tool, toolCallId: c.id, isError: false }, ctx);"  # the call ran: it has a result
             "}"
-            "writeFileSync(process.env.DR_DIALOGS, JSON.stringify(dialogs));"
+            "writeFileSync(process.env.DR_DIALOGS, JSON.stringify({ dialogs, dismissed, notices, timers }));"
             "console.log(JSON.stringify(out));"
         )
         dialogs = self.tmp / "dialogs.json"
         env = {**os.environ, "DR_EXT": str(self.ext), "DR_ROOT": str(self.tmp), "DR_DIALOGS": str(dialogs), "DANGER_REVIEW_PYTHON": sys.executable}
-        res = subprocess.run([self.node, "--input-type=module", "-e", js], input=json.dumps(cases), capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
+        res = subprocess.run([self.node, *NODE_FLAGS, "-e", js], input=json.dumps(cases), capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.dialogs = json.loads(dialogs.read_text(encoding="utf-8"))
+        seen = json.loads(dialogs.read_text(encoding="utf-8"))
+        self.dialogs, self.dismissed, self.notices, self.timers = seen["dialogs"], seen["dismissed"], seen["notices"], seen["timers"]
         return json.loads(res.stdout.strip().splitlines()[-1])
+
+    def test_a_broken_extension_fails_it_is_not_skipped(self) -> None:
+        self.assertEqual(node_cannot_strip_types(self.node), "")  # the environment is fine (setUp did not skip)
+        self.ext.write_text("export default function (: number {\n", encoding="utf-8")  # a syntax error, as a bad edit would leave
+        with self.assertRaises(AssertionError) as caught:
+            self.run_ext([])
+        self.assertIn("SyntaxError", str(caught.exception))
 
     def test_a_judged_call_with_no_result_asks_the_owner_when_it_comes_again(self) -> None:
         branch = "git branch -D old"
@@ -111,10 +157,158 @@ class ExtensionTests(unittest.TestCase):
         log = [json.loads(x) for x in (self.tmp / ".omp" / "logs" / "danger-review.jsonl").read_text(encoding="utf-8").splitlines()]
         decisions = [(x["tool_call_id"], x["decision"], x.get("decided_by"), x.get("detail")) for x in log if x["event"] == "owner-decision"]
         self.assertEqual(decisions, [
-            ("2", "blocked", "user", "after judge refusal"), ("3", "allowed", "user", "after judge refusal"), ("8", "blocked", "no-dialog", "after judge refusal"),
+            ("2", "blocked", "user", "after judge refusal"), ("3", "allowed", "user", "after judge refusal"), ("8", "pending", "no-dialog", "no dialog; after judge refusal"),
         ])
         executed = [x["tool_call_id"] for x in log if x["event"] == "executed"]
         self.assertEqual(executed, ["5"])
+
+    def log_events(self, *events: str) -> list[dict]:
+        log = [json.loads(x) for x in (self.tmp / ".omp" / "logs" / "danger-review.jsonl").read_text(encoding="utf-8").splitlines()]
+        return [x for x in log if x["event"] in events]
+
+    def queue_entries(self) -> list[dict]:
+        return dc.load_queue(self.tmp / dc.QUEUE_REL)["entries"]
+
+    def test_no_answer_is_pending_never_a_refusal(self) -> None:
+        destroy = "terraform destroy -auto-approve"
+        out = self.run_ext([
+            {"id": "1", "tool": "bash", "input": {"command": destroy}, "answer": "defer"},  # the owner picks "Defer, wait for me"
+            {"id": "2", "tool": "bash", "input": {"command": destroy}, "answer": "hang"},  # nobody answers: the timer ends the wait
+            {"id": "3", "tool": "bash", "input": {"command": "redis-cli flushall"}, "answer": "none"},  # Esc: the dialog gives back nothing
+            {"id": "4", "tool": "bash", "input": {"command": destroy}, "ui": False},  # no dialog at all
+            {"id": "5", "tool": "bash", "input": {"command": "redis-cli flushdb"}, "yes": False},  # an explicit No is the only refusal
+        ])
+        for i in (0, 1, 2, 3):
+            reason = out[i]["reason"]
+            self.assertTrue(out[i]["block"], i)
+            self.assertIn("pending, not refused", reason)
+            self.assertIn("Do not route around it", reason)
+            self.assertIn("Continue independent work", reason)
+            self.assertNotIn("declined", reason)
+        self.assertIn("Queued as #1, pending the user", out[0]["reason"])
+        self.assertIn("Queued as #1", out[1]["reason"])  # the same call keeps its number
+        self.assertIn("Queued as #2", out[2]["reason"])
+        self.assertIn("Queued as #1", out[3]["reason"])
+        self.assertIn("declined", out[4]["reason"])
+        self.assertNotIn("pending", out[4]["reason"])
+        self.assertEqual([e["id"] for e in self.queue_entries()], [1, 2])  # the declined call is not queued
+        self.assertEqual(self.dismissed, ["2"])  # only the dialog that timed out is dismissed, through its signal
+        self.assertTrue(all(d["signal"] for d in self.dialogs))
+        self.assertEqual(self.timers, [3600000] * 4)  # owner_dialog.timeout_minutes defaults to 60
+        for d in self.dialogs:
+            self.assertEqual(d["options"], ["Defer, wait for me", "Yes, run it this once", "No, refuse it"])  # the first one is preselected
+        decisions = [(x["event"], x["tool_call_id"], x["decision"], x["decided_by"]) for x in self.log_events("owner-decision", "owner-timeout")]
+        self.assertEqual(decisions, [
+            ("owner-decision", "1", "pending", "user"), ("owner-timeout", "2", "pending", "owner-timeout"), ("owner-decision", "3", "pending", "user"),
+            ("owner-decision", "4", "pending", "no-dialog"), ("owner-decision", "5", "blocked", "user"),
+        ])
+        timeout = self.log_events("owner-timeout")[0]
+        self.assertEqual(timeout["detail"], "no answer in 60 minutes; queued #1")
+
+    def test_the_dialog_timeout_comes_from_the_adapter(self) -> None:
+        self.use({"owner_dialog": {"timeout_minutes": 5}})
+        out = self.run_ext([{"id": "1", "tool": "bash", "input": {"command": "terraform destroy"}, "answer": "hang"}])
+        self.assertEqual(self.timers, [300000])
+        self.assertIn("no answer in 5 minutes", self.log_events("owner-timeout")[0]["detail"])
+        self.assertIn("pending, not refused", out[0]["reason"])
+
+    def test_the_owner_approves_queued_calls_in_one_batch_and_each_approval_is_used_once(self) -> None:
+        destroy, flush, other = "terraform destroy -auto-approve", "redis-cli flushall", "terraform destroy -auto-approve --extra"
+        out = self.run_ext([
+            {"id": "1", "tool": "bash", "input": {"command": destroy}, "ui": False},  # queued as #1
+            {"id": "2", "tool": "bash", "input": {"command": flush}, "ui": False},  # queued as #2
+            {"id": "3", "tool": "bash", "input": {"command": "ls -la"}, "batch": "all"},  # next call with a UI: one batch dialog, approve all
+            {"id": "4", "tool": "bash", "input": {"command": destroy, "timeout": 5}, "yes": False},  # the identical call: runs, no dialog
+            {"id": "5", "tool": "bash", "input": {"command": destroy}, "yes": False},  # the approval was used once: asks again
+            {"id": "6", "tool": "bash", "input": {"command": other}, "yes": False},  # another text is another call
+            {"id": "7", "tool": "bash", "input": {"command": flush}, "yes": False},
+        ])
+        self.assertIn("queued", out[0]["reason"].lower())
+        self.assertIsNone(out[2])  # `ls -la` is not reviewed: the dialog was only the owner's batch
+        batch = [d for d in self.dialogs if d["id"] == "3"]
+        self.assertEqual(len(batch), 1)
+        self.assertIn("2 call(s) wait for the user", batch[0]["title"])
+        self.assertIn("#1", batch[0]["title"])
+        self.assertIn("#2", batch[0]["title"])
+        self.assertEqual(batch[0]["options"][0], "Defer, wait for me")
+        self.assertEqual(out[3], {"input": {"command": f"# {dc.APPROVED}\n{destroy}", "timeout": 5}})
+        self.assertFalse(self.judge.search(out[3]["input"]["command"]))
+        self.assertTrue(out[4]["block"] and "declined" in out[4]["reason"])
+        self.assertTrue(out[5]["block"] and "declined" in out[5]["reason"])
+        self.assertEqual(out[6], {"input": {"command": f"# {dc.APPROVED}\n{flush}"}})  # #2 was approved too, and is still unused
+        self.assertEqual([d["id"] for d in self.dialogs], ["3", "5", "6"])  # no dialog for 4 and 7: the owner had answered
+        self.assertEqual(self.queue_entries(), [])
+        used = [(x["tool_call_id"], x["decision"], x["detail"]) for x in self.log_events("owner-decision") if x.get("detail", "").startswith("approved")]
+        self.assertEqual(used, [("4", "allowed", "approved (queued #1)"), ("7", "allowed", "approved (queued #2)")])
+        self.assertEqual([x["event"] for x in self.log_events("queue-enqueued", "queue-approved", "queue-consumed")],
+                         ["queue-enqueued", "queue-enqueued", "queue-approved", "queue-approved", "queue-consumed", "queue-consumed"])
+
+    def test_the_batch_can_be_deferred_or_chosen_one_by_one_and_is_not_repeated(self) -> None:
+        a, b, c = "terraform destroy a", "terraform destroy b", "terraform destroy c"
+        out = self.run_ext([
+            {"id": "1", "tool": "bash", "input": {"command": a}, "ui": False},
+            {"id": "2", "tool": "bash", "input": {"command": b}, "ui": False},
+            {"id": "3", "tool": "bash", "input": {"command": c}, "ui": False},
+            {"id": "4", "tool": "bash", "input": {"command": "ls"}, "batch": "defer"},  # deferred: nothing is approved
+            {"id": "5", "tool": "bash", "input": {"command": a}, "answer": "defer"},  # still pending; the batch is not offered again this session
+            {"id": "6", "tool": "bash", "input": {"command": "ls"}},
+        ])
+        self.assertEqual([d["id"] for d in self.dialogs], ["4", "5"])
+        self.assertTrue(all(o["block"] for o in (out[0], out[1], out[2], out[4])))
+        self.assertEqual([e["status"] for e in self.queue_entries()], ["pending"] * 3)
+        # a new session offers what still waits, and the owner chooses call by call
+        out = self.run_ext([
+            {"id": "7", "tool": "bash", "input": {"command": "ls"}, "batch": "choose", "each": ["approve", "reject", "defer"]},
+            {"id": "8", "tool": "bash", "input": {"command": a}, "yes": False},
+            {"id": "9", "tool": "bash", "input": {"command": b}, "yes": False},
+            {"id": "10", "tool": "bash", "input": {"command": c}, "yes": False},
+        ])
+        self.assertEqual(len([d for d in self.dialogs if d["id"] == "7"]), 4)  # the batch and one dialog per call
+        self.assertEqual(out[1], {"input": {"command": f"# {dc.APPROVED}\n{a}"}})
+        self.assertIn("declined", out[2]["reason"])  # rejected: dropped, so it asks again
+        self.assertIn("declined", out[3]["reason"])
+        self.assertEqual([(e["id"], e["status"]) for e in self.queue_entries()], [(3, "pending")])  # deferred: still waits
+
+    def test_a_dialog_that_times_out_in_the_batch_leaves_everything_pending(self) -> None:
+        destroy = "terraform destroy -auto-approve"
+        self.run_ext([{"id": "1", "tool": "bash", "input": {"command": destroy}, "ui": False}])
+        out = self.run_ext([{"id": "2", "tool": "bash", "input": {"command": "ls"}, "batch": "hang"}, {"id": "3", "tool": "bash", "input": {"command": destroy}, "answer": "defer"}])
+        self.assertEqual(self.dismissed, ["2"])
+        self.assertEqual([e["status"] for e in self.queue_entries()], ["pending"])
+        self.assertIn("pending, not refused", out[1]["reason"])
+
+    def test_a_queued_call_is_not_allowed_when_the_verdict_changed(self) -> None:
+        destroy = "terraform destroy -auto-approve"
+        self.run_ext([{"id": "1", "tool": "bash", "input": {"command": destroy}, "ui": False}, {"id": "2", "tool": "bash", "input": {"command": "ls"}, "batch": "all"}])
+        self.use({"rules": [{"id": "no-destroy", "pattern": r"terraform destroy", "decision": "block", "why": "never"}]})
+        out = self.run_ext([{"id": "3", "tool": "bash", "input": {"command": destroy}, "yes": True}])
+        self.assertTrue(out[0]["block"])
+        self.assertIn("refused.", out[0]["reason"])
+        self.assertEqual([e["status"] for e in self.queue_entries()], ["approved"])  # not spent, and never used for a block
+
+    def test_a_judged_call_that_was_refused_is_not_queued(self) -> None:
+        branch = "git branch -D old"
+        self.run_ext([
+            {"id": "1", "tool": "bash", "input": {"command": branch}, "yes": False},  # judge
+            {"id": "2", "tool": "bash", "input": {"command": branch}, "ui": False},  # refused before: raised to ask, no dialog
+        ])
+        self.assertEqual(self.queue_entries(), [])
+
+    def test_the_queue_file_cannot_be_touched_by_file_tools_or_commands(self) -> None:
+        out = self.run_ext([
+            {"id": "1", "tool": "write", "input": {"path": ".omp/state/danger-review-queue.json", "content": "{}"}, "yes": True},
+            {"id": "2", "tool": "edit", "input": {"path": "C:\\p\\.omp\\state\\Danger-Review-Queue.json", "edits": []}, "yes": True},
+            {"id": "3", "tool": "edit", "input": {"input": "[.omp/state/danger-review-queue.json#AB12]\nPUT 1.=1:\n+x"}, "yes": True},
+            {"id": "4", "tool": "write", "input": {"path": "notes.md", "content": "see the queue"}, "yes": True},
+            {"id": "5", "tool": "bash", "input": {"command": "python .agents/skills/reviewing-dangerous-commands/scripts/danger_classify.py queue resolve"}, "yes": True},
+            {"id": "6", "tool": "bash", "input": {"command": "cat .omp/state/danger-review-queue.json"}, "yes": True},
+            {"id": "7", "tool": "bash", "input": {"command": "python .agents/skills/reviewing-dangerous-commands/scripts/danger_classify.py queue list"}, "yes": True},
+        ])
+        for i in (0, 1, 2, 4, 5):
+            self.assertTrue(out[i]["block"], i)
+        self.assertIsNone(out[3])
+        self.assertIsNone(out[6])  # `queue list` only reads
+        self.assertEqual(self.dialogs, [])  # a refusal never asks, so the owner cannot be talked into it either
 
     def test_an_owner_yes_is_not_overridden_by_the_judge_rule(self) -> None:
         destroy = "terraform destroy -auto-approve"
@@ -209,7 +403,7 @@ class ExtensionTests(unittest.TestCase):
             "console.log(JSON.stringify(r ?? null));"
         )
         env = {**os.environ, "DR_EXT": str(self.ext), "DR_ROOT": str(self.tmp)}
-        res = subprocess.run([self.node, "--input-type=module", "-e", js], input=json.dumps(messages), capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
+        res = subprocess.run([self.node, *NODE_FLAGS, "-e", js], input=json.dumps(messages), capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
         self.assertEqual(res.returncode, 0, res.stderr)
         return json.loads(res.stdout.strip().splitlines()[-1])
 
@@ -288,6 +482,19 @@ class ExtensionTests(unittest.TestCase):
             self.assertTrue(out[i]["block"], i)
         self.assertIsNone(out[3])
         self.assertIsNone(out[4])
+
+
+class NodeProbeTests(unittest.TestCase):
+    """The probe asks about node alone, so it can skip a test run only for a reason that is not the extension's."""
+
+    def test_a_program_that_cannot_run_typescript_is_reported_with_the_version_needed(self) -> None:
+        cannot = node_cannot_strip_types(sys.executable)  # python rejects node's flags: stands in for a node without type stripping
+        self.assertTrue(cannot)
+        self.assertIn("22.18", cannot)
+        self.assertIn("23.6", cannot)
+
+    def test_a_missing_node_is_reported(self) -> None:
+        self.assertIn("did not start", node_cannot_strip_types(str(Path(tempfile.gettempdir()) / "no-such-node-binary")))
 
 
 if __name__ == "__main__":

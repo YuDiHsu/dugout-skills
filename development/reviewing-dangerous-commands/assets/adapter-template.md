@@ -19,6 +19,8 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
   "qdrant": {"owned_collections": ["<collection or glob this project owns>"], "protected_collections": ["<collection it must never touch>"]},
   "unknown_tools": {"allow": [], "deny": []},
   "grants": {"ttl_minutes": 0},
+  "owner_dialog": {"timeout_minutes": 60},
+  "queue": {"file": ".omp/state/danger-review-queue.json", "expiry_hours": 24},
   "hook": "<path of the project hook relative to the project root, optional: delete the key if there is none>",
   "rules": []
 }
@@ -40,6 +42,9 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
 ## Project hook and grants (optional, in the json block above)
 - `hook`: a Python file, path relative to the project root, with `review(tool, text, **context)` returning an iterable of `{"decision": "judge|ask|block", "rule": "<kebab-id>", "why": "<reason>", "obj": "<object>"}` for project facts the generic rules cannot know (a live object list, a maintenance window). A hook can only raise a decision. `check-adapter` reports a missing file.
 - `grants.ttl_minutes`: how many minutes the owner's Yes for one rule and object is remembered; 0 (the default) is off. Ask the owner before setting it above 0.
+
+- `owner_dialog.timeout_minutes`: how long the owner's dialog waits (1 to 1440, default 60). No answer in that time blocks the call as pending, never as a refusal, and queues it.
+- `queue.file`, `queue.expiry_hours`: the approval queue for calls nobody answered (default `.omp/state/danger-review-queue.json`, 24 hours). Git-ignore the folder of the file; a call may not name it. See `references/queue.md` of the skill.
 
 ## Where things live
 - Extension: `.omp/extensions/danger-review.ts`; judge rule: `.omp/config.yml` (`toolInterceptor`); log: `.omp/logs/danger-review.jsonl`.

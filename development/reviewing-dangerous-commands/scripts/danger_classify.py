@@ -19,11 +19,12 @@ Decisions; the most severe one found anywhere in the text wins:
          exec/rsh/port-forward/cp/attach into pods outside owned namespaces, writes outside owned
          scope, cluster-scoped writes, protected objects, unknown scope, a strong delete word
          (destroy, purge, wipe, drop, ...) in a command whose tool these rules do not model
-  block  refused: clear-cut destruction (force-push to or deleting a protected branch, deleting
+         block  refused: clear-cut destruction (force-push to or deleting a protected branch, deleting
          across every namespace, removing the file-system root or the home folder), a call that reaches
          this script with a first line that already starts with `danger-review:` (only the omp extension
-         may add it, and it strips such lines from the agent's calls before it asks), and a
-         text that names the grants file
+         may add it, and it strips such lines from the agent's calls before it asks), a
+         text that names the grants file, and a text that names the approval queue file or runs a queue
+         command other than `queue list`
 
 Code cells (language not js) and heredoc bodies fed to a Python interpreter are read as a Python syntax
 tree (`python_view`): only command sinks (subprocess, os.system, ...) and calls that carry string
@@ -38,8 +39,11 @@ Commands (options go before the command):
                  Yes for each grantable `ask` finding for the adapter's grants.ttl_minutes (0 = off)
   log            stdin JSON {"event": ..., ...} -> appends one redacted line to the log
   explain TEXT   classify TEXT (--tool eval for a code cell) and print the decision; no log
+  queue list     show what waits in the approval queue (read-only; `--json` for a machine); the other queue
+                 commands (add, sweep, resolve, consume) belong to the extension, and a call that runs one is refused
   check-adapter  load the adapter and report problems
-  patterns       print {"prefilter", "judge"}: JavaScript-compatible regexes (flag i)
+  patterns       print {"prefilter", "judge", "settings"}: JavaScript-compatible regexes (flag i) and the
+                 adapter values the extension needs (dialog timeout, queue file, the names a file tool may not touch)
   judge-rule     print the toolInterceptor block for the project's .omp/config.yml; with
                  --check FILE exit 1 when FILE does not contain that block verbatim
 
@@ -69,7 +73,7 @@ try:
         raise ImportError(f"another copy of the danger reviewer is already loaded from {_FOREIGN.__path__[0]}; this one is {_HERE}")
     from dc_rules.core import (  # noqa: F401
         ADAPTER_REL, APPROVED, CONTEXT, DECISIONS, Finding, GRANTS_REL, GRANT_SCOPE_PREFIXES, LOG_REL, MARKER_GUARD,
-        MARKER_GUARD_RE, RANK, REVIEWED, SKILL, base, glob_any, verb_obj,
+        MARKER_GUARD_RE, QUEUE_REL, RANK, REVIEWED, SKILL, base, glob_any, verb_obj,
     )
     from dc_rules.adapter import (  # noqa: F401
         AdapterError, DEFAULTS, FENCE_RE, NOT_PORTABLE_RE, PLACEHOLDER_RE, SECTIONS, load_adapter, parse_adapter,
@@ -116,6 +120,9 @@ try:
     from dc_rules.log import (  # noqa: F401
         BEARER_RE, FLAG_SECRET_RE, SECRET_RE, URL_CRED_RE, append_log, log_entry, redact,
     )
+    from dc_rules.queue import (  # noqa: F401
+        call_hash, consume, enqueue, load_queue, pending, queue_path, resolve, save_queue, sweep,
+    )
     from dc_rules.classify import (  # noqa: F401
         GH_MESSAGE_ALONE_RE, GH_MESSAGE_ATTACHED_RE, GIT_MESSAGE_ALONE_RE, GIT_MESSAGE_ATTACHED_RE, LOAD_RE,
         MESSAGE_SUBCOMMANDS, adapter_failure, analyse, classify, hook_findings, load_hook, strip_message_values,
@@ -134,6 +141,77 @@ def _stdin_json() -> dict[str, Any]:
     return data
 
 
+def _queue_command(words: list[str], root: Path, adapter_path: Path, log_path: Path, no_log: bool) -> int:
+    """`queue list [--json]` shows what waits. `add`, `sweep`, `resolve` and `consume` (JSON on stdin, JSON answer)
+    are the extension's: the classifier refuses any call from an agent that runs them."""
+    sub = words[0] if words else ""
+    if sub not in ("list", "add", "sweep", "resolve", "consume") or (sub == "list" and words[1:] not in ([], ["--json"])):
+        print("usage: queue list [--json] (the other queue commands belong to the extension)", file=sys.stderr)
+        return 2
+    try:
+        ad = load_adapter(adapter_path)
+    except AdapterError as exc:
+        print(f"adapter problems: {exc}")
+        return 1
+    path = queue_path(root, ad)
+
+    def log(event: str, entry: dict[str, Any], **more: Any) -> None:
+        if not no_log:
+            append_log(log_path, {**log_entry(event, {"tool": entry.get("tool"), "session": entry.get("session"), "agent": entry.get("agent"), "tool_call_id": entry.get("tool_call_id")}), "queue_id": entry.get("id"), "sha256": entry.get("hash"), "reasons": entry.get("reasons"), **more})
+
+    if sub == "list":
+        entries = pending(path)
+        if words[1:] == ["--json"]:
+            print(json.dumps({"pending": entries}, ensure_ascii=False))
+        elif not entries:
+            print("nothing waits for the owner")
+        else:
+            for e in entries:
+                first = (e.get("text") or "").strip().splitlines()[:1]
+                print(f"#{e['id']}  queued {e.get('queued_at')}  expires {e.get('expires')}  {e.get('tool')}  {e.get('hash', '')[:12]}\n    {'; '.join(e.get('reasons') or [])}\n    {first[0][:160] if first else ''}")
+        return 0
+    if sub == "sweep":
+        dropped = sweep(path)
+        for e in dropped:
+            log("queue-expired", e, detail="expired and dropped")
+        print(json.dumps({"dropped": [e["id"] for e in dropped], "pending": pending(path)}, ensure_ascii=False))
+        return 0
+    try:
+        payload = _stdin_json()
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if sub == "add":
+        tool, text, language = payload.get("tool"), payload.get("text"), payload.get("language")
+        if tool not in ("bash", "eval") or not isinstance(text, str) or not text or not (language is None or isinstance(language, str)):
+            print('error: queue add needs {"tool": "bash"|"eval", "text": string, optional "language": string}', file=sys.stderr)
+            return 2
+        reasons, objects = payload.get("reasons"), payload.get("objects")
+        entry = enqueue(path, ad["queue"]["expiry_hours"], payload, tool, language, text,
+                        [str(r) for r in reasons] if isinstance(reasons, list) else [], [str(o) for o in objects] if isinstance(objects, list) else [])
+        log("queue-enqueued", entry, detail=f"queued #{entry['id']}")
+        print(json.dumps({"id": entry["id"], "expires": entry["expires"]}))
+        return 0
+    if sub == "resolve":
+        ids = {k: [i for i in payload.get(k, []) if isinstance(i, int) and not isinstance(i, bool)] if isinstance(payload.get(k), list) else [] for k in ("approve", "reject")}
+        done = resolve(path, ids["approve"], ids["reject"])
+        for i in done["approved"]:
+            log("queue-approved", {"id": i}, detail="the owner approved in the dialog")
+        for i in done["rejected"]:
+            log("queue-rejected", {"id": i}, detail="the owner rejected in the dialog")
+        print(json.dumps(done))
+        return 0
+    tool, text, language = payload.get("tool"), payload.get("text"), payload.get("language")
+    if tool not in ("bash", "eval") or not isinstance(text, str) or not (language is None or isinstance(language, str)):
+        print('error: queue consume needs {"tool": "bash"|"eval", "text": string, optional "language": string}', file=sys.stderr)
+        return 2
+    entry, why = consume(path, root, ad, tool, language, text)
+    if entry is not None:
+        log("queue-consumed", entry, detail="one-time approval used")
+    print(json.dumps({"consumed": entry["id"] if entry else None, "why": why}))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -146,11 +224,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tool", default="bash", choices=("bash", "eval"), help="explain: what the text is (default bash)")
     ap.add_argument("--language", choices=("py", "js"), help="explain: the language of an eval cell (js is not read as Python)")
     ap.add_argument("--check", type=Path, metavar="FILE", help="judge-rule: exit 1 unless FILE contains the block verbatim")
-    ap.add_argument("command", choices=("classify", "grant", "log", "explain", "check-adapter", "patterns", "judge-rule"))
-    ap.add_argument("text", nargs=argparse.REMAINDER, help="explain: the command to classify (everything after the command word)")
+    ap.add_argument("command", choices=("classify", "grant", "log", "explain", "queue", "check-adapter", "patterns", "judge-rule"))
+    ap.add_argument("text", nargs=argparse.REMAINDER, help="explain: the command to classify (everything after the command word); queue: the queue command and its flags")
     a = ap.parse_args(argv)
 
-    if a.command != "explain" and a.text:
+    if a.command not in ("explain", "queue") and a.text:
         ap.error(f"unexpected argument(s) after {a.command}: {' '.join(a.text)} (put options before the command)")
     root = a.root.resolve()
     adapter_path = a.adapter or root / ADAPTER_REL
@@ -166,7 +244,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"adapter problems: hook {ad['hook']!r} does not exist under {root.as_posix()}; fix the path or remove the key")
             return 1
         if a.command == "patterns":
-            print(json.dumps({"prefilter": prefilter_pattern(ad), "judge": judge_pattern(ad)}))
+            settings = {
+                "owner": ad["owner"],
+                "dialog_timeout_minutes": ad["owner_dialog"]["timeout_minutes"],
+                "queue_file": ad["queue"]["file"],
+                "protected_files": [GRANTS_NAME + ".json", ad["queue"]["file"].rsplit("/", 1)[-1]],  # file tools may not touch these
+            }
+            print(json.dumps({"prefilter": prefilter_pattern(ad), "judge": judge_pattern(ad), "settings": settings}))
         elif a.command == "judge-rule":
             block = judge_rule(ad)
             if not a.check:
@@ -184,6 +268,8 @@ def main(argv: list[str] | None = None) -> int:
                   f"{len(ad['filesystem']['scratch_paths'])} scratch path(s); "
                   f"hook {ad['hook'] or 'none'}; grants {ad['grants']['ttl_minutes']} min")
         return 0
+    if a.command == "queue":
+        return _queue_command(a.text, root, adapter_path, log_path, a.no_log)
     if a.command == "explain":
         if not a.text:
             ap.error("explain needs the command text")

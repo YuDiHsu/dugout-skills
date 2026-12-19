@@ -19,16 +19,23 @@
 //          before": the owner decides in a dialog, so an owner's chat approval has a way to unlock a refused
 //          command (the refusal message tells the agent to run it once more unchanged). `block` is never
 //          lowered or touched by this.
-//   ask    the owner decides in a dialog; with no dialog (headless, print mode, a subagent) the call is blocked. After a
-//          Yes the verdict's ask findings go to `danger_classify.py grant` (the adapter's grants.ttl_minutes
-//          decides whether the Yes is remembered for the same objects), and the call runs with APPROVED as its
-//          first line (a comment); the generated judge rule skips a text that starts with it: omp runs that
-//          rule after this handler, so without the line the judge could refuse what the owner approved.
+//   ask    the owner decides in a dialog with three answers, the first preselected: "Defer, wait for me", Yes, No.
+//          Only an explicit No refuses. No answer is pending, never a refusal: Esc, "Defer", no dialog at all
+//          (headless, print mode, a subagent) and no answer within the adapter's owner_dialog.timeout_minutes
+//          (default 60; the dialog is raced against a timer and dismissed through the signal passed to it) all
+//          block the call as pending. A pending `ask` is also added to the approval queue (`danger_classify.py
+//          queue`, see references/queue.md): "queued as #N, pending owner". The owner approves queued calls in
+//          ONE batch dialog, shown before the agent's next tool call when entries are waiting; an approval is a
+//          one-time grant for the exact call text, used only while the classifier still answers `ask`.
+//          After a Yes the verdict's ask findings go to `danger_classify.py grant` (the adapter's
+//          grants.ttl_minutes decides whether the Yes is remembered for the same objects), and the call runs with
+//          APPROVED as its first line (a comment); the generated judge rule skips a text that starts with it: omp
+//          runs that rule after this handler, so without the line the judge could refuse what the owner approved.
 //   block  refused without a dialog; the reason names the supported alternative. The classifier refuses a call
 //          that reaches it with a leading `danger-review:` line (this handler strips those first, see below),
-//          and one that names the grants file; this handler also refuses any tool whose input.path ends in
-//          danger-review-grants.json (or whose edit headers
-//          name it), so only the `grant` command writes that file.
+//          and one that names the grants file or the approval queue file (or runs a queue command other than
+//          `queue list`); this handler also refuses any tool whose input.path ends in one of those file names
+//          (or whose edit headers name it), so only this handler, through the CLI, writes them.
 // omp records the input an extension returns as the call text, so the agent sees the marker line this handler
 // adds on its earlier calls and may copy it. Before anything else, every leading `# danger-review: ...` or
 // `// danger-review: ...` line (blank lines between them too) is stripped from the text; the rest is classified
@@ -44,9 +51,10 @@
 // input.code and input.language for eval, input.path for file tools), returning { input } to revise what runs,
 // the `context` event (event.messages; assistant `content` holds `{ type: "toolCall", name, arguments }` blocks),
 // returning { messages } to change what the model sees,
-// ctx.cwd, ctx.hasUI, ctx.ui.confirm(title, message), ctx.agent, ctx.sessionManager.getSessionId(). Not
-// type-checked by omp at load time.
+// ctx.cwd, ctx.hasUI, ctx.ui.select(title, options, { signal }) (an aborted signal closes the dialog), ctx.ui.notify,
+// ctx.agent, ctx.sessionManager.getSessionId(). Not type-checked by omp at load time.
 import { execFile } from "node:child_process";
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
@@ -65,6 +73,45 @@ const LAUNCHERS: string[][] = process.env.DANGER_REVIEW_PYTHON
 const APPROVED = "danger-review: owner-approved";
 const GRANTS_FILE = "danger-review-grants.json";
 const REFUSED_BEFORE = "the judge model refused this call before";
+// The answers of every approval dialog; the first is the preselected one: no answer is pending, never a refusal.
+const DEFER = "Defer, wait for me";
+const YES = "Yes, run it this once";
+const NO = "No, refuse it";
+const QUEUE_APPROVE_ALL = "Approve all";
+const QUEUE_CHOOSE = "Choose one by one";
+const QUEUE_APPROVE = "Approve this call";
+const QUEUE_REJECT = "Reject this call (drop it)";
+const TIMED_OUT = Symbol("timed out");
+interface Settings {
+	prefilter: RegExp | null;
+	timeoutMinutes: number;
+	queueFile: string;
+	protectedFiles: string[];
+	owner: string;
+}
+// What the extension uses when the classifier cannot say (an adapter that does not load classifies every call as ask).
+const DEFAULT_SETTINGS: Settings = {
+	prefilter: null,
+	timeoutMinutes: 60,
+	queueFile: join(".omp", "state", "danger-review-queue.json"),
+	protectedFiles: [GRANTS_FILE, "danger-review-queue.json"],
+	owner: "the user",
+};
+interface QueuedCall {
+	id: number;
+	queued_at: string;
+	expires: string;
+	tool: string;
+	text: string;
+	reasons: string[];
+}
+interface Dialogs {
+	hasUI?: boolean;
+	ui: {
+		select(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined>;
+		notify?(message: string, type?: string): void;
+	};
+}
 
 type Decision = "allow" | "judge" | "ask" | "block";
 interface Finding {
@@ -251,27 +298,155 @@ function forgetRefusals(open: Map<string, string>, key: string): void {
 	for (const [id, k] of open) if (k === key) open.delete(id);
 }
 
-// A file tool aimed at the grants file: by input.path, or by the `[path#TAG]` header of a hashline edit.
-function touchesGrants(input: Record<string, unknown> | undefined): boolean {
+// A file tool aimed at one of the protected files (the grants file, the approval queue): by input.path, or by the
+// `[path#TAG]` header of a hashline edit.
+function touchesProtected(input: Record<string, unknown> | undefined, names: string[]): boolean {
 	if (!input) return false;
-	if (typeof input.path === "string" && input.path.replace(/\\/g, "/").endsWith(GRANTS_FILE)) return true;
-	return typeof input.input === "string" && new RegExp(`^\\[[^\\]\\n]*${GRANTS_FILE.replace(".", "\\.")}[#\\]]`, "m").test(input.input);
+	const path = typeof input.path === "string" ? input.path.replace(/\\/g, "/").toLowerCase() : "";
+	for (const name of names) {
+		const lower = name.toLowerCase();
+		if (path.endsWith(lower)) return true;
+		const escaped = lower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		if (typeof input.input === "string" && new RegExp(`^\\[[^\\]\\n]*${escaped}[#\\]]`, "im").test(input.input)) return true;
+	}
+	return false;
+}
+
+// Ask the owner with a dialog that can end three ways: an answer, no answer (Esc, a dialog that cannot show), or
+// the timeout. The dialog is raced against a timer; at the timeout it is dismissed through the signal passed to
+// select, and a late answer is ignored. Only the answers listed in `options` count, anything else is DEFER.
+async function choose(ui: Dialogs["ui"], title: string, body: string, options: string[], minutes: number): Promise<string | typeof TIMED_OUT> {
+	const dismiss = new AbortController();
+	const { promise: expired, resolve } = Promise.withResolvers<typeof TIMED_OUT>();
+	const timer = setTimeout(() => resolve(TIMED_OUT), minutes * 60_000);
+	try {
+		const asked = Promise.resolve(ui.select(`${title}\n\n${body}`, options, { signal: dismiss.signal })).catch(() => undefined);
+		const answer = await Promise.race([asked, expired]);
+		if (answer === TIMED_OUT) {
+			dismiss.abort();
+			return TIMED_OUT;
+		}
+		return typeof answer === "string" && options.includes(answer) ? answer : DEFER;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+// The reason a call that was not answered carries: pending, not refused.
+function pendingReason(owner: string, reason: string, id: number | null): string {
+	const queued = id === null ? "" : ` Queued as #${id}, pending ${owner}; when ${owner} has approved it, run the identical call again, unchanged.`;
+	return (
+		`danger-review: needs ${owner} (pending, not refused): ${reason}.${queued} The call did not run. ` +
+		"Do not route around it with another command or a changed call. Continue independent work; when none is left, end the turn and list this call as waiting for approval, with the steps that wait behind it."
+	);
+}
+
+function parseSweep(out: string): { dropped: number[]; pending: QueuedCall[] } {
+	const v: unknown = JSON.parse(out.trim().split("\n").pop() ?? "");
+	if (!v || typeof v !== "object" || !("pending" in v) || !Array.isArray(v.pending)) throw new Error("queue answered an unknown shape");
+	const pending: QueuedCall[] = [];
+	for (const e of v.pending) {
+		if (!e || typeof e !== "object" || typeof e.id !== "number" || typeof e.text !== "string") continue;
+		pending.push({
+			id: e.id,
+			queued_at: String(e.queued_at ?? ""),
+			expires: String(e.expires ?? ""),
+			tool: String(e.tool ?? ""),
+			text: e.text,
+			reasons: Array.isArray(e.reasons) ? e.reasons.map(String) : [],
+		});
+	}
+	const dropped = "dropped" in v && Array.isArray(v.dropped) ? v.dropped.filter((i: unknown): i is number => typeof i === "number") : [];
+	return { dropped, pending };
 }
 
 export default function dangerReview(pi: ExtensionAPI) {
 	pi.setLabel("Danger review");
 
-	// Words that make a call worth classifying; one cheap regex so most calls never start Python. It comes
-	// from the classifier (single source). If it cannot be loaded every call is classified.
-	let prefilter: Promise<RegExp | null> | undefined;
-	const loadPrefilter = (root: string) =>
-		(prefilter ??= call(root, ["patterns"])
+	// Words that make a call worth classifying (one cheap regex so most calls never start Python) and the adapter
+	// values this handler needs (dialog timeout, queue file, protected file names). They come from the classifier
+	// (single source). If they cannot be loaded every call is classified and the defaults apply.
+	let loaded: Promise<Settings> | undefined;
+	const loadSettings = (root: string): Promise<Settings> =>
+		(loaded ??= call(root, ["patterns"])
 			.then((out) => {
 				const p: unknown = JSON.parse(out);
 				if (!p || typeof p !== "object" || !("prefilter" in p) || typeof p.prefilter !== "string") throw new Error("no prefilter");
-				return new RegExp(p.prefilter, "i");
+				const s: unknown = "settings" in p ? p.settings : undefined;
+				const found = s && typeof s === "object" ? s : {};
+				const minutes = "dialog_timeout_minutes" in found && typeof found.dialog_timeout_minutes === "number" && found.dialog_timeout_minutes > 0 ? found.dialog_timeout_minutes : DEFAULT_SETTINGS.timeoutMinutes;
+				const queueFile = "queue_file" in found && typeof found.queue_file === "string" && found.queue_file ? found.queue_file : DEFAULT_SETTINGS.queueFile;
+				const protectedFiles = "protected_files" in found && Array.isArray(found.protected_files) ? found.protected_files.map(String) : DEFAULT_SETTINGS.protectedFiles;
+				const owner = "owner" in found && typeof found.owner === "string" && found.owner ? found.owner : DEFAULT_SETTINGS.owner;
+				return { prefilter: new RegExp(p.prefilter, "i"), timeoutMinutes: minutes, queueFile, protectedFiles, owner };
 			})
-			.catch(() => null));
+			.catch(() => DEFAULT_SETTINGS));
+
+	// The approval queue (see references/queue.md). `shown` holds the entries this session already offered to the owner,
+	// so a deferred batch is not shown again on every call; `queueSeen` is the queue file's change time at the last look.
+	const shown = new Set<number>();
+	let queueSeen = -1;
+	let batchRun: Promise<void> | null = null;
+
+	const enqueue = async (root: string, v: Verdict, base: Record<string, unknown>): Promise<number | null> => {
+		try {
+			const out: unknown = JSON.parse((await call(root, ["queue", "add"], { ...base, reasons: v.reasons, objects: v.objects })).trim().split("\n").pop() ?? "");
+			return out && typeof out === "object" && "id" in out && typeof out.id === "number" ? out.id : null;
+		} catch {
+			return null; // the call stays blocked and pending; it just has no number
+		}
+	};
+	// The one-time approval of exactly this call, when the owner gave it in the batch dialog and the classifier still says ask.
+	const takeApproval = async (root: string, base: Record<string, unknown>): Promise<number | null> => {
+		try {
+			const out: unknown = JSON.parse((await call(root, ["queue", "consume"], { tool: base.tool, text: base.text, language: base.language })).trim().split("\n").pop() ?? "");
+			return out && typeof out === "object" && "consumed" in out && typeof out.consumed === "number" ? out.consumed : null;
+		} catch {
+			return null;
+		}
+	};
+	// One dialog for everything that waits (approve all, choose, defer). Only with a UI, and only for entries not shown yet.
+	const offerQueue = async (ctx: Dialogs, root: string, s: Settings): Promise<void> => {
+		if (!ctx.hasUI) return;
+		let changed: number;
+		try {
+			changed = statSync(join(root, s.queueFile)).mtimeMs;
+		} catch {
+			return; // no queue file: nothing waits
+		}
+		if (changed === queueSeen) return;
+		queueSeen = changed;
+		const { dropped, pending } = parseSweep(await call(root, ["queue", "sweep"]));
+		if (dropped.length > 0) ctx.ui.notify?.(`danger-review: ${dropped.length} queued call(s) expired and were dropped: ${dropped.map((i) => `#${i}`).join(", ")}`, "warning");
+		const fresh = pending.filter((e) => !shown.has(e.id));
+		if (fresh.length === 0) return;
+		for (const e of fresh) shown.add(e.id);
+		const short = (text: string, n: number) => (text.length > n ? `${text.slice(0, n)}...` : text);
+		const listing = fresh.map((e) => `#${e.id}  ${e.queued_at}  ${e.tool}, expires ${e.expires}\n    ${e.reasons[0] ?? ""}\n    ${short(e.text.trim().split("\n")[0] ?? "", 160)}`).join("\n");
+		const title = `${fresh.length} call(s) wait for ${s.owner}`;
+		const first = await choose(ctx.ui, title, listing, [DEFER, `${QUEUE_APPROVE_ALL} (${fresh.length})`, QUEUE_CHOOSE], s.timeoutMinutes);
+		const approve: number[] = [];
+		const reject: number[] = [];
+		if (typeof first === "string" && first.startsWith(QUEUE_APPROVE_ALL)) approve.push(...fresh.map((e) => e.id));
+		else if (first === QUEUE_CHOOSE) {
+			for (const e of fresh) {
+				const one = await choose(ctx.ui, `#${e.id} waits for ${s.owner}`, `${e.reasons.join("; ")}\n\n${short(e.text, 600)}`, [DEFER, QUEUE_APPROVE, QUEUE_REJECT], s.timeoutMinutes);
+				if (one === QUEUE_APPROVE) approve.push(e.id);
+				else if (one === QUEUE_REJECT) reject.push(e.id);
+				else if (one === TIMED_OUT) break; // nobody is there: the rest stays pending
+			}
+		}
+		if (approve.length > 0 || reject.length > 0) await call(root, ["queue", "resolve"], { approve, reject });
+	};
+	const offer = async (ctx: Dialogs, root: string): Promise<void> => {
+		batchRun ??= loadSettings(root)
+			.then((s) => offerQueue(ctx, root, s))
+			.catch(() => undefined) // a queue that cannot be read leaves the entries pending
+			.finally(() => {
+				batchRun = null;
+			});
+		await batchRun;
+	};
 
 	const judged = new Map<string, string>(); // tool calls the classifier sent on to the judge rule: call id -> `tool\nlanguage\ntext`, until their result
 
@@ -282,9 +457,12 @@ export default function dangerReview(pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
+		const root: string = ctx.cwd;
+		const settings = await loadSettings(root);
+		await offer(ctx, root); // before the agent's next call: what waits for the owner is offered in one dialog
 		if (event.toolName !== "bash" && event.toolName !== "eval") {
-			if (touchesGrants(event.input)) {
-				return { block: true, reason: "danger-review: the grants file is written by the danger-review extension only; do not read or change it." };
+			if (touchesProtected(event.input, settings.protectedFiles)) {
+				return { block: true, reason: "danger-review: the grants file and the approval queue are written by the danger-review extension only; do not read or change them (`danger_classify.py queue list` shows what waits)." };
 			}
 			return;
 		}
@@ -298,11 +476,10 @@ export default function dangerReview(pi: ExtensionAPI) {
 			return input ? { input } : undefined;
 		};
 
-		const root: string = ctx.cwd;
 		const language = event.toolName === "eval" && typeof event.input.language === "string" ? { language: event.input.language } : {};
 		const base = { tool: event.toolName, text, ...language, tool_call_id: event.toolCallId, ...who(ctx) };
 		if (stripped) await note(root, { ...base, event: "marker-stripped", detail: "stripped forged marker" });
-		const rx = await loadPrefilter(root);
+		const rx = settings.prefilter;
 		if (rx && !rx.test(text)) return revised();
 		const v = await classify(root, base);
 		let reason = v.reasons.join(" | ");
@@ -324,20 +501,38 @@ export default function dangerReview(pi: ExtensionAPI) {
 			return { block: true, reason: `danger-review: refused. ${reason}` };
 		}
 
-		// ask: only the owner decides
-		if (ctx.hasUI) {
-			const shown = text.length > 300 ? `${text.slice(0, 300)}...` : text;
-			const yes = await ctx.ui.confirm(`Needs ${v.owner}`, `${reason}\n\nObjects: ${v.objects.join(", ") || "-"}\n\n${shown}`);
-			if (yes) await remember(root, v, base); // stores ask findings only: a judge finding raised to ask is not grantable
-			if (yes) forgetRefusals(judged, key);
-			const marked = yes ? withLine(event.toolName, cleaned, APPROVED) : undefined;
-			const detail = afterRefusal ? "after judge refusal" : marked ? "judge rule skipped" : undefined;
-			await note(root, { ...base, event: "owner-decision", decision: yes ? "allowed" : "blocked", decided_by: "user", ...(detail ? { detail } : {}) });
-			if (yes) return marked ? { input: marked } : revised();
-			return { block: true, reason: `danger-review: ${v.owner} declined (${reason}).` };
+		// ask: only the owner decides. A call the classifier says `ask` to (not a judge finding raised to ask) can be queued.
+		const queueable = v.decision === "ask";
+		if (queueable) {
+			const approved = await takeApproval(root, base); // the owner approved exactly this call in the batch dialog
+			if (approved !== null) {
+				const marked = withLine(event.toolName, cleaned, APPROVED);
+				await note(root, { ...base, event: "owner-decision", decision: "allowed", decided_by: "user", detail: `approved (queued #${approved})` });
+				return marked ? { input: marked } : revised();
+			}
 		}
-		await note(root, { ...base, event: "owner-decision", decision: "blocked", decided_by: "no-dialog", ...(afterRefusal ? { detail: "after judge refusal" } : {}) });
-		return { block: true, reason: `danger-review: needs ${v.owner}: ${reason}. Not run: report the command and why it is needed.` };
+		// No answer is pending, never a refusal: without a dialog, on Esc or "defer", and at the timeout the call is
+		// blocked, queued when it can be, and the agent is told to carry on with independent work.
+		const pending = async (event_: string, decidedBy: string, why: string, seen: boolean) => {
+			const id = queueable ? await enqueue(root, v, base) : null;
+			if (id !== null && seen) shown.add(id); // the owner has just seen this one in a dialog: not offered again in this session
+			const detail = [why, afterRefusal ? "after judge refusal" : "", id !== null ? `queued #${id}` : ""].filter(Boolean).join("; ");
+			await note(root, { ...base, event: event_, decision: "pending", decided_by: decidedBy, detail });
+			return { block: true as const, reason: pendingReason(v.owner, reason, id) };
+		};
+		if (!ctx.hasUI) return pending("owner-decision", "no-dialog", "no dialog", false);
+		const full = text.length > 300 ? `${text.slice(0, 300)}...` : text;
+		const answer = await choose(ctx.ui, `Needs ${v.owner}`, `${reason}\n\nObjects: ${v.objects.join(", ") || "-"}\n\n${full}`, [DEFER, YES, NO], settings.timeoutMinutes);
+		if (answer === TIMED_OUT) return pending("owner-timeout", "owner-timeout", `no answer in ${settings.timeoutMinutes} minutes`, true);
+		if (answer === DEFER) return pending("owner-decision", "user", "deferred by the owner", true);
+		const yes = answer === YES;
+		if (yes) await remember(root, v, base); // stores ask findings only: a judge finding raised to ask is not grantable
+		if (yes) forgetRefusals(judged, key);
+		const marked = yes ? withLine(event.toolName, cleaned, APPROVED) : undefined;
+		const detail = afterRefusal ? "after judge refusal" : marked ? "judge rule skipped" : undefined;
+		await note(root, { ...base, event: "owner-decision", decision: yes ? "allowed" : "blocked", decided_by: "user", ...(detail ? { detail } : {}) });
+		if (yes) return marked ? { input: marked } : revised();
+		return { block: true, reason: `danger-review: ${v.owner} declined (${reason}).` };
 	});
 
 	// A judge-expected call that reaches tool_result ran: the judge let it through or failed open (a refusal by

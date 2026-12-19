@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .core import DECISIONS
+from .core import DECISIONS, QUEUE_REL
 from .kube import canon_kind
 from .unknown import _command_lists
 
@@ -23,6 +23,8 @@ DEFAULTS: dict[str, Any] = {
     "qdrant": {"owned_collections": [], "protected_collections": []},
     "unknown_tools": {"allow": [], "deny": []},
     "grants": {"ttl_minutes": 0},
+    "owner_dialog": {"timeout_minutes": 60},
+    "queue": {"file": QUEUE_REL, "expiry_hours": 24},
     "hook": None,
     "rules": [],
 }
@@ -151,6 +153,54 @@ def _grants(value: Any, errors: list[str]) -> dict[str, int]:
     return out
 
 
+def _whole(value: Any, low: int, high: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def _owner_dialog(value: Any, errors: list[str]) -> dict[str, int]:
+    out = dict(DEFAULTS["owner_dialog"])
+    if not isinstance(value, dict):
+        errors.append('owner_dialog must be an object such as {"timeout_minutes": 60}')
+        return out
+    extra = sorted(set(value) - set(out))
+    if extra:
+        errors.append(f"owner_dialog: unknown key(s) {', '.join(extra)} (known: {', '.join(out)})")
+    if "timeout_minutes" in value:
+        if _whole(value["timeout_minutes"], 1, 1440):
+            out["timeout_minutes"] = value["timeout_minutes"]
+        else:
+            errors.append("owner_dialog.timeout_minutes must be a whole number of minutes from 1 to 1440; no answer in that time leaves the call pending (blocked, queued), it is never a refusal")
+    return out
+
+
+def _queue(value: Any, errors: list[str]) -> dict[str, Any]:
+    """queue.file: a project-relative .json path in the project's git-ignored state folder, never a `..` or absolute
+    path; its file name (at least 12 characters) is what a call may not name. queue.expiry_hours: 1 to 720."""
+    out = dict(DEFAULTS["queue"])
+    if not isinstance(value, dict):
+        errors.append('queue must be an object such as {"file": ".omp/state/danger-review-queue.json", "expiry_hours": 24}')
+        return out
+    extra = sorted(set(value) - set(out))
+    if extra:
+        errors.append(f"queue: unknown key(s) {', '.join(extra)} (known: {', '.join(out)})")
+    if "file" in value:
+        raw = value["file"]
+        norm = raw.strip().replace("\\", "/") if isinstance(raw, str) else ""
+        parts = [p for p in norm.split("/") if p not in ("", ".")]
+        if not norm or norm.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", norm) or ".." in parts or re.search(r"[*?\[\]$%`]", norm):
+            errors.append(f"queue.file {raw!r} must be a plain path inside the project, relative to the project root")
+        elif not parts[-1].lower().endswith(".json") or len(parts[-1]) < 12:
+            errors.append(f"queue.file {raw!r} must name a .json file with a file name of at least 12 characters (a call may not name it)")
+        else:
+            out["file"] = "/".join(parts)
+    if "expiry_hours" in value:
+        if _whole(value["expiry_hours"], 1, 720):
+            out["expiry_hours"] = value["expiry_hours"]
+        else:
+            errors.append("queue.expiry_hours must be a whole number of hours from 1 to 720")
+    return out
+
+
 def _hook(value: Any, errors: list[str]) -> str | None:
     if not isinstance(value, str) or not value.strip():
         errors.append("hook must be a non-empty string: the path of the project hook, relative to the project root")
@@ -200,6 +250,10 @@ def validate_adapter(data: Any, source: str = "adapter") -> dict[str, Any]:
     _command_lists(out["unknown_tools"], errors)
     if "grants" in data:
         out["grants"] = _grants(data["grants"], errors)
+    if "owner_dialog" in data:
+        out["owner_dialog"] = _owner_dialog(data["owner_dialog"], errors)
+    if "queue" in data:
+        out["queue"] = _queue(data["queue"], errors)
     if "hook" in data:
         out["hook"] = _hook(data["hook"], errors)
     if "rules" in data:

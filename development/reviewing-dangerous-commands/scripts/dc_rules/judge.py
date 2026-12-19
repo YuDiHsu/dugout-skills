@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-from .core import APPROVED, MARKER_GUARD, REVIEWED
+from .core import APPROVED, MARKER_GUARD, QUEUE_REL, REVIEWED
 from .shell import CD_WORDS, SHELLS, SKIP_FIRST, WRAPPERS, _tool_name
 from .unknown import FLAG_KEYWORDS, KNOWN_SUBCOMMANDS, KNOWN_TOOLS, UNKNOWN_KEYWORDS
 
@@ -53,7 +53,10 @@ JUDGE = (
 def prefilter_pattern(ad: dict[str, Any]) -> str:
     # JUDGE is included so that every text the judge rule could match is classified and can be marked
     # `reviewed` by the extension; the marker guard and the grants file name always reach the classifier too
-    return "|".join([PREFILTER, MARKER_GUARD, JUDGE, unknown_prefilter(ad), *(r["pattern"] for r in ad["rules"] if r["decision"] != "allow")])
+    queue_file = ad["queue"]["file"] if isinstance(ad.get("queue"), dict) else QUEUE_REL
+    queue_name = re.escape(queue_file.rsplit("/", 1)[-1])
+    queue = rf"{queue_name}|danger_classify[^\n;&|]*?\bqueue\b|dc_rules"  # the approval queue guard (rule `queue-file`) always reaches the classifier
+    return "|".join([PREFILTER, MARKER_GUARD, JUDGE, queue, unknown_prefilter(ad), *(r["pattern"] for r in ad["rules"] if r["decision"] != "allow")])
 
 
 def judge_pattern(ad: dict[str, Any]) -> str:
