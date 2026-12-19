@@ -1,0 +1,7 @@
+{
+  "files": [
+    "scripts/select_tests.py",
+    "scripts/check_test_map.py",
+    "assets/select_tests_recorder.py"
+  ]
+}
