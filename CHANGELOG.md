@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- run_task_evals: `scripts/run_task_evals.py` runs task evaluations (a fixture project, a prompt, deterministic checks, a solution for `--self-test`) of `writing-selectable-tests`, `reviewing-dangerous-commands` and `checking-test-value` (3 tasks each) with a headless agent (`--agent-cmd`, default omp), with the skill and without it, and reports both pass rates and regressions against the previous result. By hand before a release, never in CI. See CONTRIBUTING.md, Releasing.
+- release workflow: `.github/workflows/release-triggers.yml` runs the model mode of `check_triggers.py` (`claude-haiku-5-5`, recall 0.97, precision 0.92) on a `v*` tag push or a manual run on a tag, through Workload Identity Federation (`scripts/anthropic_ask.py` on the `anthropic` SDK, no API key secret), and the release is created only after it passed.
+- sources: `.github/workflows/sources-online.yml` runs `check_sources.py --online --strict` every week; a failed run is emailed by GitHub. Pull request checks stay offline.
+- writing-selectable-tests, guarding-repository: a failed whole-suite run now reports each failing test file that selection would not have chosen as a selection miss (`select_tests.py --full-run` with `--map`, `--failed`; `prepush_tests.py --failed-command`), the soundness measure of selection.
+- writing-skills: references/skill-anatomy.md, Task evals, says how to build and run task evals for a skill.
+
+### Fixed
+- writing-selectable-tests: two source rows pointed to a Pants page that no longer exists; they cite the 2.33 page.
+
 ## [0.6.0] - 2026-12-19
 
 ### Added

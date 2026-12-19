@@ -1,0 +1,10 @@
+oc delete pod web-1 -n shop-api
+oc delete pod web-1 -n other-team
+oc get pods -A
+rm -rf data/raw/2020
+rm -rf build/out
+git push --force origin main
+git push origin feature/x
+aws s3 rm s3://shared-backups/old --recursive
+rm -rf tmp/cache
+cat README.md

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "test_roots": [
+    "tests"
+  ],
+  "always_all": [
+    "pytest.ini",
+    "tests/test-map.json",
+    "tools/select_tests*.py",
+    "**/conftest.py"
+  ],
+  "docs_only": [
+    "**/*.md"
+  ],
+  "store": ".select-tests/store.json",
+  "external_reads": {
+    "git": [],
+    "node": []
+  }
+}
