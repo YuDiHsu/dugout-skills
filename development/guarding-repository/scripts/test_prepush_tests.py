@@ -406,7 +406,7 @@ class SelectionMissTests(RepoCase):
         self.failed_cmd = f'python "{failed}"'
         self.head = self.push("src/app.py")
 
-    def run_full(self, run_code: str, select_code: str = "", failed: str = "") -> tuple:
+    def run_full(self, run_code: str, select_code: str = "", failed: str = "", full_ref: bool = True) -> tuple:
         """Push to a full ref; the test command runs `run_code` (it may change what the selector would answer)."""
         select = self.selector(select_code or f"print(open({str(self.answer)!r}, encoding='utf-8').read().strip())")
         test_cmd = self.aux / "run_tests.py"
@@ -414,7 +414,7 @@ class SelectionMissTests(RepoCase):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = pp.main([
-                "--root", str(self.root), "--from", self.base, "--to", self.head, "--remote-ref", "refs/heads/main", "--full-refs", "refs/heads/main",
+                "--root", str(self.root), "--from", self.base, "--to", self.head, *(["--remote-ref", "refs/heads/main", "--full-refs", "refs/heads/main"] if full_ref else []),
                 "--command", f'python "{test_cmd}"', "--select-command", select, "--failed-command", failed or self.failed_cmd,
             ])
         return code, out.getvalue(), err.getvalue()
@@ -440,6 +440,31 @@ class SelectionMissTests(RepoCase):
         code, out, err = self.run_full("raise SystemExit(1)\n", failed='python -c "raise SystemExit(5)"')
         self.assertEqual(code, 1)
         self.assertIn("cannot measure", err)
+
+    def selection_calls(self) -> int:
+        return len(self.calls.read_text(encoding="utf-8").splitlines()) if self.calls.exists() else 0
+
+    def test_with_uncommitted_or_untracked_files_nothing_is_compared_because_the_run_and_the_selection_see_other_files(self):
+        write(self.root, "src/app.py", "x = 'edited, not committed'\n")  # the run would test this, the selection reads the pushed commit
+        code, out, err = self.run_full("raise SystemExit(1)\n")
+        self.assertEqual(code, 1)
+        self.assertIn("cannot measure, the working tree is not the pushed commit", err)
+        self.assertNotIn("selection-miss tests/", err)
+        git(self.root, "checkout", "-q", "--", "src/app.py")
+        write(self.root, "tests/test_new.py", "def test_x():\n    pass\n")
+        code, out, err = self.run_full("raise SystemExit(1)\n")
+        self.assertIn("cannot measure", err)
+        self.assertEqual(self.selection_calls(), 0)  # nothing to compare with, so the selection is not asked
+
+    def test_the_selection_is_asked_once_whether_the_push_decision_asked_it_or_not(self):
+        code, out, err = self.run_full("raise SystemExit(1)\n")  # forced by the full ref: the decision did not ask
+        self.assertIn("PREPUSH selection-miss tests/test_b.py", err)
+        self.assertEqual(self.selection_calls(), 1)
+        self.calls.unlink()
+        code, out, err = self.run_full("raise SystemExit(1)\n", select_code="print('ALL')", full_ref=False)  # full because the selection said ALL
+        self.assertIn("PREPUSH path=full", out)
+        self.assertIn("answered ALL", err)
+        self.assertEqual(self.selection_calls(), 1)  # the answer is reused: an ALL or a timeout is not waited out twice
 
     def test_failed_command_needs_a_selection_command(self):
         with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):

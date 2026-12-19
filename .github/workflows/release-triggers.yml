@@ -4,26 +4,36 @@ name: Release trigger eval
 # A tag push `v*` starts it; the release (`gh release create`) is made only after this run passed (CONTRIBUTING.md, Releasing).
 #
 # Credentials: no API key. The job proves its identity to Anthropic with the GitHub OIDC token (Workload Identity Federation)
-# and gets a short-lived access token. The federation rule of the owner matches only the subject prefix
-# `repo:YuDiHsu/package-skills:ref:refs/tags/v` of the owner YuDiHsu, so the exchange works only for a run on a `v*` tag:
-# a manual run (workflow_dispatch) must choose a tag in "Use workflow from", on a branch it stops at the first step.
+# and gets a short-lived access token. The owner's federation rule (Claude Console, Workload identity) is, exactly:
+#   subject_prefix  repo:YuDiHsu/package-skills:ref:refs/tags/v*      (the trailing * makes it a prefix match; without it the match is exact)
+#   audience        https://api.anthropic.com
+#   claims          repository_owner=YuDiHsu, repository=YuDiHsu/package-skills, event_name=push,
+#                   repository_owner_id=46337820, repository_id=1469611366
+# So the exchange works only for a run that a push of a `v*` tag started. There is no manual trigger: a workflow_dispatch run has
+# event_name=workflow_dispatch and every exchange would get an opaque 401. To run it again on the same tag (a missing variable,
+# an outage, a sampling miss), open the run and use "Re-run failed jobs" (`gh run rerun <run-id> --failed`): a re-run keeps event_name=push.
 # Repository variables (Settings, Secrets and variables, Actions, Variables; they are IDs, not secrets):
 #   ANTHROPIC_FEDERATION_RULE_ID (fdrl_...), ANTHROPIC_ORGANIZATION_ID (a UUID), ANTHROPIC_SERVICE_ACCOUNT_ID (svac_...),
 #   ANTHROPIC_WORKSPACE_ID (wrkspc_...). The access token may expire within minutes; the SDK renews it (see the step below).
-# Sources (checked 2026-12-19): https://platform.claude.com/docs/en/manage-claude/wif-providers/github-actions and .../wif-reference.
+# Sources (checked 2026-12-19): https://platform.claude.com/docs/en/manage-claude/wif-providers/github-actions and
+# https://platform.claude.com/docs/en/manage-claude/wif-reference (Rule matching semantics).
 #
 # Model and thresholds: model `claude-haiku-5-5` (Claude API id, https://platform.claude.com/docs/en/models/haiku-5-5/overview,
-# checked 2026-12-19), the same model as the last measured run (recall 0.995, precision 0.958 on v0.4.0 through omp, 183 should-trigger
-# and 109 should-not-trigger requests). The model samples, so a rerun differs by a request or two; the floors leave room for that and
-# for a few new requests, and still fail on a description that stops being found:
-#   recall    0.97  (0.995 minus 0.025: up to 5 of the 183 should-trigger requests may be missed; the last run missed 1)
-#   precision 0.92  (0.958 minus 0.038: the pair count is smaller than the request count, so one wrong pair moves it more)
+# checked 2026-12-19), the same model as the last measured run (recall 0.995, precision 0.958 on v0.4.0, 183 should-trigger and
+# 109 should-not-trigger requests). That run went through omp, not through this job's SDK path, so the first run of this job is the
+# first measurement on this path. The model samples, so a rerun differs by a request or two:
+#   recall    0.97  (up to 5 of the 183 should-trigger requests may be missed: 5 misses are 0.973, 6 are 0.967; the last run missed 1)
+#   precision 0.92  (about twice the share of wrong picks of the last run, 8 against 4 in 100 labelled picks: a loose floor on
+#                    purpose until this path has been measured; tighten it after the first releases)
 # Lower a floor only with the evidence of a rerun; raise it when several releases in a row measure well above it.
+#
+# Supply chain: this is the one job with `id-token: write`, so its actions are pinned to commits and its one package is installed
+# from a requirements file with hashes (.github/requirements/release-triggers.txt, made from release-triggers.in with
+# `uv pip compile --universal --python-version 3.13 --generate-hashes`).
 
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -46,11 +56,6 @@ jobs:
       ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
       ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
     steps:
-      - name: Require a v* tag
-        if: github.ref_type != 'tag' || !startsWith(github.ref_name, 'v')
-        run: |
-          echo "::error title=Not a release tag::This job runs on a tag v*, not on ${GITHUB_REF}. The federation rule accepts only tag refs. Re-run with Use workflow from set to the tag."
-          exit 1
       - name: Require the repository variables
         run: |
           missing=""
@@ -61,12 +66,14 @@ jobs:
             echo "::error title=Missing repository variables::Add these under Settings, Secrets and variables, Actions, Variables:$missing"
             exit 1
           fi
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
-      - name: Install the Anthropic SDK (pinned)
-        run: python -m pip install "anthropic==2.23.0"
+      - name: Install the Anthropic SDK (pinned, with hashes)
+        run: python -m pip install --require-hashes --no-deps -r .github/requirements/release-triggers.txt
       - name: Run the trigger evaluation in model mode
         # Each model call is its own process: scripts/anthropic_ask.py builds anthropic.WorkloadIdentityCredentials, whose identity token
         # provider fetches a fresh GitHub OIDC token (audience https://api.anthropic.com) from the runner for every exchange; the SDK

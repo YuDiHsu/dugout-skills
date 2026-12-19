@@ -21,7 +21,8 @@
 ## Task evals
 Trigger evals show a skill is found, not that it is followed to a right result. For a skill whose result can be checked by a program, keep a few small tasks next to it, in `evals/tasks/<id>/`:
 - `task.json` with the prompt and the checks; `fixture/`, the small project the agent starts in (copied to a temporary folder, never the real project); `solution/`, the files that make every check pass, used to prove the checks fail on the bare fixture and pass on the solution.
-- The prompt says the agent works in its folder only, uses no network and installs nothing, so a task is harmless; keep it to one short session.
+- The prompt says the agent works in its folder only, uses no network and installs nothing; keep it to one short session. That is a promise, not a sandbox: run tasks without cloud or cluster credentials in the agent's environment, and never where a stray command could cost something.
+- The task folders are not part of what is installed: an agent under evaluation must not find the checks or the solution inside the skill it was given.
 - Checks are deterministic and look at the result: a file exists or has not changed, a script run on the result exits as expected, an output matches, and for a test-writing task a deliberate break of the code must make the new tests fail. Never ask a model to grade the answer, and avoid checks that only search the text of a file for a phrase.
 - Run each task twice, once with the skill installed and once without it, and compare: a task the baseline passes too does not show the skill's value (make it harder or drop it), and a task that passed before and fails now is a regression. Tasks cost model calls, so they run by hand before a release, not on every change.
 

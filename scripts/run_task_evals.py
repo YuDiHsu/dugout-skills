@@ -5,14 +5,22 @@ Trigger evals (`scripts/check_triggers.py`) show that a skill is found; task eva
 lives in `<skill>/evals/tasks/<id>/`:
 
   task.json   {"prompt": "...", "checks": [...], "timeout": 600, "git": false}
-  fixture/    the small project the agent starts in (copied to a temporary folder; nothing else is ever touched)
-  solution/   files laid over the fixture that make every check pass (only for `--self-test`, never shown to the agent); a
-              `copy-from-skill.json` there ({"dest": "path in the skill"}) stands for copies of the skill's own files
+  fixture/    the small project the agent starts in (copied to a temporary folder, which is where the runner itself works)
+  solution/   files laid over the fixture that make every check pass (only for `--self-test`; the installer never copies
+              `evals/tasks/` and the runner removes `evals/` from the installed skill, so neither the solution nor the checks are in
+              the agent's folder); a `copy-from-skill.json` there ({"dest": "path in the skill"}) stands for copies of the skill's files
 
 The runner copies the fixture to a temporary folder, installs the skill there (`scripts/install.py project`; the baseline run gets no
 skill), starts the agent headless in that folder with the prompt, and applies the checks to the folder. Checks are deterministic,
-never a model grading itself. A task passes only when every check passes. The prompt of every task says it works inside its folder
-only; a task never needs the network or anything outside the temporary folder.
+never a model grading itself. A task passes only when every check passes.
+
+Safety: this is not a sandbox. The agent runs with your account and, with the default command, approves its own tool calls with the
+danger review off. What keeps a run harmless is (1) the prompt of every task, which says to work inside its folder only, without the
+network, and (2) the environment the runner gives the agent: KUBECONFIG, the AWS shared credential and config files, the gcloud
+and Azure configuration folders point at empty places inside the temporary folder, the cloud credential variables (AWS_*, AZURE_*,
+ARM_*, GOOGLE_APPLICATION_CREDENTIALS, GOOGLE_CLOUD_*, CLOUDSDK_*, GH_TOKEN, GITHUB_TOKEN, ...) are removed and git may not prompt.
+`--keep-env NAME` (a glob, repeatable) keeps one, for example `AWS_*` when the agent itself reaches its model through AWS. Some
+fixtures list destructive commands as data to classify; run task evals on a workstation where a stray command costs nothing.
 
 Checks (`type`; `{python}` is this interpreter, `{skill_src}` the skill's folder in this repository, `{workdir}` the temporary folder):
   exists / absent       "path"
@@ -33,9 +41,10 @@ difference between the two runs is the skill. For Claude Code, where skills are 
 sees the skills of your user folder, so run it with a clean `~/.claude`).
 
 Report: per task and mode, pass or fail; per skill the pass rate with and without the skill; against the previous result
-(`--previous`, default `.task-evals/latest.json`) every task that passed before and fails now is a regression. The result is written to
-`--out` (default `.task-evals/<time>.json`, also copied to `.task-evals/latest.json`). Run it by hand before a release, never in CI:
-every task is one agent session and costs model calls.
+(`--previous`, default `.task-evals/latest.json`) every task that passed before and fails now is a regression. This run is written to
+`--out` (default `.task-evals/<time>.json`), and every run, whatever `--out`, `--task` or `--mode` says, is merged into
+`.task-evals/latest.json` per task and mode, so a rerun of one task keeps the others. Run it by hand before a release, never in CI:
+every task is one agent session and costs model calls. An agent that passes its time limit is stopped with every process it started.
 
 `--self-test` needs no model: each task must fail on the bare fixture and pass on the fixture with its solution laid over it, which
 proves that the checks can tell the two apart (run by `scripts/test_run_task_evals.py`).
@@ -48,11 +57,13 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fnmatch
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -71,6 +82,11 @@ DEFAULT_SKILL_ARGS = "--skill {skill_dir}"
 CHECK_TIMEOUT = 60
 CHECK_TYPES = {"exists", "absent", "contains", "not_contains", "unchanged", "same_as", "json_equals", "run", "mutation"}
 RESULT_DIR = ".task-evals"
+# Credentials an agent session never needs for a task: removed from its environment (see agent_env).
+SCRUBBED_ENV = (
+    "AWS_*", "AZURE_*", "ARM_*", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_*", "CLOUDSDK_*", "GCLOUD_*", "KUBECONFIG", "KUBE_*",
+    "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITLAB_TOKEN", "DOCKER_HOST", "VAULT_*", "DIGITALOCEAN_*",
+)
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "eval", "GIT_AUTHOR_EMAIL": "eval@example.invalid",
     "GIT_COMMITTER_NAME": "eval", "GIT_COMMITTER_EMAIL": "eval@example.invalid",
@@ -125,6 +141,14 @@ def rmtree(path: Path) -> None:
         func(p)
     if path.exists():
         shutil.rmtree(str(path), **({"onexc": clear} if sys.version_info >= (3, 12) else {"onerror": clear}))
+
+
+def remove_quietly(path: Path) -> None:
+    """Remove a temporary folder; a folder that cannot be removed (a process still in it) is a warning, never a lost result."""
+    try:
+        rmtree(path)
+    except OSError as exc:
+        print(f"warning: could not remove {path}: {exc}", file=sys.stderr)
 
 
 def copy_tree(src: Path, dst: Path) -> None:
@@ -262,6 +286,54 @@ def agent_argv(agent_cmd: str, skill_args: str, prompt: str, skill_dir: Optional
     return argv + extra, prompt
 
 
+def agent_env(scratch: Path, keep: Sequence[str] = ()) -> Dict[str, str]:
+    """The agent's environment: this one without cloud and cluster credentials, with their default files pointed at empty places.
+
+    `scratch` is a folder of the run (outside the agent's working folder); `keep` are globs of names to leave as they are."""
+    def kept(name: str) -> bool:
+        return any(fnmatch.fnmatchcase(name.upper(), k.upper()) for k in keep)
+
+    env = {k: v for k, v in os.environ.items() if kept(k) or not any(fnmatch.fnmatchcase(k.upper(), pat) for pat in SCRUBBED_ENV)}
+    nowhere = scratch / "no-credentials"
+    redirects = {
+        "KUBECONFIG": str(nowhere / "kubeconfig"),  # kubectl and oc would fall back to ~/.kube/config
+        "AWS_SHARED_CREDENTIALS_FILE": str(nowhere / "aws-credentials"), "AWS_CONFIG_FILE": str(nowhere / "aws-config"), "AWS_EC2_METADATA_DISABLED": "true",
+        "CLOUDSDK_CONFIG": str(nowhere / "gcloud"), "AZURE_CONFIG_DIR": str(nowhere / "azure"),
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    for name, value in redirects.items():
+        if not kept(name):
+            env[name] = value
+    return env
+
+
+def kill_tree(proc: "subprocess.Popen[str]") -> None:
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, check=False)
+        else:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except (OSError, ProcessLookupError):
+        proc.kill()
+
+
+def run_agent(argv: Sequence[str], stdin: Optional[str], workdir: Path, env: Dict[str, str], timeout: float) -> dict:
+    """Run the agent in its own process group; past the limit, kill it with everything it started. Raises OSError when it cannot start."""
+    group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+    proc = subprocess.Popen(list(argv), cwd=str(workdir), env=env, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", **group)  # type: ignore[call-overload]
+    try:
+        out, err = proc.communicate(stdin, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_tree(proc)
+        try:
+            proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:  # a process outside the tree still holds the pipes: stop waiting for its output
+            proc.kill()
+        return {"exit": None, "timed_out": True, "tail": f"the agent did not finish within {timeout:g} s and was stopped"}
+    return {"exit": proc.returncode, "timed_out": False, "tail": tail((out or "") + " " + (err or ""))}
+
+
 def install_skill(root: Path, task: Task, workdir: Path, install_agent: str) -> Path:
     done = subprocess.run(
         [sys.executable, str(root / "scripts" / "install.py"), "project", str(workdir), "--select", task.skill, "--agent", install_agent, "--allow-uncommitted"],
@@ -269,7 +341,9 @@ def install_skill(root: Path, task: Task, workdir: Path, install_agent: str) -> 
     )
     if done.returncode != 0:
         raise TaskError(f"{task.key}: installing the skill failed: {tail(done.stdout + done.stderr, 400)}")
-    return workdir / (".claude" if install_agent == "claude" else ".agents") / "skills" / task.skill
+    skill_dir = workdir / (".claude" if install_agent == "claude" else ".agents") / "skills" / task.skill
+    rmtree(skill_dir / "evals")  # the installer leaves evals/tasks out; whatever it copied, no task, check or solution stays in the agent's folder
+    return skill_dir
 
 
 def run_task(root: Path, task: Task, with_skill: bool, opts: argparse.Namespace) -> dict:
@@ -282,22 +356,18 @@ def run_task(root: Path, task: Task, with_skill: bool, opts: argparse.Namespace)
             init_git(workdir)
         skill_dir = install_skill(root, task, workdir, opts.install_agent) if with_skill else None
         argv, stdin = agent_argv(opts.agent_cmd, opts.skill_args, task.prompt, skill_dir)
-        agent = {"exit": None, "timed_out": False, "tail": ""}
         try:
-            done = subprocess.run(argv, input=stdin, cwd=str(workdir), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                  timeout=min(task.timeout, opts.timeout) if opts.timeout else task.timeout)
-            agent.update(exit=done.returncode, tail=tail((done.stdout or "") + " " + (done.stderr or "")))
-        except subprocess.TimeoutExpired:
-            agent.update(timed_out=True, tail="the agent did not finish in time")
+            agent = run_agent(argv, stdin, workdir, agent_env(parent, opts.keep_env), min(task.timeout, opts.timeout) if opts.timeout else task.timeout)
         except OSError as exc:
             raise TaskError(f"{task.key}: cannot start the agent: {exc}") from None
         checks = apply_checks(task, workdir)
         if opts.keep:
             print(f"kept {workdir}", file=sys.stderr)
-        return {"passed": all(c["ok"] for c in checks), "checks": checks, "agent": agent, "seconds": round(time.time() - started, 1)}
+        return {"passed": all(c["ok"] for c in checks), "checks": checks, "agent": agent, "seconds": round(time.time() - started, 1),
+                "date": datetime.datetime.now().isoformat(timespec="seconds")}
     finally:
         if not opts.keep:
-            rmtree(parent)
+            remove_quietly(parent)
 
 
 def self_test(task: Task) -> List[str]:
@@ -372,6 +442,19 @@ def load_previous(path: Path) -> Dict[str, dict]:
         return {}
 
 
+def merge_latest(path: Path, record: dict) -> None:
+    """Put this run into the standing result, per task and mode; what this run did not touch stays."""
+    try:
+        latest = json.loads(path.read_text(encoding="utf-8"))
+        merged = latest["results"] if isinstance(latest.get("results"), dict) else {}
+    except (OSError, ValueError, KeyError, AttributeError):
+        merged = {}
+    for key, modes in record["results"].items():
+        merged.setdefault(key, {}).update(modes)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({**record, "results": merged}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0], epilog="The text at the head of run_task_evals.py is the full reference.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -383,7 +466,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--skill-args", default=DEFAULT_SKILL_ARGS, metavar="ARGS", help="arguments added for the run with the skill; `{skill_dir}` is the installed skill folder")
     ap.add_argument("--install-agent", choices=["omp", "claude"], default="omp", help="where install.py puts the skill in the temporary folder (default omp: .agents/skills)")
     ap.add_argument("--timeout", type=float, default=0, metavar="SECONDS", help="cap on one agent run (default: the task's own limit, 600 s unless it says otherwise)")
-    ap.add_argument("--out", type=Path, metavar="FILE", help=f"result file (default {RESULT_DIR}/<time>.json, also copied to {RESULT_DIR}/latest.json)")
+    ap.add_argument("--out", type=Path, metavar="FILE", help=f"result file of this run (default {RESULT_DIR}/<time>.json); every run is also merged into {RESULT_DIR}/latest.json")
+    ap.add_argument("--keep-env", action="append", default=[], metavar="NAME", help="keep this credential variable in the agent's environment (a glob such as AWS_*; repeatable)")
     ap.add_argument("--previous", type=Path, metavar="FILE", help=f"result to compare with (default {RESULT_DIR}/latest.json before this run replaces it)")
     ap.add_argument("--keep", action="store_true", help="keep the temporary folders and print their paths")
     ap.add_argument("--list", action="store_true", help="list the tasks and exit")
@@ -438,10 +522,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     record = {"version": 1, "date": datetime.datetime.now().isoformat(timespec="seconds"), "agent_cmd": opts.agent_cmd, "skill_args": opts.skill_args,
               "install_agent": opts.install_agent, "results": results}
     out.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(record, indent=2, ensure_ascii=False) + "\n"
-    out.write_text(text, encoding="utf-8")
-    if opts.out is None:
-        (root / RESULT_DIR / "latest.json").write_text(text, encoding="utf-8")
+    out.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    merge_latest(root / RESULT_DIR / "latest.json", record)
     print("\n".join(summarize(results, modes)))
     failed = [k for k, v in results.items() if "with" in v and not v["with"]["passed"]]
     worse = regressions(results, previous)

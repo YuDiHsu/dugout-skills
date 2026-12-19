@@ -12,9 +12,11 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Tuple
@@ -37,6 +39,13 @@ else:
 print("done")
 '''
 SKILL_MD = "---\nname: demo\ndescription: A demo skill for the runner tests. Use it when a test needs one.\n---\n\n# Demo\n\nPrinciples: [PRINCIPLES](references/PRINCIPLES.md) §1.2.\n"
+
+
+def posix(path: Path) -> str:
+    return str(path).replace(chr(92), "/")
+
+
+PY = posix(Path(sys.executable))
 
 
 def write(path: Path, text: str) -> None:
@@ -148,6 +157,33 @@ class AgentCommand(unittest.TestCase):
         self.assertEqual((argv[1:], stdin), (["-p", "--skill", "/s"], "do it"))
 
 
+class AgentEnvironment(unittest.TestCase):
+    def env(self, *keep: str) -> dict:
+        mine = {"AWS_SECRET_ACCESS_KEY": "s", "AWS_PROFILE": "prod", "KUBECONFIG": "/home/me/.kube/config", "GOOGLE_APPLICATION_CREDENTIALS": "/k.json",
+                "GITHUB_TOKEN": "t", "AZURE_CLIENT_SECRET": "a", "ANTHROPIC_API_KEY": "model-key", "GOOGLE_API_KEY": "model-key-2", "PATH": os.environ.get("PATH", "")}
+        with mock.patch.dict(os.environ, mine, clear=True):
+            return rte.agent_env(Path("/scratch"), keep)
+
+    def test_cloud_and_cluster_credentials_are_gone_and_their_default_files_point_at_nothing(self):
+        env = self.env()
+        for name in ("AWS_SECRET_ACCESS_KEY", "AWS_PROFILE", "GOOGLE_APPLICATION_CREDENTIALS", "GITHUB_TOKEN", "AZURE_CLIENT_SECRET"):
+            self.assertNotIn(name, env)
+        for name in ("KUBECONFIG", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "CLOUDSDK_CONFIG", "AZURE_CONFIG_DIR"):
+            self.assertIn("no-credentials", env[name], name)  # not the user's ~/.kube/config, ~/.aws or gcloud folder
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+
+    def test_what_the_agent_needs_to_reach_its_model_stays(self):
+        env = self.env()
+        self.assertEqual((env["ANTHROPIC_API_KEY"], env["GOOGLE_API_KEY"]), ("model-key", "model-key-2"))
+        self.assertIn("PATH", env)
+
+    def test_keep_env_leaves_a_named_family_alone(self):
+        env = self.env("AWS_*")
+        self.assertEqual((env["AWS_SECRET_ACCESS_KEY"], env["AWS_PROFILE"]), ("s", "prod"))
+        self.assertNotIn("AWS_SHARED_CREDENTIALS_FILE", env)
+        self.assertNotIn("GITHUB_TOKEN", env)
+
+
 class EndToEnd(unittest.TestCase):
     """A repository of its own: the real installer, one demo skill with one task, a fake agent."""
 
@@ -166,7 +202,7 @@ class EndToEnd(unittest.TestCase):
         write(task / "solution" / "answer.txt", "with the skill\n")
         self.agent = self.tmp / "fake_agent.py"
         write(self.agent, FAKE_AGENT)
-        self.args = ["--root", str(self.root), "--agent-cmd", f"{sys.executable.replace(chr(92), '/')} {str(self.agent).replace(chr(92), '/')} {{prompt}}", "--out", str(self.tmp / "r1.json")]
+        self.args = ["--root", str(self.root), "--agent-cmd", f"{PY} {posix(self.agent)} {{prompt}}", "--out", str(self.tmp / "r1.json")]
 
     def results(self, name: str = "r1.json") -> dict:
         return json.loads((self.tmp / name).read_text(encoding="utf-8"))["results"]
@@ -182,7 +218,6 @@ class EndToEnd(unittest.TestCase):
 
     def test_a_task_that_fails_with_the_skill_fails_the_run_and_a_pass_that_turns_into_a_fail_is_a_regression(self):
         self.assertEqual(run(*self.args, "--mode", "with", "--previous", str(self.tmp / "none.json"))[0], 0)
-        import os
         os.environ["FAKE_MODE"] = "wrong"
         self.addCleanup(os.environ.pop, "FAKE_MODE", None)
         code, out, err = run(*self.args[:-1], str(self.tmp / "r2.json"), "--mode", "with", "--previous", str(self.tmp / "r1.json"))
@@ -214,6 +249,64 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(list(scratch.iterdir()), [])
         latest = json.loads((self.root / ".task-evals" / "latest.json").read_text(encoding="utf-8"))
         self.assertTrue(latest["results"]["demo/answer"]["with"]["passed"])
+
+    def test_a_run_with_out_still_feeds_latest_so_the_next_run_sees_the_regression(self):
+        self.assertEqual(run(*self.args, "--mode", "with")[0], 0)  # --out r1.json, no --previous: the default latest.json
+        os.environ["FAKE_MODE"] = "wrong"
+        self.addCleanup(os.environ.pop, "FAKE_MODE", None)
+        code, out, err = run(*self.args[:-1], str(self.tmp / "r2.json"), "--mode", "with")
+        self.assertEqual(code, 1)
+        self.assertIn("REGRESSION demo/answer (with)", out)
+
+    def test_a_rerun_of_one_task_or_one_mode_keeps_the_rest_of_latest(self):
+        easy = self.root / "category" / "demo" / "evals" / "tasks" / "easy"
+        write(easy / "task.json", json.dumps({"prompt": "Work only inside this folder.", "checks": [{"type": "exists", "path": "README.md"}]}))
+        write(easy / "fixture" / "README.md", "# fixture\n")
+        self.assertEqual(run(*self.args)[0], 0)
+        self.assertEqual(run(*self.args, "--task", "easy", "--mode", "with")[0], 0)
+        latest = json.loads((self.root / ".task-evals" / "latest.json").read_text(encoding="utf-8"))["results"]
+        self.assertEqual(sorted(latest), ["demo/answer", "demo/easy"])
+        self.assertEqual(sorted(latest["demo/easy"]), ["with", "without"])
+        self.assertEqual((latest["demo/answer"]["with"]["passed"], latest["demo/answer"]["without"]["passed"]), (True, False))
+
+    def test_the_agent_never_finds_tasks_checks_or_solutions_in_the_installed_skill(self):
+        # an installer that copies the whole skill folder, as install.py did before it left evals/tasks out
+        write(self.root / "scripts" / "install.py", (
+            "import shutil, sys\nfrom pathlib import Path\n"
+            "project, skill = Path(sys.argv[2]), sys.argv[sys.argv.index('--select') + 1]\n"
+            "shutil.copytree(str(Path(__file__).resolve().parent.parent / 'category' / skill), str(project / '.agents' / 'skills' / skill))\n"
+        ))
+        spy = self.tmp / "spy_agent.py"
+        seen = self.tmp / "seen.txt"
+        write(spy, (
+            "import os, sys\n"
+            "skill = sys.argv[sys.argv.index('--skill') + 1]\n"
+            "found = [os.path.join(d, f) for d, _, fs in os.walk(skill) for f in fs]\n"
+            f"open({str(seen)!r}, 'w', encoding='utf-8').write('\\n'.join(found))\n"
+            "open('answer.txt', 'w', encoding='utf-8').write('with the skill\\n')\n"
+        ))
+        code, out, err = run("--root", str(self.root), "--agent-cmd", f"{PY} {posix(spy)} {{prompt}}", "--mode", "with", "--out", str(self.tmp / "r.json"))
+        self.assertEqual(code, 0, out + err)
+        listing = seen.read_text(encoding="utf-8")
+        self.assertIn("SKILL.md", listing)
+        for leaked in ("solution", "task.json", "evals"):
+            self.assertNotIn(leaked, listing)
+
+    def test_an_agent_past_its_time_limit_is_stopped_with_its_children_and_the_result_is_still_written(self):
+        slow = self.tmp / "slow_agent.py"
+        write(slow, (
+            "import subprocess, sys, time\n"
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"  # inherits the pipes and the working folder
+            "time.sleep(60)\n"
+        ))
+        started = time.time()
+        code, out, err = run("--root", str(self.root), "--agent-cmd", f"{PY} {posix(slow)} {{prompt}}", "--mode", "with", "--timeout", "3", "--out", str(self.tmp / "slow.json"))
+        self.assertLess(time.time() - started, 40)
+        self.assertEqual(code, 1, out + err)  # the task failed with the skill; not a crash
+        result = self.results("slow.json")["demo/answer"]["with"]
+        self.assertEqual((result["agent"]["timed_out"], result["passed"]), (True, False))
+        self.assertIn("the agent timed out", out)
+        self.assertNotIn("Traceback", err)
 
     def test_list_shows_the_tasks(self):
         code, out, err = run("--root", str(self.root), "--list")

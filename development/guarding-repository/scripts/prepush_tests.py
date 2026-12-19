@@ -33,7 +33,9 @@ Run by pre-commit at the pre-push stage (PRE_COMMIT_FROM_REF / PRE_COMMIT_TO_REF
   files the run just recorded as failed, for the selector `select_tests.py --map M --failed`), a `full` run asks the
   selection command for the same range BEFORE the run (the run rewrites the selector's store). When the run fails, every
   failing test file the selection would not have chosen is printed as `PREPUSH selection-miss <file>`: a map or recorder
-  defect, or a flaky test. It is a report only; the exit status stays the test command's.
+  defect, or a flaky test. It is a report only; the exit status stays the test command's. The run tests the working tree
+  and the selection reads the pushed commit, so with uncommitted or untracked files in the tree nothing is compared
+  (`cannot measure`); an answer the selection command already gave for this push is reused, not asked for again.
 
 Prints `PREPUSH path=<path>: <reason>` first, then runs --command with the chosen arguments and exits with
 its status (0 when nothing runs). Globs use fnmatch on forward-slash paths: `*` also crosses `/`, so
@@ -273,8 +275,11 @@ def decide(
     select_timeout: float = SELECT_TIMEOUT,
     remote_ref: str = "",
     full_refs: Sequence[str] = (),
+    asked: Optional[List[Tuple[str, List[str], str]]] = None,
 ) -> Tuple[str, str, Optional[List[str]], List[str]]:
     """(path, reason, changed files, test arguments) for a push; `selected` only when the command answers cleanly.
+
+    When the selection command was run, its answer is appended to `asked`, so a caller need not run it again.
 
     With a selection command only the `passed` shortcut comes first: the selector decides documentation
     changes too, since its map can say that a test reads a document. A push to a `full_refs` ref runs the
@@ -297,6 +302,8 @@ def decide(
     if slow_paths and any(matches(f, slow_paths) for f in files):
         return "full", "a changed file matches a slow path, which always runs the whole suite", files, []
     kind, tests, why = run_selection(root, select_command, from_ref, to_ref, select_timeout)
+    if asked is not None:
+        asked.append((kind, tests, why))
     if kind == "all":
         return "full", why, files, []
     return "selected", why, files, tests
@@ -350,15 +357,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         ap.error("--failed-command needs --select-command: a selection miss compares failures with what the selection would have chosen")
     root = a.root.resolve()
     fast = shlex.split(a.fast_args)
+    asked: List[Tuple[str, List[str], str]] = []
     path, reason, files, test_args = decide(
         root, a.from_ref, a.to_ref, a.docs or DEFAULT_DOCS, a.slow_paths, fast, a.passed_file, a.select_command, a.select_timeout,
-        a.remote_ref, a.full_refs,
+        a.remote_ref, a.full_refs, asked,
     )
     nothing = path in ("none", "passed") or (path == "selected" and not test_args)
     cmd = None if nothing else build_command(a.command, test_args)
     picked = None
+    unmeasurable = ""
     if cmd is not None and not a.dry_run and path == "full" and a.failed_command:
-        picked = run_selection(root, a.select_command, a.from_ref, a.to_ref, a.select_timeout)  # before the run rewrites the store
+        # The run tests the working tree, the selection reads the pushed commit: a miss means something only when they are the same files.
+        pushed = tree_of(root, a.to_ref)
+        try:
+            same = pushed is not None and worktree_tree(root) == pushed
+        except (subprocess.CalledProcessError, OSError):
+            same = False
+        if not same:
+            unmeasurable = "the working tree is not the pushed commit (uncommitted or untracked files, or a ref git cannot read)"
+        else:  # before the run rewrites the store; the answer decide() already got is not asked for twice
+            picked = asked[0] if asked else run_selection(root, a.select_command, a.from_ref, a.to_ref, a.select_timeout)
     print(f"PREPUSH path={path}: {reason}")
     print(f"PREPUSH range={a.from_ref}..{a.to_ref} files={'?' if files is None else len(files)}")
     print(f"PREPUSH command={'(none)' if cmd is None else ' '.join(cmd)}")
@@ -373,6 +391,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if status != 0 and picked is not None:
         for line in selection_misses(root, a.failed_command, a.from_ref, a.to_ref, picked, a.select_timeout):
             print(line, file=sys.stderr)
+    elif status != 0 and unmeasurable:
+        print(f"PREPUSH selection-miss: cannot measure, {unmeasurable}", file=sys.stderr)
     if status == 0 and path == "full" and a.after_full_pass:
         try:
             after = subprocess.run(parse_command(a.after_full_pass, a.from_ref, a.to_ref), cwd=str(root), check=False, timeout=SELECT_TIMEOUT).returncode

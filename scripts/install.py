@@ -59,6 +59,7 @@ REPO = Path(__file__).resolve().parent.parent
 NON_CATEGORY = {"scripts"}
 DEFAULT_SOURCE = "https://github.com/YuDiHsu/package-skills.git"
 SKIP_NAMES = {"__pycache__", ".git", ".DS_Store", ".pytest_cache"}
+NOT_SHIPPED = "evals/tasks"  # task evals (fixtures, checks, solutions): for this repository's runner, never copied into a project or a user folder
 LOCK_NAME = "skills.lock.json"
 LOCK_FOLDER = ".agents"  # the lock's address in a project; every project-side script finds the lock here before it knows anything else
 PRINCIPLES = REPO / "PRINCIPLES.md"
@@ -128,11 +129,14 @@ def fail(message: str, code: int = 2) -> None:
 # ----------------------------------------------------------------------------------------------- helpers
 
 
-def tree_hash(folder: Path, extra: dict | None = None) -> str:
+def tree_hash(folder: Path, extra: dict | None = None, shipped_only: bool = False) -> str:
     """Content hash of a skill folder; CRLF is normalised so Windows and POSIX checkouts hash the same.
 
-    `extra` maps relative paths to files that count as part of the folder (see source_hash)."""
+    `extra` maps relative paths to files that count as part of the folder (see source_hash). `shipped_only` leaves out
+    what an install never copies (NOT_SHIPPED), so the hash of a source folder equals the hash of its installed copy."""
     files = {p.relative_to(folder).as_posix(): p for p in folder.rglob("*") if p.is_file() and not (set(p.relative_to(folder).parts) & SKIP_NAMES) and p.suffix != ".pyc"}
+    if shipped_only:
+        files = {rel: p for rel, p in files.items() if not rel.startswith(NOT_SHIPPED + "/")}
     files.update(extra or {})
     h = hashlib.sha256()
     for rel in sorted(files):
@@ -145,7 +149,7 @@ def tree_hash(folder: Path, extra: dict | None = None) -> str:
 
 def source_hash(skill: "Skill") -> str:
     """Hash of what an install of this skill produces: the skill folder plus references/PRINCIPLES.md."""
-    return tree_hash(skill.path, {"references/PRINCIPLES.md": PRINCIPLES})
+    return tree_hash(skill.path, {"references/PRINCIPLES.md": PRINCIPLES}, shipped_only=True)
 
 
 def git(*args: str) -> str | None:
@@ -195,7 +199,16 @@ def front_matter_name(skill_md: Path) -> str | None:
 
 def copy_skill(skill: "Skill", dst: Path) -> None:
     """Copy a skill folder and add the shared principles as references/PRINCIPLES.md (skills cite that path)."""
-    shutil.copytree(skill.path, dst, ignore=shutil.ignore_patterns(*SKIP_NAMES, "*.pyc"))
+    always = shutil.ignore_patterns(*SKIP_NAMES, "*.pyc")
+    parent, leaf = NOT_SHIPPED.split("/")
+
+    def ignore(folder: str, names: list) -> set:
+        skipped = set(always(folder, names))
+        if Path(folder) == skill.path / parent:
+            skipped.add(leaf)
+        return skipped
+
+    shutil.copytree(skill.path, dst, ignore=ignore)
     (dst / "references").mkdir(exist_ok=True)
     shutil.copyfile(PRINCIPLES, dst / "references" / "PRINCIPLES.md")
 
