@@ -729,6 +729,65 @@ class StampGateTests(GitCase):
         self.assertEqual(run(self.root, "--full-run", "--", py)[0], 2)
 
 
+class SelectionMissTests(GitCase):
+    """After a failed whole-suite run: each failing test file the selection before it would not have chosen is a miss."""
+
+    def setUp(self) -> None:
+        self.root = make_project(use_git=True)
+        self.addCleanup(rmtree, self.root)
+        self.stamp = self.root / ".git" / "full-run.json"
+        write(self.root, "lib/a.py", "A = 2\n")  # selection now picks tests/test_a.py only
+
+    def full_run(self, failing: List[str], status: int = 1) -> Tuple[int, str, str]:
+        """A whole-suite command that rewrites the store the way a recorded run does, with `failing` marked failed."""
+        code = (
+            "import json, sys\n"
+            "p = '.select-tests/store.json'\n"
+            "s = json.load(open(p, encoding='utf-8'))\n"
+            f"for node in {failing!r}:\n"
+            "    s['tests'][node]['outcome'] = 'failed'\n"
+            "json.dump(s, open(p, 'w', encoding='utf-8'))\n"
+            f"sys.exit({status})\n"
+        )
+        return run(self.root, "--stamp", str(self.stamp), "--full-run", "--", sys.executable, "-c", code)
+
+    def test_a_failure_the_selection_would_not_have_chosen_is_reported_and_one_it_chose_is_not(self):
+        code, out, err = self.full_run(["tests/test_a.py::test_a", "tests/test_b.py::test_b"])
+        self.assertEqual(code, 1)  # the command's own status
+        self.assertIn("SELECTION MISS tests/test_b.py", err)
+        self.assertNotIn("SELECTION MISS tests/test_a.py", err)
+        self.assertIn("1 of 2 failing test file(s)", err)
+
+    def test_the_selection_is_asked_without_the_stamp_gate_so_a_missing_stamp_hides_no_miss(self):
+        self.assertFalse(self.stamp.exists())
+        code, out, err = self.full_run(["tests/test_b.py::test_b"])
+        self.assertIn("SELECTION MISS tests/test_b.py", err)
+
+    def test_when_the_selection_was_all_every_failure_counts_as_chosen(self):
+        write(self.root, "pytest.ini", "[pytest]\n# changed\n")  # an always_all file
+        code, out, err = self.full_run(["tests/test_b.py::test_b"])
+        self.assertEqual(code, 1)
+        self.assertNotIn("SELECTION MISS", err)
+        self.assertIn("answered ALL", err)
+
+    def test_a_failed_run_with_no_failed_test_in_the_store_says_it_cannot_measure(self):
+        code, out, err = self.full_run([], status=4)
+        self.assertEqual(code, 4)
+        self.assertNotIn("SELECTION MISS", err)
+        self.assertIn("no selection miss can be measured", err)
+
+    def test_a_passed_run_prints_no_selection_check(self):
+        code, out, err = self.full_run([], status=0)
+        self.assertNotIn("selection check", err)
+        self.assertNotIn("SELECTION MISS", err)
+
+    def test_failed_lists_the_test_files_whose_recorded_run_failed(self):
+        self.assertEqual(picked(self.root, "--failed"), [])
+        self.full_run(["tests/test_b.py::test_b", "tests/test_slow.py::test_slow"])
+        self.assertEqual(picked(self.root, "--failed"), ["tests/test_b.py", "tests/test_slow.py"])
+        self.assertEqual(run(self.root, "--failed", "--stamp", str(self.stamp), "--full-run", "--", sys.executable, "-c", "pass")[0], 2)
+
+
 class StoreWriteTests(ProjectCase):
     def test_two_writers_at_once_do_not_collide_on_the_temporary_file(self):
         import threading

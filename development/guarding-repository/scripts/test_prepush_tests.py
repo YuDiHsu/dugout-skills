@@ -387,6 +387,66 @@ class SelectionCommandTests(RepoCase):
         self.assertIn("PREPUSH path=selected", out.getvalue())
 
 
+class SelectionMissTests(RepoCase):
+    """A failed full run names each failing test file the selection, asked before the run, would not have chosen."""
+
+    selector = SelectionCommandTests.selector
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.aux = Path(tempfile.mkdtemp(prefix="prepush-miss-"))
+        self.addCleanup(rmtree, self.aux)
+        self.calls = self.aux / "calls.txt"
+        for name in ("test_a.py", "test_b.py"):
+            write(self.root, f"tests/{name}", "def test_x():\n    pass\n")
+        self.answer = self.aux / "answer.txt"
+        self.answer.write_text("tests/test_a.py\n", encoding="utf-8")
+        failed = self.aux / "failed.py"
+        failed.write_text("print('tests/test_a.py')\nprint('tests/test_b.py')\n", encoding="utf-8")
+        self.failed_cmd = f'python "{failed}"'
+        self.head = self.push("src/app.py")
+
+    def run_full(self, run_code: str, select_code: str = "", failed: str = "") -> tuple:
+        """Push to a full ref; the test command runs `run_code` (it may change what the selector would answer)."""
+        select = self.selector(select_code or f"print(open({str(self.answer)!r}, encoding='utf-8').read().strip())")
+        test_cmd = self.aux / "run_tests.py"
+        test_cmd.write_text(run_code, encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = pp.main([
+                "--root", str(self.root), "--from", self.base, "--to", self.head, "--remote-ref", "refs/heads/main", "--full-refs", "refs/heads/main",
+                "--command", f'python "{test_cmd}"', "--select-command", select, "--failed-command", failed or self.failed_cmd,
+            ])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_failure_the_selection_did_not_choose_is_a_miss_even_when_the_run_changed_the_answer(self):
+        rewrite = f"open({str(self.answer)!r}, 'w', encoding='utf-8').write('tests/test_a.py\\ntests/test_b.py\\n')\nraise SystemExit(3)\n"
+        code, out, err = self.run_full(rewrite)
+        self.assertEqual(code, 3)  # the report never changes the status
+        self.assertIn("PREPUSH path=full", out)
+        self.assertIn("PREPUSH selection-miss tests/test_b.py", err)
+        self.assertNotIn("selection-miss tests/test_a.py", err)
+        self.assertIn("1 of 2 failing test file(s)", err)
+
+    def test_nothing_is_reported_for_a_passed_run_or_a_selection_of_everything(self):
+        code, out, err = self.run_full("pass\n")
+        self.assertEqual((code, err), (0, ""))
+        code, out, err = self.run_full("raise SystemExit(1)\n", select_code="print('ALL')")
+        self.assertEqual(code, 1)
+        self.assertNotIn("selection-miss tests", err)
+        self.assertIn("answered ALL", err)
+
+    def test_a_failed_command_that_gives_no_list_says_it_cannot_measure(self):
+        code, out, err = self.run_full("raise SystemExit(1)\n", failed='python -c "raise SystemExit(5)"')
+        self.assertEqual(code, 1)
+        self.assertIn("cannot measure", err)
+
+    def test_failed_command_needs_a_selection_command(self):
+        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):
+            pp.main(["--root", str(self.root), "--from", self.base, "--to", self.head, "--failed-command", self.failed_cmd])
+        self.assertEqual(stop.exception.code, 2)
+
+
 class CommandLineTests(RepoCase):
     def run_cli(self, *args: str, head: str):
         out = io.StringIO()

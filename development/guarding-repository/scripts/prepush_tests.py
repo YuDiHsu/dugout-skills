@@ -29,6 +29,12 @@ Run by pre-commit at the pre-push stage (PRE_COMMIT_FROM_REF / PRE_COMMIT_TO_REF
   except `passed`; it is for a project that works on branches and merges rarely. The choice of where the whole suite
   runs (CI, this hook, a stamp gate, a scheduled run) is described once, in the writing-selectable-tests skill.
 
+  Selection misses (the soundness measure): with --select-command and --failed-command (a command that prints the test
+  files the run just recorded as failed, for the selector `select_tests.py --map M --failed`), a `full` run asks the
+  selection command for the same range BEFORE the run (the run rewrites the selector's store). When the run fails, every
+  failing test file the selection would not have chosen is printed as `PREPUSH selection-miss <file>`: a map or recorder
+  defect, or a flaky test. It is a report only; the exit status stays the test command's.
+
 Prints `PREPUSH path=<path>: <reason>` first, then runs --command with the chosen arguments and exits with
 its status (0 when nothing runs). Globs use fnmatch on forward-slash paths: `*` also crosses `/`, so
 `docs/**` is everything under docs/ and `*.md` is every Markdown file at any depth.
@@ -296,6 +302,23 @@ def decide(
     return "selected", why, files, tests
 
 
+def selection_misses(root: Path, failed_command: str, from_ref: Optional[str], to_ref: Optional[str], picked: Tuple[str, List[str], str], timeout: float) -> List[str]:
+    """Lines that name each failing test file the selection `picked` (asked before the run) would not have chosen."""
+    kind, chosen, why = picked
+    how, failed, note = run_selection(root, failed_command, from_ref, to_ref, timeout)
+    if how == "all" or not failed:  # `ALL`, a failing command or output that is no list of test paths; or nothing failed
+        return [f"PREPUSH selection-miss: cannot measure, the --failed-command gave no list of failing test files ({note})"]
+    if kind == "all":
+        return [f"PREPUSH selection-miss: none, the selection answered ALL ({why}), so it would have run all {len(failed)} failing test file(s)"]
+    wanted = {c.split("::", 1)[0] for c in chosen}
+    missed = [f for f in failed if f.split("::", 1)[0] not in wanted]
+    if not missed:
+        return [f"PREPUSH selection-miss: none, all {len(failed)} failing test file(s) were in the selection"]
+    lines = [f"PREPUSH selection-miss {f}: failed in the full run, but the selection before it did not choose it" for f in missed]
+    lines.append(f"PREPUSH selection-miss: {len(missed)} of {len(failed)} failing test file(s) missed by selection: a map or recorder defect, or a flaky test")
+    return lines
+
+
 def build_command(command: str, args: Sequence[str]) -> List[str]:
     cmd = shlex.split(command)
     if cmd and cmd[0] == "python":  # the interpreter running this hook, not a `python` stub on PATH
@@ -315,6 +338,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--remote-ref", default=os.environ.get("PRE_COMMIT_REMOTE_BRANCH", ""), help="the ref being pushed to (default $PRE_COMMIT_REMOTE_BRANCH)")
     ap.add_argument("--full-refs", action="append", default=[], metavar="GLOB", help="a push to a ref matching this glob (refs/heads/main) runs the whole suite; repeatable")
     ap.add_argument("--select-command", default="", metavar="CMD", help="project test selection, shell-quoted, `{from}` and `{to}` replaced; prints one test path per line, `ALL` for everything (see the head of this file)")
+    ap.add_argument("--failed-command", default="", metavar="CMD", help="with --select-command: prints the failing test files after a `full` run (for example `python tools/select_tests.py --map M --failed`); a failed run then reports each failing file the selection would not have chosen")
     ap.add_argument("--after-full-pass", default="", metavar="CMD", help="run after a `full` run exits 0, shell-quoted, `{from}` and `{to}` replaced (for example the selector's --record-full-run)")
     ap.add_argument("--select-timeout", type=float, default=SELECT_TIMEOUT, metavar="SECONDS", help=f"give the selection command this long, then run everything (default {SELECT_TIMEOUT:g})")
     ap.add_argument("--passed-file", default=DEFAULT_NAME, metavar="NAME", help=f"passed-trees file name in the git directory (default {DEFAULT_NAME})")
@@ -322,6 +346,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     a = ap.parse_args(argv)
     if a.fast_args and not a.slow_paths:
         ap.error("--fast-args needs at least one --slow-paths glob; without it every push would run only the quick tests")
+    if a.failed_command and not a.select_command:
+        ap.error("--failed-command needs --select-command: a selection miss compares failures with what the selection would have chosen")
     root = a.root.resolve()
     fast = shlex.split(a.fast_args)
     path, reason, files, test_args = decide(
@@ -330,6 +356,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     nothing = path in ("none", "passed") or (path == "selected" and not test_args)
     cmd = None if nothing else build_command(a.command, test_args)
+    picked = None
+    if cmd is not None and not a.dry_run and path == "full" and a.failed_command:
+        picked = run_selection(root, a.select_command, a.from_ref, a.to_ref, a.select_timeout)  # before the run rewrites the store
     print(f"PREPUSH path={path}: {reason}")
     print(f"PREPUSH range={a.from_ref}..{a.to_ref} files={'?' if files is None else len(files)}")
     print(f"PREPUSH command={'(none)' if cmd is None else ' '.join(cmd)}")
@@ -341,6 +370,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except OSError as e:
         print(f"PREPUSH cannot start the test command: {e}; fix --command", file=sys.stderr)
         return 1
+    if status != 0 and picked is not None:
+        for line in selection_misses(root, a.failed_command, a.from_ref, a.to_ref, picked, a.select_timeout):
+            print(line, file=sys.stderr)
     if status == 0 and path == "full" and a.after_full_pass:
         try:
             after = subprocess.run(parse_command(a.after_full_pass, a.from_ref, a.to_ref), cwd=str(root), check=False, timeout=SELECT_TIMEOUT).returncode

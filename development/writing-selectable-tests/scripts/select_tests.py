@@ -29,6 +29,12 @@ records the stamp when it exits 0 with HEAD unchanged and the working tree clean
 [--stamp-rev REV] (for a hook that has run the suite itself: records only on a clean working tree whose tree is the
 tested commit's). Exit 0 for every answer, 2 for a usage error, a bad map or a failed record.
 
+Selection misses (the soundness measure): `--full-run` with `--map M` asks for the selection of the working tree before the
+run, without the stamp gate (the store is rewritten by the run), and after a failed run lists every test file the recorded
+run marks failed that the selection would not have chosen: a map or recorder defect (or a flaky test), written to stderr; the
+exit status stays the command's. `--map M --failed` prints the test files whose recorded run failed (for a hook that runs the
+suite itself, see `guarding-repository`'s `--failed-command`).
+
 Map (JSON; unknown keys are an error; paths and globs relative to --root with `/`; `*` stays in a folder, `**` crosses
 folders, a glob without `/` matches at any depth):
   {"version": 1,
@@ -727,11 +733,64 @@ def record_full_run(root: Path, stamp: Path, exit_status: int, rev: Optional[str
     return 0
 
 
-def full_run(root: Path, stamp: Path, cmd: Sequence[str]) -> int:
-    """Run the whole-suite command and record the stamp only when it exits 0 with HEAD unchanged and the working tree clean."""
+def failed_files(store: Optional[dict]) -> List[str]:
+    """Test files with a test that did not pass in the recorded run, sorted (what `select` treats as failed)."""
+    if store is None:
+        return []
+    return sorted({rec["file"] for rec in store["tests"].values() if rec.get("file") and rec.get("outcome") != "passed"})
+
+
+def selection_before_run(root: Path, map_path: Path) -> Selection:
+    """What the selector picks now for the working tree, without the stamp gate: the answer to compare a full run's failures with."""
+    cfg = load_map(map_path)
+    try:
+        map_rel = map_path.resolve().relative_to(root).as_posix()
+    except ValueError:
+        map_rel = ""
+    snap = None
+    try:
+        snap = Disk(root, cfg)
+        return select(root, cfg, snap, load_store(root / cfg["store"]), map_rel)
+    except (subprocess.CalledProcessError, OSError) as e:
+        sel = Selection()
+        sel.mode, sel.reason = "all", f"the files to analyse could not be read ({e})"
+        return sel
+    finally:
+        if snap is not None:
+            snap.close()
+
+
+def selection_miss_report(before: Selection, failed: Sequence[str]) -> List[str]:
+    """The lines that say which failing test files the selection `before` the run would not have chosen."""
+    if not failed:
+        return ["select_tests: selection check: the store records no failed test file (is the recorder on in the full-run command?), so no selection miss can be measured"]
+    if before.mode == "all":
+        return [f"select_tests: selection check: the selection before the run answered ALL ({before.reason}), so it would have run all {len(failed)} failing test file(s); no miss"]
+    chosen = set(before.tests)
+    missed = [f for f in failed if f not in chosen]
+    if not missed:
+        return [f"select_tests: selection check: all {len(failed)} failing test file(s) were in the selection ({len(chosen)} file(s)); no miss"]
+    lines = [f"select_tests: SELECTION MISS {f}: failed in the full run, but the selection before it did not choose it" for f in missed]
+    lines.append(f"select_tests: {len(missed)} of {len(failed)} failing test file(s) were missed by selection: a map or recorder defect "
+                 "(run `--explain` and `check_test_map.py`, declare what the test reads), or a flaky test (run it alone)")
+    return lines
+
+
+def full_run(root: Path, stamp: Path, cmd: Sequence[str], map_path: Optional[Path] = None) -> int:
+    """Run the whole-suite command and record the stamp only when it exits 0 with HEAD unchanged and the working tree clean.
+
+    With a map, the selection is asked before the run and a failed run reports the failing test files it would have missed.
+    """
     if not cmd:
         print("select_tests: --full-run needs a command after it, for example: --full-run -- python -m pytest", file=sys.stderr)
         return 2
+    picked: Optional[Selection] = None
+    if map_path is not None:
+        try:
+            picked = selection_before_run(root, map_path)
+        except MapError as e:
+            print(f"select_tests: {e}", file=sys.stderr)
+            return 2
     try:
         before = tree_state(root)
     except (subprocess.CalledProcessError, OSError) as e:
@@ -744,6 +803,13 @@ def full_run(root: Path, stamp: Path, cmd: Sequence[str]) -> int:
         return 2
     if rc != 0:
         print(f"select_tests: the full run exited with {rc}: the stamp {stamp} is not refreshed", file=sys.stderr)
+        if picked is not None and map_path is not None:
+            try:
+                failed = failed_files(load_store(root / load_map(map_path)["store"]))
+            except MapError:
+                failed = []
+            for line in selection_miss_report(picked, failed):
+                print(line, file=sys.stderr)
         return rc
     try:
         after = tree_state(root)
@@ -786,7 +852,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--max-commits", type=int, default=DEFAULT_MAX_COMMITS, metavar="N", help=f"stamp gate: ALL when more than N commits followed the last full pass (default {DEFAULT_MAX_COMMITS})")
     ap.add_argument("--record-full-run", type=int, metavar="EXIT_STATUS", help="record a whole-suite pass in --stamp when EXIT_STATUS is 0; a failed run leaves the stamp alone (exit 1)")
     ap.add_argument("--stamp-rev", metavar="REV", help="with --record-full-run: the commit that was tested (default HEAD, which needs clean tracked files)")
-    ap.add_argument("--full-run", action="store_true", help="run the command after `--` as the whole-suite command and record --stamp when it exits 0 with HEAD and the tracked files unchanged")
+    ap.add_argument("--full-run", action="store_true", help="run the command after `--` as the whole-suite command and record --stamp when it exits 0 with HEAD and the tracked files unchanged; with --map, a failed run reports the failing test files the selection before it would not have chosen (selection misses)")
+    ap.add_argument("--failed", action="store_true", help="print the test files whose recorded run failed, one per line (needs --map)")
     return ap
 
 
@@ -842,7 +909,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if stamp is None:
             ap.error("--record-full-run and --full-run need --stamp FILE")
         if args.full_run:
-            return full_run(root, stamp, command)
+            if args.failed:
+                ap.error("--failed does not go with --full-run")
+            return full_run(root, stamp, command, None if args.map is None else (args.map if args.map.is_absolute() else root / args.map))
         return record_full_run(root, stamp, args.record_full_run, args.stamp_rev)
     if args.stamp_rev:
         ap.error("--stamp-rev goes with --record-full-run")
@@ -861,6 +930,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     except MapError as e:
         print(f"select_tests: {e}", file=sys.stderr)
         return 2
+    if args.failed:
+        failed = failed_files(load_store(root / cfg["store"]))
+        if failed:
+            print("\n".join(failed))
+        return 0
     sel = Selection()
     snap = None
     try:
