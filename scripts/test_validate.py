@@ -263,6 +263,23 @@ class ValidateEndToEnd(unittest.TestCase):
         r = self.run_validate()
         self.assertIn("README.md: skill guide links cat/demo/SKILL.md more than once", r.stderr)
 
+    def test_getting_started_must_cover_exactly_the_questionnaire_questions(self):
+        (self.skill / "scripts" / "tool.py").write_text("pass\n", encoding="utf-8")
+        q = self.root / "development" / "starting-agent-ready-project" / "references" / "questionnaire.md"
+        q.parent.mkdir(parents=True)
+        q.write_text("| # | Question |\n| :-- | :--- |\n| 1 | a |\n| 2 | b |\n", encoding="utf-8")
+        guide = self.root / "GETTING-STARTED.md"
+        both = "## 繁體中文\n#### Q1 x\n#### Q2 y\n\n## English\n#### Q1 x\n#### Q2 y\n"
+        guide.write_text(both, encoding="utf-8")
+        self.assertEqual(self.run_validate().returncode, 0)
+        guide.write_text(both.replace("#### Q2 y\n\n## English", "\n## English"), encoding="utf-8")
+        r = self.run_validate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("(繁體中文): lacks a '#### Q2' section", r.stderr)
+        guide.write_text(both + "#### Q3 z\n", encoding="utf-8")
+        r = self.run_validate()
+        self.assertIn("(English): '#### Q3' has no question 3", r.stderr)
+
     def test_repository_script_without_encoding_fails_validation(self):
         (self.skill / "scripts" / "tool.py").write_text("pass\n", encoding="utf-8")
         (self.root / "scripts" / "helper.py").write_text("open('f')\n", encoding="utf-8")

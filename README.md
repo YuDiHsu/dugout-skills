@@ -10,6 +10,13 @@
 
 安裝、驗證、更新、移除：請代理依 [INSTALL.md](INSTALL.md) 執行（也可直接用 `python scripts/install.py`）。參與貢獻見 [CONTRIBUTING.md](CONTRIBUTING.md)，撰寫規則見 [AGENTS.md](AGENTS.md)；檢查：`python scripts/run_checks.py`。
 
+### 快速開始
+```sh
+git clone https://github.com/YuDiHsu/package-skills.git <REPO>
+python <REPO>/scripts/install.py project <專案路徑>
+```
+對代理說：新專案「用 starting-agent-ready-project 幫這個新專案設定好，讓代理能安全工作」；既有專案「用 starting-agent-ready-project 稽核這個專案，只列落差，先不要改」。完整的步驟、問卷與範例：[GETTING-STARTED.md](GETTING-STARTED.md)。
+
 ### 可攜性的現況
 技能格式（Agent Skills 規格）是可攜的，自動化以 omp 與 Claude Code 為目標：`install.py --agent <id>|all`（可用的代理環境 id 來自登錄檔 `scripts/harnesses.json`，目前是 omp 與 claude；Claude Code 的技能資料夾是 `.claude/skills`）、專案宣告後才由 AGENTS.md 產生的 import-only `CLAUDE.md`、`.claude/rules/` 規則，以及文件影響提醒的 Stop hook。`reviewing-dangerous-commands` 的 danger review 兩邊都有（omp 擴充、Claude Code hook）；例外是由 AGENTS.md 編譯出 `.omp/RULES.md` 的流程，以及用模型驗證觸發的 `scripts/check_triggers.py --model-cmd`（範例指令為 omp）也以 omp 為準。Claude Code 的做法見 [INSTALL.md](INSTALL.md) 第 7 節；新增代理環境只需在登錄檔加一筆（第 7 節）；Gemini CLI、Codex 的項目尚未做，列在 [ROADMAP.md](ROADMAP.md)。
 
@@ -36,6 +43,13 @@ Portable, generic skills for coding agents (Agent Skills specification), grouped
 - `design/` (general design), `design/game/` (game design), `development/` (software development): what each skill does and when to use it is in "技能導覽 / Skill guide" at the end
 
 Install, verify, update and uninstall: an agent follows [INSTALL.md](INSTALL.md) (or runs `python scripts/install.py`). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md); authoring rules: [AGENTS.md](AGENTS.md); check with `python scripts/run_checks.py`.
+
+### Getting started
+```sh
+git clone https://github.com/YuDiHsu/package-skills.git <REPO>
+python <REPO>/scripts/install.py project <project path>
+```
+Then tell the agent: for a new project "Use starting-agent-ready-project to set this new project up so agents can work in it safely"; for an existing one "Use starting-agent-ready-project to audit this project; list the gaps and change nothing yet". Steps, questionnaire and an example: [GETTING-STARTED.md](GETTING-STARTED.md).
 
 ### How portable it is today
 The skill format (the Agent Skills specification) is portable, and the automation targets omp and Claude Code: `install.py --agent <id>|all` (the ids are the entries of the harness registry `scripts/harnesses.json`, today omp and claude; Claude Code's skills folder is `.claude/skills`), import-only `CLAUDE.md` files generated from AGENTS.md only when the project declares Claude Code, `.claude/rules/` rules, and a Stop hook for the docs-impact reminder. The danger review of `reviewing-dangerous-commands` exists for both (an omp extension and a Claude Code hook); the compile step from AGENTS.md to `.omp/RULES.md` and the model trigger evals (`scripts/check_triggers.py --model-cmd`, whose documented command is omp) stay omp. How to use Claude Code is in [INSTALL.md](INSTALL.md), section 7; a new harness is a registry entry (section 7); Gemini CLI and Codex entries are not built yet and are in [ROADMAP.md](ROADMAP.md).
