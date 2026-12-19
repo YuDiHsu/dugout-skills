@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-19
+
 ### Added
 - checking-test-value: a skill split out of writing-selectable-tests (the `check_test_value.py` scan, its tests, `references/test-value.md`, an adapter template and trigger evals). This repository now runs its blocking rules over its own tests in pre-commit and `scripts/run_checks.py`.
 - install: a skill may ship files the project keeps itself, listed in its `vendor.json` (`writing-selectable-tests`, `checking-test-value`). `install.py project --vendor-dest SKILL=FOLDER` copies them and records their hashes in the lock; a file it did not put there is never overwritten (`--adopt` takes it over once); `verify --project` fails on an edited, missing or extra copy. See INSTALL.md, Vendored files.
@@ -152,7 +154,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.4.0
 [0.3.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.3.0
 [0.2.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.2.0
 [0.1.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.1.0
