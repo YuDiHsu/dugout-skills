@@ -41,5 +41,20 @@ Tags and releases belong to the owner; the steps, in order, with the changelog c
 
 Set-up the workflow needs once (owner): the four repository variables `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID` and `ANTHROPIC_WORKSPACE_ID` (Settings, Secrets and variables, Actions, Variables; IDs, not secrets) and the Anthropic federation rule: `subject_prefix` exactly `repo:YuDiHsu@46337820/package-skills@1469611366:ref:refs/tags/v*` (the trailing `*` makes it a prefix match; GitHub's `sub` carries the owner and repository ids after `@`, so the name-only form never matches), audience `https://api.anthropic.com`, and the claims `repository_owner=YuDiHsu`, `repository=YuDiHsu/package-skills`, `event_name=push`, `repository_owner_id=46337820`, `repository_id=1469611366`. There is no API key secret and no manual trigger: the rule accepts only a run started by the push of a `v*` tag, and a re-run of that run. For a run on a workstation set `ANTHROPIC_API_KEY` in your own shell and install the `anthropic` package and use `scripts/anthropic_ask.py` as the `--model-cmd` (see its docstring; its tests skip without the package: `uv run --no-project --with anthropic python scripts/test_anthropic_ask.py`).
 
+### Task evaluations: first measured run (2026-12-21)
+
+Default command (omp print mode, model `anthropic/claude-haiku-5-5`), Windows, one run per task and mode.
+
+| Skill | With skill | Without skill |
+|---|---|---|
+| checking-test-value | 3/3 | 3/3 |
+| reviewing-dangerous-commands | 3/3 | 0/3 |
+| writing-selectable-tests | `make-test-selectable` pass; `skip-selection-for-a-fast-suite` pass; `set-up-selection` 3 of 5 runs passed | `make-test-selectable` fail; `skip-selection-for-a-fast-suite` pass; `set-up-selection` fail |
+
+- checking-test-value: the baseline passes all three, so these tasks show no difference. reviewing-dangerous-commands: the baseline has no adapter format and no classifier and cannot pass; the difference shows the skill is usable, not that its guidance beats none.
+- `set-up-selection`: in both failures the agent put the three files in `tools/writing-selectable-tests/` and wired pytest to that folder (a working setup), while the checks accept only `tools/`.
+- One run per task is noise (3 of 5 on one task). 4 of 9 tasks do not separate the two modes and 4 separate them only because the baseline lacks the skill's tools; only `make-test-selectable` shows guidance changing the result.
+- Use the with-skill run as a smoke test that a small model can follow the skill end to end; do not quote the with/without rates as proof of benefit.
+
 ## Adding a skill
 Create `<category>/<skill>/` with `SKILL.md` (front matter, the `## Project adapter` section, the principles citation), `assets/adapter-template.md`, `references/sources.md` (a dated source row for every recommendation, read before it is written), `evals/triggers.json`, and tests under `scripts/` for any script. A script the using project must keep as its own copy is listed in the skill's `vendor.json`. Then add the skill to the tables in [INSTALL.md](INSTALL.md) and [README.md](README.md) and run the checks above. The skill [`writing-skills`](development/writing-skills/SKILL.md) holds the procedure; the rules are in [AGENTS.md](AGENTS.md), "Authoring rules".

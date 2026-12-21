@@ -51,11 +51,12 @@ class FileToolTests(HookCase):
 class PinnedFolderTests(HookCase):
     """A copy of the skill in a folder only the project's skills lock names is guarded like the usual ones."""
 
-    FOLDER = "tools/agent-skills/danger"
+    SKILLS = "tools/agent-skills"  # what the lock records: the harness's skills folder
+    FOLDER = f"{SKILLS}/reviewing-dangerous-commands"
 
     def setUp(self) -> None:
         super().setUp()
-        lock = {"skills": {"reviewing-dangerous-commands": {"targets": {"claude": {"dest": self.FOLDER, "sha256": "x"}}}}}
+        lock = {"skills": {"reviewing-dangerous-commands": {"targets": {"claude": {"dest": self.SKILLS, "sha256": "x"}}}}}
         (self.root / ".agents" / "skills.lock.json").write_text(json.dumps(lock), encoding="utf-8")
 
     def test_a_file_tool_or_a_command_that_changes_it_asks(self) -> None:

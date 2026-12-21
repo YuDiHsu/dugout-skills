@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-21
+
+### Changed
+- Claude Code target: checked on a live Claude Code 2.1.353 (Windows, 2026-12-21); `references/claude-code.md` of reviewing-dangerous-commands records what was checked and the three points still not verified, and README and INSTALL (section 7) say what is verified and what is not. INSTALL notes that the docs-impact Stop hook also reminds about uncommitted work that predates the session.
+- run_task_evals: the head text of `scripts/run_task_evals.py` documents the Claude Code command that works (`--permission-mode acceptEdits --allowedTools ...`; without them Claude is denied every tool and the task fails).
+- CONTRIBUTING.md records the first measured task-evaluation run (2026-12-21) and what its numbers do and do not show: use the with-skill run as a smoke test, not as proof of benefit.
+
+### Fixed
+- reviewing-dangerous-commands: `danger_classify.py claude-settings` wrote a hook path without the skill's folder (`.claude/skills/scripts/claude_hook.py`) for a project pinned with `install.py --agent claude`, because it read the lock's `dest` (the harness's skills folder) as the skill's folder; with `onFailure: block` every reviewed call was then blocked. The path now adds the skill's name, and a test runs the real installer and checks that the hook file exists. Found by the first install on a real Claude Code.
+
 ## [0.8.2] - 2026-12-19
 
 ### Added
@@ -225,7 +235,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.8.2...HEAD
+[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.8.3...HEAD
+[0.8.3]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.8.3
 [0.8.2]: https://github.com/YuDiHsu/package-skills/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/YuDiHsu/package-skills/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.8.0

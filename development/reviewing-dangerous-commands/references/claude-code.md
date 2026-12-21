@@ -66,13 +66,16 @@ The hook still writes grants, state, queue and log in the project's `.omp/` fold
 | Batch approval | one dialog at the next prompt | not available: approve the identical call in the native prompt, or by hash on a resume |
 | Reviewed tools | `bash`, `eval`; file tools for the guard files | `Bash`, `PowerShell`, a skill's injected commands; file tools for the guard files; Claude Code's own rules and modes apply to every tool |
 
-## Not verified against a live Claude Code
-Facts below come from the documentation; the owner confirms them once and records the result here.
-1. Whether an interactive `ask` waits without a time limit, and what Claude sees after a No.
-2. Whether a hook `ask` still prompts in `bypassPermissions` mode (`claude_code.ask_in_bypass`), and whether a hook-forced prompt offers "don't ask again".
-3. Whether `ANTHROPIC_API_KEY` reaches hook processes under the owner's login.
-4. Whether `--max-turns 1` with `--json-schema` returns `structured_output` (else raise `judge.max_turns`; until then the default judge fails open on every call), and whether `claude` found on PATH runs from a hook on Windows (`claude.exe` or an npm `.cmd` shim).
-5. Whether managed hooks run inside a `--bare` or `--safe-mode` nested session, and whether the installed version already defaults `-p` to bare.
-6. The hook's start-up latency on Windows with `py -3`.
-7. Whether `tool_use_id` is the same when a deferred call is resumed (the approval uses the hash, so this only matters for the state note).
-8. Whether the `/path` deny rules of the generated block anchor at the project when they sit in a managed-settings file (the hook's own file guard covers those files either way).
+## Checked on a live Claude Code
+Claude Code 2.1.353, Windows, 2026-12-21.
+- The hook runs in `claude -p` (this version does not default `-p` to bare): `block` is refused and Claude reads the reason with Claude Code's prefix `PreToolUse:Bash hook error: danger-review: refused. ...`; an `ask` is not run even with `--allowedTools Bash`; an allowed command runs.
+- `DANGER_REVIEW_HEADLESS=pending` denies as pending and queues (`Queued as #N`); `defer` ends the run with `stop_reason: tool_deferred`, and `--resume` with `DANGER_REVIEW_APPROVE=<hash prefix>` runs the call; `tool_use_id` is the same before and after the resume.
+- Judge `claude-cli`: `--max-turns 1` with `--json-schema` returns the answer (`judge-verdict`), `claude.exe` on PATH starts from the hook, one judged call took about 7 s.
+- Interactive `ask`: the prompt waited more than 3 minutes without timing out and offered only Yes and No (no "don't ask again"). After No, Claude Code stops the turn ("Did not run 1 call ... Interrupted · What should Claude do instead?"), so Claude does not act on the refusal in that turn. After Yes the call ran and the log has `owner-decision` allowed.
+- `bypassPermissions` mode with `claude_code.ask_in_bypass` true: the hook's `ask` still prompted. The default stays false; set it true for a version you checked.
+- Hook start-up with `py -3`: about 200 ms per call (median of 7, run outside Claude Code).
+
+## Not verified
+1. Whether `ANTHROPIC_API_KEY` reaches hook processes. It needs a real key; the `claude-cli` judge backend does not need it.
+2. Whether managed hooks run inside a `--bare` or `--safe-mode` nested session. This needs an administrator.
+3. Whether the `/path` deny rules of the generated block anchor at the project when they sit in a managed-settings file (the hook's own file guard covers those files either way). This needs an administrator.

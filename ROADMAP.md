@@ -6,7 +6,31 @@ What is left to do, in priority order inside each section. No dates. A finished 
 
 ## Next
 
+### Task evaluations: make them mean something or cut them
+- Status: Not started
+- Goal: the task evaluations either show a difference the skill causes or are reduced to a with-skill smoke test.
+- Deliverables: a repeat count per task (pass rate over N runs); the `set-up-selection` prompt or checks made exact about the folder; baseline tasks that the baseline can attempt (or the without mode dropped where it cannot); a decision recorded in the maintainer document.
+- Done when: a rerun gives a per-task pass rate over at least 5 runs and the document states what the numbers do and do not show.
+- Depends on: nothing.
+- Docs: `CONTRIBUTING.md` (Releasing), `scripts/run_task_evals.py`.
+
+### Docs-impact Stop hook: no reminder for changes that predate the session
+- Status: Not started
+- Goal: a Claude Code session that changed nothing ends without a reminder, and a session is reminded only about what it changed.
+- Deliverables: the session start records the uncommitted paths with their content; Stop leaves out a path unchanged since then; tests for a dirty tree with no edit and with one more edit.
+- Done when: in a tree with uncommitted changes a session with no edit gets no reminder and `claude -p` returns its answer as the final result.
+- Depends on: nothing.
+- Docs: `INSTALL.md` (section 7), `design/keeping-docs-consistent/SKILL.md`.
+
 ## Later
+
+### Claude Code: the three remaining live checks
+- Status: Not started
+- Goal: the three points under "Not verified" in `development/reviewing-dangerous-commands/references/claude-code.md` are confirmed or corrected.
+- Deliverables: the results recorded in that file.
+- Done when: the "Not verified" section is empty.
+- Depends on: a project that uses managed settings or the `api` judge backend, and an administrator.
+- Docs: `development/reviewing-dangerous-commands/references/claude-code.md`.
 
 ### Gemini CLI and Codex targets
 - Status: Not started

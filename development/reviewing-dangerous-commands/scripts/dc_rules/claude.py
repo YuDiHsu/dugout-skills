@@ -54,9 +54,10 @@ READ_TOOLS = ("Read", "Glob", "Grep")
 FILE_TOOLS = EDIT_TOOLS + READ_TOOLS
 PRE_MATCHER = "|".join(SHELL_TOOLS + FILE_TOOLS)
 SKILL_EVENT = "PreSkillShellCommand"  # a skill's injected command: PreToolUse does not fire for it
-# Where the pinned copies of this skill sit. The project's skills lock records each copy (`skills.<skill>.targets.<harness
-# id>.dest`, written by the skill repository's install.py from its harness registry); these two are the registry's folders
-# for Claude Code and omp, used as well, and alone for a project with no lock or a pin that records no targets.
+# Where the pinned copies of this skill sit. The project's skills lock records, per harness, the skills folder the copy is in
+# (`skills.<skill>.targets.<harness id>.dest`, written by the skill repository's install.py from its harness registry; the
+# copy is `<dest>/<skill>`); these two are the usual copies for Claude Code and omp, used as well, and alone for a project
+# with no lock or a pin that records no targets.
 LOCK_REL = ".agents/skills.lock.json"
 CLAUDE_HARNESS = "claude"
 SKILL_FOLDERS = (f".claude/skills/{SKILL}", f".agents/skills/{SKILL}")
@@ -67,9 +68,9 @@ MIN_CLAUDE_VERSION = "2.1.332"
 
 
 def pinned_folders(root: Path) -> dict[str, str]:
-    """{harness id: folder relative to the project} of the copies of this skill the project's skills lock records; empty
-    without a lock, without this skill in it, or for an entry with no `targets`. A destination that is not a plain path inside
-    the project is left out."""
+    """{harness id: folder relative to the project} of the copies of this skill the project's skills lock records (the
+    recorded skills folder plus this skill's name); empty without a lock, without this skill in it, or for an entry with no
+    `targets`. A destination that is not a plain path inside the project is left out."""
     try:
         targets = json.loads((root / LOCK_REL).read_text(encoding="utf-8"))["skills"][SKILL]["targets"]
     except (OSError, ValueError, KeyError, TypeError):
@@ -81,7 +82,7 @@ def pinned_folders(root: Path) -> dict[str, str]:
             continue
         norm = dest.replace("\\", "/").strip("/")
         if norm and not dest.startswith(("/", "\\", "~")) and not re.match(r"[A-Za-z]:", dest) and ".." not in norm.split("/"):
-            out[str(agent)] = norm
+            out[str(agent)] = f"{norm}/{SKILL}"
     return out
 
 
