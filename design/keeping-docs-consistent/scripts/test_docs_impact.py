@@ -389,6 +389,108 @@ class SessionTests(GitCase):
         self.assertEqual(self.run_tool("session", "--base", self.base, cwd=outside).returncode, 2)
 
 
+class SnapshotTests(GitCase):
+    """`session --snapshot`: only what changed after the snapshot counts."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write("src/tracked.py", "v1\n")
+        self.write("src/gone.py", "v1\n")
+        self.base = self.commit("chore: tracked files")
+        self.write("src/tracked.py", "v2\n")  # dirty before the session starts
+        self.write("src/untracked.py", "u1\n")
+        self.stage("src/untracked.py")
+        self.write("src/loose.py", "l1\n")
+        (self.repo / "src" / "gone.py").unlink()
+        self.snap = self.tmp / "snapshot.json"
+        res = self.run_tool("snapshot")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.snap.write_text(res.stdout, encoding="utf-8")
+
+    def session(self, *extra: str) -> subprocess.CompletedProcess:
+        return self.run_tool("session", "--base", self.base, "--snapshot", str(self.snap), *extra)
+
+    def test_the_snapshot_lists_every_uncommitted_path_once_with_an_identity(self) -> None:
+        self.write(".gitignore", "build/\n")
+        self.write("build/out.py")
+        data = json.loads(self.run_tool("snapshot").stdout)
+        self.assertEqual(sorted(data["files"]), [".gitignore", "src/gone.py", "src/loose.py", "src/tracked.py", "src/untracked.py"])
+        self.assertEqual(data["files"]["src/gone.py"], "deleted")
+        self.assertEqual(data["files"]["src/tracked.py"], self.git("hash-object", "src/tracked.py"))
+
+    def test_a_session_that_changed_nothing_is_not_reminded_of_earlier_work(self) -> None:
+        res = self.session()
+        self.assertEqual((res.returncode, res.stdout, res.stderr), (0, "", ""))
+
+    def test_the_same_tree_without_the_snapshot_still_reports_everything(self) -> None:
+        res = self.run_tool("session", "--base", self.base)
+        self.assertEqual(res.returncode, 1)
+        for name in ("src/tracked.py", "src/untracked.py", "src/loose.py", "src/gone.py"):
+            self.assertIn(name, res.stdout)
+
+    def test_a_dirty_file_edited_further_is_reported(self) -> None:
+        self.write("src/tracked.py", "v3\n")
+        res = self.session()
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("src/tracked.py", res.stdout)
+        self.assertNotIn("src/loose.py", res.stdout)
+
+    def test_a_new_file_is_reported_and_earlier_ones_are_not(self) -> None:
+        self.write("src/new.py")
+        res = self.session()
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("src/new.py", res.stdout)
+        self.assertNotIn("src/tracked.py", res.stdout)
+        self.assertNotIn("src/untracked.py", res.stdout)
+
+    def test_a_file_deleted_since_the_start_is_reported(self) -> None:
+        (self.repo / "src" / "tracked.py").unlink()  # tracked, and dirty at the start
+        res = self.session()
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("src/tracked.py", res.stdout)
+        self.assertNotIn("src/gone.py", res.stdout)  # deleted at the start already
+
+    def test_earlier_work_committed_unchanged_during_the_session_is_not_reported(self) -> None:
+        self.commit("feat: the work that was already there")
+        res = self.session()
+        self.assertEqual((res.returncode, res.stdout, res.stderr), (0, "", ""))
+
+    def test_earlier_work_committed_and_edited_further_is_reported(self) -> None:
+        self.write("src/tracked.py", "v3\n")
+        self.commit("feat: more")
+        res = self.session()
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("src/tracked.py", res.stdout)
+        self.assertNotIn("src/loose.py", res.stdout)
+
+    def test_the_snapshot_can_come_from_stdin(self) -> None:
+        cmd = [sys.executable, str(SCRIPT), "--map", str(self.map_path), "session", "--base", self.base, "--snapshot", "-"]
+        quiet = subprocess.run(cmd, cwd=self.repo, env=self.env, input=self.snap.read_text(encoding="utf-8"), capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual((quiet.returncode, quiet.stdout), (0, ""))
+        self.write("src/new.py")
+        loud = subprocess.run(cmd, cwd=self.repo, env=self.env, input=self.snap.read_text(encoding="utf-8"), capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(loud.returncode, 1)
+        self.assertIn("src/new.py", loud.stdout)
+
+    def test_an_unusable_snapshot_falls_back_to_everything_and_says_so(self) -> None:
+        good = self.run_tool("session", "--base", self.base)
+        for bad in ("{nope", '{"version": 2, "files": {}}', '{"version": 1, "files": {"src/tracked.py": 5}}', "[]"):
+            with self.subTest(bad=bad):
+                self.snap.write_text(bad, encoding="utf-8")
+                res = self.session()
+                self.assertEqual((res.returncode, res.stdout), (good.returncode, good.stdout))
+                self.assertIn("snapshot cannot be used", res.stderr)
+        self.snap.unlink()
+        res = self.session()
+        self.assertEqual((res.returncode, res.stdout), (good.returncode, good.stdout))
+        self.assertIn("snapshot cannot be used", res.stderr)
+
+    def test_a_snapshot_outside_a_repository_is_a_usage_error(self) -> None:
+        outside = self.tmp / "plain"
+        outside.mkdir()
+        self.assertEqual(self.run_tool("snapshot", cwd=outside).returncode, 2)
+
+
 class MapTests(GitCase):
     def bad(self, data: object, *needles: str) -> None:
         self.use_map(data)
@@ -504,7 +606,7 @@ class ExtensionTests(GitCase):
     def drive(self, steps: list, root: "Path | None" = None) -> dict:
         js = (
             "import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'; import { pathToFileURL } from 'node:url';"
-            "import { join, dirname } from 'node:path';"
+            "import { join, dirname } from 'node:path'; import { execFileSync } from 'node:child_process';"
             "const { default: ext } = await import(pathToFileURL(process.env.DI_EXT).href);"
             "const h = {}; const logs = [];"
             "ext({ setLabel() {}, on(n, f) { h[n] = f; }, logger: { warn: (m) => logs.push(m) } });"
@@ -513,6 +615,7 @@ class ExtensionTests(GitCase):
             "  if (s.do === 'start') await h.session_start({ type: 'session_start' }, ctx);"
             "  else if (s.do === 'switch') await h.session_switch({ type: 'session_switch' }, ctx);"
             "  else if (s.do === 'write') { const p = join(ctx.cwd, s.path); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, s.text); }"
+            "  else if (s.do === 'git') execFileSync('git', s.args, { cwd: ctx.cwd, stdio: 'ignore' });"
             "  else if (s.do === 'stop') out.push((await h.session_stop({ type: 'session_stop' }, ctx)) ?? null);"
             "}"
             "console.log(JSON.stringify({ out, logs }));"
@@ -548,6 +651,47 @@ class ExtensionTests(GitCase):
         r = self.drive([{"do": "start"}, {"do": "stop"}])
         self.assertEqual(r["out"], [None])
 
+    def test_uncommitted_work_that_predates_the_session_is_not_counted(self) -> None:
+        self.write("src/old.py", "v1\n")
+        self.write("src/older.py", "v1\n")
+        self.commit("chore: tracked")
+        self.write("src/old.py", "v2\n")  # dirty when the session starts
+        self.write("src/loose.py")
+        r = self.drive([{"do": "start"}, {"do": "stop"}])
+        self.assertEqual((r["out"], r["logs"]), ([None], []))
+
+    def test_only_what_the_session_changed_is_listed(self) -> None:
+        self.write("src/old.py", "v1\n")
+        self.commit("chore: tracked")
+        self.write("src/old.py", "v2\n")
+        self.write("src/loose.py")
+        r = self.drive([
+            {"do": "start"},
+            {"do": "write", "path": "src/old.py", "text": "v3\n"},  # a dirty file edited further
+            {"do": "write", "path": "src/new.py", "text": "x\n"},  # a new file
+            {"do": "stop"},
+        ])
+        text = r["out"][0]["additionalContext"]
+        self.assertIn("src/old.py", text)
+        self.assertIn("src/new.py", text)
+        self.assertNotIn("src/loose.py", text)
+
+    def test_earlier_work_committed_unchanged_during_the_session_is_not_counted(self) -> None:
+        self.write("src/loose.py")
+        r = self.drive([{"do": "start"}, {"do": "git", "args": ["add", "-A"]}, {"do": "git", "args": ["commit", "-q", "-m", "feat: earlier work"]}, {"do": "stop"}])
+        self.assertEqual((r["out"], r["logs"]), ([None], []))
+
+    def test_an_old_script_without_the_snapshot_mode_keeps_the_old_behaviour_and_logs_once(self) -> None:
+        text = self.script.read_text(encoding="utf-8")
+        self.script.write_text(text.replace('sub.add_parser("snapshot"', 'sub.add_parser("no-snapshot"'), encoding="utf-8")
+        self.commit("chore: old script")
+        self.write("src/loose.py")
+        r = self.drive([{"do": "start"}, {"do": "stop"}, {"do": "stop"}])
+        self.assertTrue(r["out"][0]["continue"])
+        self.assertIn("src/loose.py", r["out"][0]["additionalContext"])
+        self.assertEqual(len(r["logs"]), 1)
+        self.assertIn("snapshot", r["logs"][0])
+
     def test_the_same_list_is_not_sent_twice_a_changed_list_is(self) -> None:
         r = self.drive([
             {"do": "start"},
@@ -569,18 +713,22 @@ class ExtensionTests(GitCase):
         self.assertIsNone(out[3])
         self.assertIsNone(out[4])  # everything is documented now
 
-    def test_a_new_session_may_send_the_list_again(self) -> None:
+    def test_a_new_session_starts_from_the_work_as_it_is_then(self) -> None:
         r = self.drive([
             {"do": "start"},
             {"do": "write", "path": "src/app.py", "text": "x\n"},
             {"do": "stop"},
             {"do": "stop"},
-            {"do": "switch"},  # /new: a fresh session, the uncommitted work still counts
+            {"do": "switch"},  # /new: the uncommitted work of the first session predates this one
+            {"do": "stop"},
+            {"do": "write", "path": "src/more.py", "text": "x\n"},
             {"do": "stop"},
         ])
         self.assertTrue(r["out"][0]["continue"])
         self.assertIsNone(r["out"][1])
-        self.assertTrue(r["out"][2]["continue"])
+        self.assertIsNone(r["out"][2])
+        self.assertIn("src/more.py", r["out"][3]["additionalContext"])
+        self.assertNotIn("src/app.py", r["out"][3]["additionalContext"])
 
     def test_a_missing_script_returns_nothing_and_logs_once(self) -> None:
         self.script.unlink()

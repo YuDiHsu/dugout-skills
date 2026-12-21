@@ -4,6 +4,15 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-21
+
+### Changed
+- keeping-docs-consistent: known limit documented: a file that was clean at session start and that another agent edits in the same working tree during the session is still counted for this session; the `commit-msg` hook stays the gate.
+- reviewing-dangerous-commands: `references/claude-code.md` records that `ANTHROPIC_API_KEY` reaches hook processes (`SessionStart` and `UserPromptSubmit` seen on Claude Code 2.1.353, Windows); `PreToolUse` and the `api` judge with a real key stay unverified.
+
+### Fixed
+- keeping-docs-consistent: the docs-impact reminder (omp extension and Claude Code hook) now lists only what the session changed. Session start records the uncommitted paths with their content (new `docs_impact.py snapshot`, new `session --snapshot FILE|-`); a path unchanged since then is left out, also when it was committed meanwhile, so a session that edits nothing in a dirty tree is not reminded and `claude -p` returns its answer as the final result. A snapshot that cannot be read lists everything and says so on stderr; `session` without the option is unchanged.
+
 ## [0.8.3] - 2026-12-21
 
 ### Changed
@@ -235,7 +244,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.8.4...HEAD
+[0.8.4]: https://github.com/YuDiHsu/package-skills/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.8.3
 [0.8.2]: https://github.com/YuDiHsu/package-skills/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/YuDiHsu/package-skills/compare/v0.8.0...v0.8.1

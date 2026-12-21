@@ -26,8 +26,17 @@ Modes (global options first):
   commit-msg MSGFILE   staged paths against the message in MSGFILE (a commit-msg hook argument). Merge commits and
                        fixup!/squash!/amend! commits are skipped.
   range A..B           every commit in the range against its own message (pre-push, CI). Merge commits are skipped.
-  session [--base SHA] paths changed since SHA (default: merge base with base_branch) plus uncommitted work: tracked
+  session [--base SHA] [--snapshot FILE]
+                       paths changed since SHA (default: merge base with base_branch) plus uncommitted work: tracked
                        edits, staged, untracked files that are not ignored. No type filter. Prints a short list.
+                       With --snapshot (a file written from `snapshot` output, or `-` for stdin) a path that was already
+                       uncommitted when the snapshot was taken and still has the same content is left out, so a session
+                       is reminded only about what it changed itself, even if someone committed that path meanwhile. A
+                       path edited further, a new path and a path deleted since are kept. A snapshot that cannot be read
+                       is reported on stderr and every change is listed. Limit: a file another agent edits during the
+                       session in the same working tree is still counted.
+  snapshot             print the uncommitted paths now (tracked edits, staged, deleted, untracked and not ignored) as
+                       JSON with a content identity per path, for `session --snapshot`. Takes two git calls.
   check-map            validate the map only.
 A rename counts as a delete of the old path plus an add of the new one.
 
@@ -45,7 +54,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -392,9 +403,9 @@ def format_short(dm: DocsMap, unmet: list[Unmet], notes: list[str]) -> list[str]
 
 # ---------------------------------------------------------------- git
 
-def git(root: Path, *args: str, allow_fail: bool = False) -> str:
+def git(root: Path, *args: str, allow_fail: bool = False, stdin: bytes | None = None) -> str:
     try:
-        res = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=str(root), capture_output=True)
+        res = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=str(root), capture_output=True, input=stdin)
     except FileNotFoundError as exc:
         raise GitError("git is not on PATH") from exc
     except OSError as exc:
@@ -419,6 +430,60 @@ def staged_paths(root: Path) -> list[str]:
 
 def commit_paths(root: Path, sha: str) -> list[str]:
     return paths_z(git(root, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", sha))
+
+
+SNAPSHOT_VERSION = 1
+UNKNOWN = "unknown"  # an identity that never equals another: the path cannot be hashed, so it is always reported
+DELETED = "deleted"
+
+
+def working_identities(root: Path, paths: list[str]) -> dict[str, str]:
+    """A content identity per path as the working tree has it now: the blob id git would store (one `git hash-object
+    --stdin-paths` call for all of them), DELETED for a path that is gone, UNKNOWN for what cannot be hashed."""
+    ids: dict[str, str] = {}
+    hashable: list[str] = []
+    for path in paths:
+        try:
+            st = os.lstat(str(root / path))
+        except OSError:
+            ids[path] = DELETED
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            try:
+                ids[path] = "link:" + os.readlink(str(root / path))
+            except OSError:
+                ids[path] = UNKNOWN
+        elif stat.S_ISREG(st.st_mode) and "\n" not in path and not path.startswith('"'):
+            hashable.append(path)  # --stdin-paths reads one path per line and unquotes a leading quote
+        else:
+            ids[path] = UNKNOWN  # a folder (nested repository, submodule), a special file, an unusual name
+    if hashable:
+        out = git(root, "hash-object", "--stdin-paths", stdin=("\n".join(hashable) + "\n").encode("utf-8")).split()
+        if len(out) != len(hashable):
+            raise GitError("git hash-object returned an unexpected number of ids")
+        ids.update(zip(hashable, out))
+    return ids
+
+
+def snapshot_files(root: Path) -> dict[str, str]:
+    """The uncommitted paths now (tracked edits, staged, deleted, untracked and not ignored) with their identities."""
+    out = git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+    paths = sorted({entry[3:] for entry in out.split("\0") if len(entry) > 3})
+    return working_identities(root, paths)
+
+
+def load_snapshot(spec: str) -> dict[str, str] | None:
+    """The `files` of a snapshot read from a file (or stdin for `-`), or None, with the reason on stderr."""
+    try:
+        raw = sys.stdin.buffer.read() if spec == "-" else Path(spec).read_bytes()
+        data = json.loads(raw.decode("utf-8"))
+        files = data.get("files") if isinstance(data, dict) and data.get("version") == SNAPSHOT_VERSION else None
+        if not isinstance(files, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in files.items()):
+            raise ValueError("not a version 1 snapshot")
+    except (OSError, ValueError) as exc:
+        print(f"docs-impact: the session snapshot cannot be used ({exc}); every change since the base is listed", file=sys.stderr)
+        return None
+    return files
 
 
 def default_base(root: Path, branch: str) -> str:
@@ -471,13 +536,22 @@ def run_range(dm: DocsMap, root: Path, spec: str) -> int:
     return 0
 
 
-def run_session(dm: DocsMap, root: Path, base: str) -> int:
+def run_snapshot(root: Path) -> int:
+    print(json.dumps({"version": SNAPSHOT_VERSION, "files": snapshot_files(root)}))
+    return 0
+
+
+def run_session(dm: DocsMap, root: Path, base: str, snapshot: dict[str, str] | None = None) -> int:
     base = base or default_base(root, dm.base_branch)
     sha = git(root, "rev-parse", "--verify", "-q", f"{base}^{{commit}}", allow_fail=True).strip()
     if not sha:
         raise GitError(f"{base!r} is not a commit in this repository")
     paths = set(paths_z(git(root, "diff", "--name-only", "--no-renames", "-z", sha)))
     paths.update(paths_z(git(root, "ls-files", "--others", "--exclude-standard", "-z")))
+    if snapshot:
+        # uncommitted when the session started and unchanged since (maybe committed meanwhile): not this session's work
+        now = working_identities(root, sorted(p for p in paths if p in snapshot))
+        paths = {p for p in paths if p not in now or snapshot[p] == UNKNOWN or snapshot[p] != now[p]}
     ids = {r.id for r in dm.rules}
     waivers = Waivers()
     for message in git(root, "log", "--format=%B%x00", f"{sha}..HEAD").split("\0"):
@@ -506,9 +580,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("spec", metavar="A..B")
     p = sub.add_parser("session", help="paths changed since a commit plus uncommitted work")
     p.add_argument("--base", default="", help="start commit (default: merge base with the map's base_branch)")
+    p.add_argument("--snapshot", metavar="FILE", default=None, help="uncommitted paths at session start (output of `snapshot`; `-` reads stdin); unchanged ones are left out")
+    sub.add_parser("snapshot", help="print the uncommitted paths now with a content identity each")
     sub.add_parser("check-map", help="validate the map only")
     args = ap.parse_args(argv)
     try:
+        if args.mode == "snapshot":  # reads no map: the caller passes --map only because the option is global
+            return run_snapshot(toplevel(Path(args.root)))
         dm = load_map(Path(args.map))
         if args.mode == "check-map":
             print(f"docs-impact map ok: {len(dm.rules)} rule(s), trailer {dm.trailer!r}, base branch {dm.base_branch!r}")
@@ -518,7 +596,7 @@ def main(argv: list[str] | None = None) -> int:
             return run_commit_msg(dm, root, Path(args.msgfile))
         if args.mode == "range":
             return run_range(dm, root, args.spec)
-        return run_session(dm, root, args.base)
+        return run_session(dm, root, args.base, load_snapshot(args.snapshot) if args.snapshot else None)
     except MapError as exc:
         print("docs-impact: the map is not valid:", file=sys.stderr)
         for problem in exc.problems:

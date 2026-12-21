@@ -6,9 +6,16 @@ leave out of date (Python 3.9+, standard library only). The Claude Code counterp
 Register it in `.claude/settings.json` (the entry is in `assets/claude-hook/settings.json`; references/docs-impact.md
 explains it) for two events, both running this script with the same arguments:
 
-  SessionStart  remembers the repository HEAD of the session (the project and the event's `session_id` name the state). A `resume` or
-                `compact` start keeps the HEAD already remembered; `startup`, `clear` and `fork` remember the current one.
-  Stop          runs `docs_impact.py --map <MAP> --root <cwd> session [--base <HEAD at start>]`. Exit status 1 means
+  SessionStart  remembers the repository HEAD of the session and a snapshot of the uncommitted paths with a content
+                identity each (`docs_impact.py snapshot`); the project and the event's `session_id` name the state. A
+                `resume` or `compact` start keeps both already remembered; `startup`, `clear` and `fork` remember the
+                current ones.
+  Stop          runs `docs_impact.py --map <MAP> --root <cwd> session [--base <HEAD at start>] [--snapshot -]` (the
+                snapshot on stdin), so the list covers only what this session changed: a path that was uncommitted at
+                the start and has the same content is left out, even if it was committed meanwhile. Known limit: a file
+                that was clean at the start and that another agent edits in the same working tree during the session is
+                still counted. Without a remembered snapshot (an older state file, or the snapshot failed) everything
+                uncommitted counts. Exit status 1 means
                 rules are unmet: the hook prints `{"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext":
                 <list>}}` and exits 0, so Claude Code lets Claude continue with the list as feedback (it names the skill
                 for each document); it never blocks the stop with an error. A change the agent decides needs no
@@ -163,9 +170,9 @@ def prune(state_dir: Path) -> None:
         pass
 
 
-def run(cmd: Sequence[str], cwd: str) -> Optional["subprocess.CompletedProcess[str]"]:
+def run(cmd: Sequence[str], cwd: str, stdin: Optional[str] = None) -> Optional["subprocess.CompletedProcess[str]"]:
     try:
-        return subprocess.run(list(cmd), cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=TIMEOUT_SECONDS, check=False)
+        return subprocess.run(list(cmd), cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=TIMEOUT_SECONDS, check=False, input=stdin)
     except (OSError, subprocess.SubprocessError) as exc:
         note(f"could not run {cmd[0]}: {exc}")
         return None
@@ -177,6 +184,22 @@ def head_of(cwd: str) -> Optional[str]:
         note("could not read HEAD")
         return None
     return res.stdout.strip()
+
+
+def snapshot_of(map_path: Path, cwd: str) -> Optional[Dict[str, Any]]:
+    """The uncommitted paths with their content identities (`docs_impact.py snapshot`), or None when it cannot be taken."""
+    res = run([sys.executable, str(SCRIPT), "--map", str(map_path), "--root", cwd, "snapshot"], cwd)
+    if res is None:
+        return None
+    try:
+        data = json.loads(res.stdout) if res.returncode == 0 else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("files"), dict):
+        detail = res.stderr.strip().splitlines()[-1:] or [""]
+        note(f"could not take the snapshot of the uncommitted paths: {detail[0]}; every uncommitted change will be reported")
+        return None
+    return data
 
 
 def handle(event: Dict[str, Any], map_path: Path, state_dir: Optional[Path], project: str = "") -> Optional[Dict[str, Any]]:
@@ -193,14 +216,21 @@ def handle(event: Dict[str, Any], map_path: Path, state_dir: Optional[Path], pro
             return None
         base = head_of(cwd)
         if base and path is not None:
-            save_state(path, {"base": base, "last": None})
+            fresh: Dict[str, Any] = {"base": base, "last": None}
+            snapshot = snapshot_of(map_path, cwd)
+            if snapshot is not None:
+                fresh["snapshot"] = snapshot
+            save_state(path, fresh)
         return None
     if name != "Stop":
         return None
     cmd = [sys.executable, str(SCRIPT), "--map", str(map_path), "--root", cwd, "session"]
     if state.get("base"):
         cmd += ["--base", str(state["base"])]
-    res = run(cmd, cwd)
+    snapshot = state.get("snapshot") if state.get("base") else None
+    if isinstance(snapshot, dict):
+        cmd += ["--snapshot", "-"]
+    res = run(cmd, cwd, json.dumps(snapshot) if isinstance(snapshot, dict) else None)
     if res is None:
         return None
     listing = res.stdout.strip()
