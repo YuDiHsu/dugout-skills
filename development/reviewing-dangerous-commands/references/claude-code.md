@@ -74,8 +74,8 @@ Claude Code 2.1.353, Windows, 2026-12-21.
 - Interactive `ask`: the prompt waited more than 3 minutes without timing out and offered only Yes and No (no "don't ask again"). After No, Claude Code stops the turn ("Did not run 1 call ... Interrupted · What should Claude do instead?"), so Claude does not act on the refusal in that turn. After Yes the call ran and the log has `owner-decision` allowed.
 - `bypassPermissions` mode with `claude_code.ask_in_bypass` true: the hook's `ask` still prompted. The default stays false; set it true for a version you checked.
 - Hook start-up with `py -3`: about 200 ms per call (median of 7, run outside Claude Code).
+- `ANTHROPIC_API_KEY` reaches hook processes (Claude Code 2.1.353, Windows, 2026-12-21): with the variable set to a fake 26-character value, a `SessionStart` and a `UserPromptSubmit` hook saw it (present, length 26); a control run without it saw it absent. Claude Code itself then failed with `Invalid API key`, because it prefers the key to the claude.ai login. A `PreToolUse` hook was not observed (it needs a model reply); that it gets the same environment is an inference. Whether the `api` judge succeeds with a real key is not verified.
 
 ## Not verified
-1. Whether `ANTHROPIC_API_KEY` reaches hook processes. It needs a real key; the `claude-cli` judge backend does not need it.
-2. Whether managed hooks run inside a `--bare` or `--safe-mode` nested session. This needs an administrator.
-3. Whether the `/path` deny rules of the generated block anchor at the project when they sit in a managed-settings file (the hook's own file guard covers those files either way). This needs an administrator.
+1. Whether managed hooks run inside a `--bare` or `--safe-mode` nested session. This needs an administrator.
+2. Whether the `/path` deny rules of the generated block anchor at the project when they sit in a managed-settings file (the hook's own file guard covers those files either way). This needs an administrator.
