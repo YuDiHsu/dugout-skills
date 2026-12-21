@@ -195,6 +195,80 @@ class StopTests(HookCase):
         self.assertEqual(sorted(p.suffix for p in self.state.iterdir()), [".json", ".json"])  # no temporary file is left behind
 
 
+class SnapshotTests(HookCase):
+    """Only what the session changed is listed: uncommitted work that was there at the start is not."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("api/old.py", "x = 1\n")  # dirty before the session starts
+        self.write("api/loose.py", "l = 1\n")
+
+    def test_a_session_that_edits_nothing_gets_no_reminder_although_the_tree_is_dirty(self):
+        self.start()
+        self.assertEqual(self.stop(), (0, "", ""))
+
+    def test_a_dirty_file_edited_further_is_listed_and_the_others_are_not(self):
+        self.start()
+        self.write("api/old.py", "x = 2\n")
+        text = json.loads(self.stop()[1])["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("api/old.py", text)
+        self.assertNotIn("api/loose.py", text)
+
+    def test_a_new_file_is_listed(self):
+        self.start()
+        self.write("api/new.py")
+        text = json.loads(self.stop()[1])["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("api/new.py", text)
+        self.assertNotIn("api/old.py", text)
+
+    def test_earlier_work_committed_unchanged_during_the_session_is_not_listed(self):
+        self.start()
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "feat: the earlier work")
+        self.assertEqual(self.stop(), (0, "", ""))
+
+    def test_resume_and_compact_keep_the_snapshot_and_startup_clear_and_fork_take_a_new_one(self):
+        self.start()
+        self.write("api/mine.py")
+        for source in ("resume", "compact"):
+            self.start(source)
+            self.assertNotIn("api/mine.py", self.only_state()["snapshot"]["files"], source)
+        self.assertIn("api/mine.py", self.stop()[1])
+        for source in ("startup", "clear", "fork"):
+            self.start(source)
+            self.assertEqual(self.stop(), (0, "", ""), source)  # api/mine.py is earlier work now
+            self.write("api/mine.py", f"changed by {source}\n")
+            self.assertIn("api/mine.py", self.stop()[1], source)
+
+    def test_a_state_without_a_snapshot_keeps_the_old_behaviour(self):
+        self.start()
+        path = self.states()[0]
+        state = json.loads(path.read_text(encoding="utf-8"))
+        del state["snapshot"]
+        path.write_text(json.dumps(state), encoding="utf-8")
+        text = json.loads(self.stop()[1])["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("api/old.py", text)
+        self.assertIn("api/loose.py", text)
+
+    def test_a_snapshot_that_cannot_be_taken_says_so_and_everything_is_listed(self):
+        with mock.patch.object(hook, "SCRIPT", self.tmp / "missing.py"):
+            code, out, err = self.start()
+        self.assertEqual((code, out), (0, ""))
+        self.assertIn("snapshot", err)
+        self.assertNotIn("snapshot", self.only_state())
+        self.assertIn("api/old.py", self.stop()[1])
+
+    def test_a_damaged_snapshot_in_the_state_lists_everything(self):
+        self.start()
+        path = self.states()[0]
+        state = json.loads(path.read_text(encoding="utf-8"))
+        state["snapshot"] = {"version": 1, "files": {"api/old.py": 5}}
+        path.write_text(json.dumps(state), encoding="utf-8")
+        code, out, err = self.stop()
+        self.assertEqual(code, 0)
+        self.assertIn("api/old.py", out)
+
+
 class StateTests(HookCase):
     def test_an_unsaveable_state_cannot_make_the_same_list_come_back_on_every_stop(self):
         blocked = self.tmp / "not-a-folder"

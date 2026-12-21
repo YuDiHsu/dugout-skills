@@ -3,9 +3,14 @@
 // .agents/skills/keeping-docs-consistent/) and edit the two constants below. No project facts live here: the list
 // comes from scripts/docs_impact.py, which reads the project's map (see the skill's "Docs impact" section).
 //
-// session_start  remembers the repository HEAD of this session (once; a new session after /new or a switch
-//                remembers its own).
-// session_stop   runs `docs_impact.py --map <MAP> session --base <HEAD at start>`. Exit 1 means rules are unmet: the
+// session_start  remembers the repository HEAD of this session and a snapshot of the uncommitted paths with a content
+//                identity each (`docs_impact.py snapshot`), once; a new session after /new or a switch remembers its own.
+// session_stop   runs `docs_impact.py --map <MAP> session --base <HEAD at start> --snapshot -` with the snapshot on
+//                stdin, so only what this session changed counts: a path that was uncommitted at the start and has the
+//                same content is left out, even if it was committed meanwhile. Known limit: a file that was clean at
+//                the start and that another agent edits in the same working tree is still counted. When the snapshot
+//                could not be taken, the old behaviour applies (every uncommitted change counts) and one line is
+//                logged. Exit 1 means rules are unmet: the
 //                handler asks the agent to continue ({ continue: true, additionalContext }) with the list, naming the
 //                skill for each document. It never blocks: a change the agent decides needs no document is
 //                explained in its final reply, and the same list is not sent twice in one session. Exit 0 (nothing
@@ -15,7 +20,7 @@
 //
 // Documented API only: pi.on, the session_start / session_switch / session_clear / session_stop events,
 // returning { continue, additionalContext } from session_stop, ctx.cwd, pi.logger. Not type-checked by omp at load
-// time. The subprocess calls use node:child_process like the sibling danger-review extension.
+// time. The subprocess calls use node:child_process (stdin included) like the sibling danger-review extension.
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
@@ -41,27 +46,31 @@ interface Outcome {
 	stdout: string;
 }
 
-// Runs a command; resolves with its exit code, rejects when it cannot start or is killed by the timeout.
-function exec(cmd: string, args: string[], cwd: string): Promise<Outcome> {
+// Runs a command (with `input` on its stdin when given); resolves with its exit code, rejects when it cannot start or
+// is killed by the timeout.
+function exec(cmd: string, args: string[], cwd: string, input?: string): Promise<Outcome> {
 	const { promise, resolve, reject } = Promise.withResolvers<Outcome>();
-	execFile(cmd, args, { cwd, timeout: TIMEOUT_MS, windowsHide: true, maxBuffer: 1 << 20, encoding: "utf8" }, (err, stdout) => {
+	const child = execFile(cmd, args, { cwd, timeout: TIMEOUT_MS, windowsHide: true, maxBuffer: 1 << 20, encoding: "utf8" }, (err, stdout) => {
 		if (!err) return resolve({ code: 0, stdout: String(stdout) });
 		// a non-zero exit carries a numeric code; a missing program carries "ENOENT"; a timeout kills the child
 		if (typeof err.code === "number" && !err.killed) return resolve({ code: err.code, stdout: String(stdout) });
 		reject(err);
 	});
+	// a child that exits before reading its stdin must not crash the session; its exit code tells what happened
+	child.stdin?.on("error", () => {});
+	child.stdin?.end(input ?? "");
 	return promise;
 }
 
 let launcher = 0;
 
 // Try each launcher until one starts; remember the one that did.
-async function python(cwd: string, args: string[]): Promise<Outcome> {
+async function python(cwd: string, args: string[], input?: string): Promise<Outcome> {
 	let last: unknown;
 	for (let i = launcher; i < LAUNCHERS.length; i++) {
 		const [cmd, ...pre] = LAUNCHERS[i];
 		try {
-			const out = await exec(cmd, [...pre, ...args], cwd);
+			const out = await exec(cmd, [...pre, ...args], cwd, input);
 			launcher = i;
 			return out;
 		} catch (e) {
@@ -76,6 +85,7 @@ export default function docsImpact(pi: ExtensionAPI) {
 	pi.setLabel("Docs impact");
 
 	let base: string | undefined; // HEAD when this session started
+	let snapshot: string | undefined; // the uncommitted paths with content identities when it started (JSON)
 	let lastList: string | undefined; // the list already sent in this session
 	let logged = false;
 
@@ -90,8 +100,11 @@ export default function docsImpact(pi: ExtensionAPI) {
 		}
 	};
 
-	const remember = async (cwd: string, force: boolean) => {
+	// `withSnapshot` is false when the session is already running (session_stop without a start): a snapshot taken
+	// then would hide the session's own edits.
+	const remember = async (cwd: string, force: boolean, withSnapshot = true) => {
 		if (base && !force) return;
+		snapshot = undefined;
 		try {
 			const out = await exec("git", ["rev-parse", "HEAD"], cwd);
 			base = out.code === 0 && out.stdout.trim() ? out.stdout.trim() : undefined;
@@ -101,6 +114,14 @@ export default function docsImpact(pi: ExtensionAPI) {
 			fail("could not read HEAD at session start", e);
 		}
 		lastList = undefined;
+		if (!base || !withSnapshot) return;
+		try {
+			const out = await python(cwd, [join(cwd, SCRIPT), "--map", join(cwd, MAP), "--root", cwd, "snapshot"]);
+			snapshot = out.code === 0 && out.stdout.trim() ? out.stdout.trim() : undefined;
+			if (!snapshot) fail(`could not take the snapshot of the uncommitted paths (exit status ${out.code}); every uncommitted change will be reported`);
+		} catch (e) {
+			fail("could not take the snapshot of the uncommitted paths; every uncommitted change will be reported", e);
+		}
 	};
 
 	pi.on("session_start", async (_event, ctx) => remember(ctx.cwd, false));
@@ -110,9 +131,10 @@ export default function docsImpact(pi: ExtensionAPI) {
 
 	pi.on("session_stop", async (_event, ctx) => {
 		try {
-			if (!base) await remember(ctx.cwd, false);
+			if (!base) await remember(ctx.cwd, false, false);
 			if (!base) return;
-			const out = await python(ctx.cwd, [join(ctx.cwd, SCRIPT), "--map", join(ctx.cwd, MAP), "--root", ctx.cwd, "session", "--base", base]);
+			const args = [join(ctx.cwd, SCRIPT), "--map", join(ctx.cwd, MAP), "--root", ctx.cwd, "session", "--base", base];
+			const out = await python(ctx.cwd, snapshot ? [...args, "--snapshot", "-"] : args, snapshot);
 			const list = out.stdout.trim();
 			if (out.code === 0) return;
 			if (out.code !== 1 || !list) {
