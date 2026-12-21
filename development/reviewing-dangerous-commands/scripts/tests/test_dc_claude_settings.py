@@ -52,7 +52,8 @@ class SettingsTests(unittest.TestCase):
 
     def test_the_hook_path_follows_the_folder_the_skills_lock_records_for_claude_code(self) -> None:
         lock = self.root / ".agents" / "skills.lock.json"
-        targets = {"omp": {"dest": ".agents/skills/reviewing-dangerous-commands", "sha256": "x"}, "claude": {"dest": "tools/claude-skills/reviewing-dangerous-commands", "sha256": "x"}}
+        # the lock install.py writes: `dest` is the harness's skills folder, the copy is <dest>/<skill>
+        targets = {"omp": {"dest": ".agents/skills", "sha256": "x"}, "claude": {"dest": "tools/claude-skills", "sha256": "x"}}
         lock.write_text(json.dumps({"skills": {"reviewing-dangerous-commands": {"targets": targets}}}), encoding="utf-8")
         args = self.block()["hooks"]["PreToolUse"][0]["hooks"][0]["args"]
         self.assertIn("${CLAUDE_PROJECT_DIR}/tools/claude-skills/reviewing-dangerous-commands/scripts/claude_hook.py", args)

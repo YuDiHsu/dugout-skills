@@ -37,8 +37,9 @@ Agent command (`--agent-cmd`, default below): split like a shell (use forward sl
 it the prompt goes to stdin). With the skill, `--skill-args` (default `--skill {skill_dir}`, the skill's installed folder) is inserted
 where `{prompt}` stood. The default is omp in print mode with its own skills, rules, context files and extensions off, so the only
 difference between the two runs is the skill. For Claude Code, where skills are found in `.claude/skills`, use
-`--agent-cmd "claude -p {prompt}" --skill-args "" --install-agent claude` (these forms are not tested here; the baseline then also
-sees the skills of your user folder, so run it with a clean `~/.claude`).
+`--agent-cmd "claude -p {prompt} --permission-mode acceptEdits --allowedTools Bash,Read,Edit,Write,Glob,Grep" --skill-args ""
+--install-agent claude` (checked with one task on Claude Code 2.1.353; without the two permission options Claude is denied every
+tool and the task fails). The baseline then also sees the skills of your user folder, so run it with a clean `~/.claude`.
 
 Report: per task and mode, pass or fail; per skill the pass rate with and without the skill; against the previous result
 (`--previous`, default `.task-evals/latest.json`) every task that passed before and fails now is a regression. This run is written to

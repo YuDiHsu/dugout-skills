@@ -976,5 +976,27 @@ class ClaudeDocsMirror(unittest.TestCase):
         self.assertIn(asset, blocks)
 
 
+class ClaudeHookPath(unittest.TestCase):
+    def test_the_claude_settings_of_a_real_install_name_a_hook_file_that_exists(self):
+        # the real installer and the real skill: the lock's `dest` is the skills folder, the copy sits in <dest>/<skill>
+        root = Path(__file__).resolve().parent.parent
+
+        def run(*argv):
+            return subprocess.run([sys.executable, *argv], capture_output=True, text=True, encoding="utf-8")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp).resolve()
+            res = run(str(root / "scripts" / "install.py"), "project", str(proj), "--agent", "claude", "--select", "reviewing-dangerous-commands", "--allow-uncommitted")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            classify = proj / ".claude" / "skills" / "reviewing-dangerous-commands" / "scripts" / "danger_classify.py"
+            res = run(str(classify), "--root", str(proj), "claude-settings")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            groups = [g for event in json.loads(res.stdout)["hooks"].values() for g in event]
+            paths = {arg for g in groups for h in g["hooks"] for arg in h["args"] if arg.endswith("claude_hook.py")}
+            self.assertTrue(paths)
+            for path in paths:
+                self.assertTrue(Path(path.replace("${CLAUDE_PROJECT_DIR}", str(proj))).is_file(), path)
+
+
 if __name__ == "__main__":
     unittest.main()
