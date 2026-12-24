@@ -934,38 +934,6 @@ class RegistryValidation(unittest.TestCase):
             self.assertIn("skills.project", err.getvalue())
 
 
-class TaskEvalsStayHome(unittest.TestCase):
-    """A skill's `evals/tasks/` (fixtures, checks and solutions for this repository's task-eval runner) is never installed."""
-
-    run_cmd, install, install_user, verify, lock, omp, claude = (
-        AgentTargets.run_cmd, AgentTargets.install, AgentTargets.install_user, AgentTargets.verify, AgentTargets.lock, AgentTargets.omp, AgentTargets.claude,
-    )
-
-    def setUp(self):
-        AgentTargets.setUp(self)
-        fake_repo(self.repo, {
-            "cat/alpha/evals/triggers.json": "{}\n",
-            "cat/alpha/evals/tasks/one/task.json": "{}\n",
-            "cat/alpha/evals/tasks/one/solution/answer.txt": "the answer\n",
-        })
-
-    def test_neither_a_project_nor_a_user_install_gets_the_tasks_and_the_copy_still_verifies(self):
-        self.assertEqual(self.install("omp,claude")[0], 0)
-        for copy in (self.omp(), self.claude()):
-            self.assertTrue((copy / "evals" / "triggers.json").is_file())
-            self.assertFalse((copy / "evals" / "tasks").exists())
-        code, out, err = self.verify()
-        self.assertEqual((code, err), (0, ""), out)
-        self.assertEqual(self.install_user()[0], 0)
-        self.assertFalse((self.user / "agents-skills" / "alpha" / "evals" / "tasks").exists())
-
-    def test_a_change_to_a_task_does_not_make_the_pinned_copy_stale(self):
-        self.assertEqual(self.install()[0], 0)
-        before = self.lock()["skills"]["alpha"]["sha256"]
-        fake_repo(self.repo, {"cat/alpha/evals/tasks/one/solution/answer.txt": "another answer\n"})
-        self.assertEqual(install.source_hash(next(s for s in install.discover() if s.name == "alpha")), before)
-
-
 class ClaudeDocsMirror(unittest.TestCase):
     def test_install_md_shows_the_settings_snippet_the_skill_ships(self):
         # INSTALL.md carries a copy of the snippet; this holds it equal to its home, the asset of keeping-docs-consistent

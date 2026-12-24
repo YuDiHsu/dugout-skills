@@ -13,8 +13,8 @@ a SKILL.md it checks:
   - the skill documents its adapter: a `## Project adapter` section whose first paragraph names the adapter path
     `.agents/adapters/<name>/adapter.md` and tells the agent to read every AGENTS.md from the project root down to the
     folders it will change (PRINCIPLES §3.2), `Needs from the adapter`, and `assets/adapter-template.md`;
-  - principles: the root PRINCIPLES.md exists; each SKILL.md links `references/PRINCIPLES.md` (a virtual path: the
-    installer copies PRINCIPLES.md there) and cites the sections it relies on as §N.M, all of which must exist;
+  - principles: the root PRINCIPLES.md exists; each SKILL.md links `references/PRINCIPLES.md`, a
+    generated copy equal to the root file (`--sync-principles` writes every copy and exits), and cites the sections it relies on as §N.M, all of which must exist;
   - every `scripts/*.py` compiles and answers `--help` with exit status 0 (skip with --no-run-scripts) and is
     mentioned in SKILL.md;
   - every bundled `*.py` (a skill's `scripts/` and `assets/`, and this repository's `scripts/`) names its text encoding
@@ -61,6 +61,7 @@ TEXT_SUFFIXES = {".md", ".py", ".json", ".txt", ".yaml", ".yml", ".toml", ".sh",
 MD_LINK = re.compile(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 TICK_PATH = re.compile(r"`((?:references|scripts|assets)/[A-Za-z0-9._/-]+)`")
 SKIP_DIRS = {"__pycache__", ".git"}
+PRINCIPLES_COPY = "references/PRINCIPLES.md"
 
 
 def read_front_matter(text: str) -> tuple[dict[str, str], int, list[str]]:
@@ -286,13 +287,6 @@ def check_registry_file() -> list[str]:
     return [f"scripts/harnesses.json: {p}" for p in install.check_registry(data)]
 
 
-def path_exists(skill_dir: Path, target: Path) -> bool:
-    """True when target exists. `references/PRINCIPLES.md` is virtual: the installer copies the root PRINCIPLES.md there."""
-    if target.resolve() == (skill_dir / "references" / "PRINCIPLES.md").resolve():
-        return True
-    return target.exists()
-
-
 def validate_skill(skill_md: Path, root: Path, opts: argparse.Namespace, deny: list, seen: dict[str, Path], principles: dict[int, int]) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warns: list[str] = []
@@ -345,7 +339,10 @@ def validate_skill(skill_md: Path, root: Path, opts: argparse.Namespace, deny: l
     if len(body_lines) > opts.max_body_lines:
         err(f"SKILL.md: body is {len(body_lines)} lines, limit {opts.max_body_lines}; move detail into references/")
 
-    # Principles: cited through the virtual references/PRINCIPLES.md; each cited section number must exist.
+    # Principles: every skill carries a copy, so it is complete however it is installed; each cited section number must exist.
+    copy = skill_dir / PRINCIPLES_COPY
+    if not copy.is_file() or copy.read_text(encoding="utf-8") != (root / "PRINCIPLES.md").read_text(encoding="utf-8"):
+        err(f"{PRINCIPLES_COPY} is missing or differs from the root PRINCIPLES.md; run `python scripts/validate.py --sync-principles`")
     if "](references/PRINCIPLES.md" not in text:
         err("SKILL.md: must link [PRINCIPLES](references/PRINCIPLES.md) and cite the sections it relies on (§N.M)")
     cited = re.findall(r"§(\d+)\.(\d+)", "\n".join(body_lines))
@@ -380,6 +377,8 @@ def validate_skill(skill_md: Path, root: Path, opts: argparse.Namespace, deny: l
         errors.append(f"{rel}: {exc}")
 
     # Files: top-level layout, denylist, references.
+    if (skill_dir / "evals" / "tasks").exists():
+        err("evals/tasks/ would be installed with the skill; task evals live in scripts/task-evals/<skill>/")
     allowed_top = {"SKILL.md", "references", "scripts", "assets", "evals", install.VENDOR_MANIFEST}
     for child in sorted(skill_dir.iterdir()):
         if child.name in SKIP_DIRS:
@@ -394,16 +393,16 @@ def validate_skill(skill_md: Path, root: Path, opts: argparse.Namespace, deny: l
             for token, rx in deny:
                 if rx.search(line):
                     errors.append(f"{path.relative_to(root).as_posix()}:{no}: forbidden project-specific token {token!r}")
-        if path.suffix == ".md":
+        if path.suffix == ".md" and path != copy:  # the copy names scripts of this repository, not of the skill
             for no, line in enumerate(content.splitlines(), 1):
                 for target in MD_LINK.findall(line):
                     if target.startswith(("http://", "https://", "mailto:", "#")):
                         continue
                     clean = target.split("#", 1)[0]
-                    if clean and not path_exists(skill_dir, path.parent / clean):
+                    if clean and not (path.parent / clean).exists():
                         errors.append(f"{path.relative_to(root).as_posix()}:{no}: link target {target!r} does not exist")
                 for target in TICK_PATH.findall(line):
-                    if not path_exists(skill_dir, skill_dir / target):
+                    if not (skill_dir / target).exists():
                         errors.append(f"{path.relative_to(root).as_posix()}:{no}: referenced path `{target}` does not exist in the skill")
 
     # Scripts.
@@ -446,6 +445,7 @@ def main() -> int:
     p.add_argument("--max-body-lines", type=int, default=150, help="maximum SKILL.md body lines (default 150)")
     p.add_argument("--max-description", type=int, default=1024, help="maximum description characters (default 1024)")
     p.add_argument("--no-run-scripts", dest="run_scripts", action="store_false", help="compile scripts but do not run `--help`")
+    p.add_argument("--sync-principles", action="store_true", help=f"copy the root PRINCIPLES.md to every skill's {PRINCIPLES_COPY} and exit")
     opts = p.parse_args()
 
     root = opts.root.resolve()
@@ -474,6 +474,13 @@ def main() -> int:
     if principles is None:
         print(f"error: {principles_path} is missing; every skill cites it as references/PRINCIPLES.md", file=sys.stderr)
         return 2
+    if opts.sync_principles:
+        for skill_md in skills:
+            target = skill_md.parent / PRINCIPLES_COPY
+            target.parent.mkdir(exist_ok=True)
+            target.write_bytes(principles_path.read_bytes())
+        print(f"wrote {PRINCIPLES_COPY} in {len(skills)} skill(s)")
+        return 0
     seen: dict[str, Path] = {}
     all_errors: list[str] = []
     all_warns: list[str] = []

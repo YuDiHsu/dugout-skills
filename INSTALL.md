@@ -2,7 +2,7 @@
 
 This file is written for an agent. Follow the steps in order; each step ends with a success check. Run commands yourself; no human step is needed except where a step says to ask the user.
 
-What gets installed: the skills in the category folders (today `design/` for general design work, `design/game/` for game design and `development/` for software development), plus the shared root `PRINCIPLES.md`, which every skill cites as `references/PRINCIPLES.md`. Tools scan one level (`<skills folder>/<name>/SKILL.md`), so the nested repository folders are flattened: every skill becomes a folder named after the skill, and `PRINCIPLES.md` is copied into each as `references/PRINCIPLES.md`.
+What gets installed: the skills in the category folders (today `design/` for general design work, `design/game/` for game design and `development/` for software development), each with its copy of the shared `PRINCIPLES.md` as `references/PRINCIPLES.md`. Tools scan one level (`<skills folder>/<name>/SKILL.md`), so the nested repository folders are flattened: every skill becomes a folder named after the skill, and `PRINCIPLES.md` is copied into each as `references/PRINCIPLES.md`.
 
 | Group | Folder in this repository | Skills |
 | :--- | :--- | :--- |
@@ -16,6 +16,14 @@ Choices to make before you start (ask the user only if the task does not say):
 - Which harness: `--agent ID[,ID...]` or `all` on `user`, `project` and `uninstall`; the ids are the entries of `scripts/harnesses.json` (shipped: `omp`, the default, with the shared `.agents/skills` folder, and `claude`, Claude Code, `.claude/skills`). Only when the project uses another harness; section 7.
 
 The installer `scripts/install.py` (Python 3.9+, standard library) does every step below on Windows, macOS and Linux. Every step also has a manual form, so the script is optional.
+
+## Quick try without a clone (npx)
+With Node.js, the third-party [`skills`](https://www.npmjs.com/package/skills) tool installs from GitHub:
+```sh
+npx skills add YuDiHsu/dugout-skills --list                                                     # show the skills
+npx skills add YuDiHsu/dugout-skills --skill writing-selectable-tests --agent claude-code       # run in the project folder
+```
+Success: the skill's folder in the project has `SKILL.md` and `references/PRINCIPLES.md`. Use it to try a skill. It installs the skill folders only: it does not copy the scripts a skill lists in `vendor.json` into the project's hooks, and `install.py verify` does not check its copies. To pin skills in a project, follow the steps below; do not use both for one skill.
 
 ## 0. Prerequisites
 1. `git --version` prints a version. Success: exit status 0.
@@ -73,8 +81,6 @@ foreach ($g in $Groups) {
     $t = Join-Path $Dest $_.Name
     if (Test-Path $t) { if ($Force) { Remove-Item -Recurse -Force $t } else { Write-Warning "exists, skipped: $t"; return } }
     Copy-Item -Recurse $_.FullName $t
-    New-Item -ItemType Directory -Force (Join-Path $t "references") | Out-Null
-    Copy-Item (Join-Path $Repo "PRINCIPLES.md") (Join-Path $t "references\PRINCIPLES.md") -Force
   }
 }
 ```
@@ -86,7 +92,7 @@ for f in "$REPO"/design/*/SKILL.md "$REPO"/design/game/*/SKILL.md "$REPO"/develo
   [ -e "$f" ] || continue
   src=$(dirname "$f"); name=$(basename "$src"); t="$DEST/$name"
   if [ -e "$t" ]; then if [ "$FORCE" = 1 ]; then rm -rf "$t"; else echo "exists, skipped: $t"; continue; fi; fi
-  cp -R "$src" "$t" && mkdir -p "$t/references" && cp "$REPO/PRINCIPLES.md" "$t/references/PRINCIPLES.md"
+  cp -R "$src" "$t"
 done
 ```
 Success: each selected skill has `<skills folder>/<name>/SKILL.md` and `<skills folder>/<name>/references/PRINCIPLES.md`.

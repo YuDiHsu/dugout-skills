@@ -1,4 +1,5 @@
 """Tests for the encoding check in scripts/validate.py (standard library unittest; run: python scripts/test_validate.py)."""
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -192,15 +193,16 @@ class ValidateEndToEnd(unittest.TestCase):
         (skill / "assets" / "adapter-template.md").write_text("# Adapter\n", encoding="utf-8")
         (skill / "references").mkdir()
         (skill / "references" / "sources.md").write_text(SOURCES_MD, encoding="utf-8")
+        shutil.copyfile(self.root / "PRINCIPLES.md", skill / "references" / "PRINCIPLES.md")
         self.skill = skill
         (self.root / "scripts").mkdir()
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_validate(self):
+    def run_validate(self, *extra):
         return subprocess.run(
-            [sys.executable, str(VALIDATE), "--root", str(self.root), "--no-run-scripts", "--denylist", str(self.root / "none.txt"), "--deny", "zzz-nothing"],
+            [sys.executable, str(VALIDATE), *extra, "--root", str(self.root), "--no-run-scripts", "--denylist", str(self.root / "none.txt"), "--deny", "zzz-nothing"],
             capture_output=True, text=True, encoding="utf-8",
         )
 
@@ -208,6 +210,25 @@ class ValidateEndToEnd(unittest.TestCase):
         (self.skill / "scripts" / "tool.py").write_text('open("f", encoding="utf-8")\nopen("g", "rb")\n', encoding="utf-8")
         r = self.run_validate()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_missing_or_old_principles_copy_fails_until_it_is_synced(self):
+        (self.skill / "scripts" / "tool.py").write_text("pass\n", encoding="utf-8")
+        copy = self.skill / "references" / "PRINCIPLES.md"
+        for break_it in (copy.unlink, lambda: copy.write_text("# old\n", encoding="utf-8")):
+            break_it()
+            r = self.run_validate()
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("--sync-principles", r.stderr)
+            self.assertEqual(self.run_validate("--sync-principles").returncode, 0)
+            r = self.run_validate()
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_task_evals_inside_a_skill_fail_because_every_installer_would_copy_them(self):
+        (self.skill / "scripts" / "tool.py").write_text("pass\n", encoding="utf-8")
+        (self.skill / "evals" / "tasks" / "one").mkdir(parents=True)
+        r = self.run_validate()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("scripts/task-evals/", r.stderr)
 
     def test_missing_sources_file_fails_validation(self):
         (self.skill / "scripts" / "tool.py").write_text("pass\n", encoding="utf-8")

@@ -2,13 +2,11 @@
 """Run the task evaluations of the skills: does an agent do the job right with the skill, and worse without it? (Python 3.9+, standard library only)
 
 Trigger evals (`scripts/check_triggers.py`) show that a skill is found; task evals show that using it gives the right result. A task
-lives in `<skill>/evals/tasks/<id>/`:
+lives in `scripts/task-evals/<skill>/<id>/`, outside the skill, because installers copy a skill's whole folder:
 
   task.json   {"prompt": "...", "checks": [...], "timeout": 600, "git": false}
   fixture/    the small project the agent starts in (copied to a temporary folder, which is where the runner itself works)
-  solution/   files laid over the fixture that make every check pass (only for `--self-test`; the installer never copies
-              `evals/tasks/` and the runner removes `evals/` from the installed skill, so neither the solution nor the checks are in
-              the agent's folder)
+  solution/   files laid over the fixture that make every check pass (only for `--self-test`)
 
 The runner copies the fixture to a temporary folder, installs the skill there (`scripts/install.py project`; the baseline run gets no
 skill), starts the agent headless in that folder with the prompt, and applies the checks to the folder. Checks are deterministic,
@@ -83,6 +81,7 @@ DEFAULT_SKILL_ARGS = "--skill {skill_dir}"
 CHECK_TIMEOUT = 60
 CHECK_TYPES = {"exists", "absent", "contains", "not_contains", "unchanged", "same_as", "json_equals", "run", "mutation"}
 RESULT_DIR = ".task-evals"
+TASKS_DIR = "scripts/task-evals"
 # Credentials an agent session never needs for a task: removed from its environment (see agent_env).
 SCRUBBED_ENV = (
     "AWS_*", "AZURE_*", "ARM_*", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_*", "CLOUDSDK_*", "GCLOUD_*", "KUBECONFIG", "KUBE_*",
@@ -122,15 +121,18 @@ class Task:
 
 def find_tasks(root: Path, skills: Sequence[str], ids: Sequence[str]) -> List[Task]:
     tasks: List[Task] = []
-    for folder in sorted(root.rglob("evals/tasks/*")):
-        parts = folder.relative_to(root).parts
-        if not folder.is_dir() or any(p in SKIP_DIRS or p.startswith(".") for p in parts):
+    skill_dirs = {
+        md.parent.name: md.parent for md in root.rglob("SKILL.md")
+        if not any(p in SKIP_DIRS or p.startswith(".") for p in md.relative_to(root).parts)
+    }
+    for folder in sorted((root / TASKS_DIR).glob("*/*")):
+        if not folder.is_dir():
             continue
-        skill_dir = folder.parents[2]
-        if not (skill_dir / "SKILL.md").is_file():
-            continue
-        task = Task(skill_dir.name, skill_dir, folder)
-        if (skills and skill_dir.name not in skills) or (ids and task.id not in ids and task.key not in ids):
+        name = folder.parent.name
+        if name not in skill_dirs:
+            raise TaskError(f"{name}/{folder.name}: no skill named {name!r} in this repository")
+        task = Task(name, skill_dirs[name], folder)
+        if (skills and name not in skills) or (ids and task.id not in ids and task.key not in ids):
             continue
         tasks.append(task)
     return tasks
@@ -343,7 +345,6 @@ def install_skill(root: Path, task: Task, workdir: Path, install_agent: str) -> 
     if done.returncode != 0:
         raise TaskError(f"{task.key}: installing the skill failed: {tail(done.stdout + done.stderr, 400)}")
     skill_dir = workdir / (".claude" if install_agent == "claude" else ".agents") / "skills" / task.skill
-    rmtree(skill_dir / "evals")  # the installer leaves evals/tasks out; whatever it copied, no task, check or solution stays in the agent's folder
     return skill_dir
 
 
@@ -482,7 +483,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     if not tasks:
-        print("error: no task matches (tasks live in <skill>/evals/tasks/<id>/)", file=sys.stderr)
+        print("error: no task matches (tasks live in scripts/task-evals/<skill>/<id>/)", file=sys.stderr)
         return 2
     if opts.list:
         for t in tasks:

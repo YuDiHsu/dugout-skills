@@ -4,6 +4,18 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.8.7] - 2026-12-24
+
+### Added
+- README and INSTALL: try a skill without a clone, `npx skills add YuDiHsu/dugout-skills --skill <name>`; projects that pin skills keep using `install.py`.
+- validate.py: `--sync-principles` writes every skill's copy of the principles; validation fails when a copy is missing or differs from the root `PRINCIPLES.md`.
+
+### Changed
+- Task evaluations moved from `<skill>/evals/tasks/` to `scripts/task-evals/<skill>/`, so no installer copies them into a project; validation refuses `evals/tasks/` inside a skill.
+
+### Fixed
+- A skill installed without `install.py` (`npx skills`, a copied folder) had a dead link to `references/PRINCIPLES.md`: the file is now part of every skill. What `install.py` installs is unchanged.
+
 ## [0.8.6] - 2026-12-24
 
 ### Changed
@@ -259,7 +271,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.6...HEAD
+[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.7...HEAD
+[0.8.7]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.6...v0.8.7
 [0.8.6]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.3...v0.8.4

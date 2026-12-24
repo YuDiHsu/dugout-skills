@@ -1,9 +1,9 @@
 # Adapter: keeping-docs-consistent (this repository)
 
 ## Paths
-- Lint rules file: `.agents/adapters/keeping-docs-consistent/lint-rules.json`. It scans the root documents only (`README.md`, `INSTALL.md`, `AGENTS.md`, `PRINCIPLES.md`, `ROADMAP.md`) for dead relative links. Skill folders are not scanned: the skills' `references/PRINCIPLES.md` links point at a file the installer creates, so they are dead links in the source tree by design; `scripts/validate.py` checks skill content. `CHANGELOG.md` is not scanned because its entries quote link syntax as examples.
+- Lint rules file: `.agents/adapters/keeping-docs-consistent/lint-rules.json`. It scans the root documents only (`README.md`, `INSTALL.md`, `AGENTS.md`, `PRINCIPLES.md`, `ROADMAP.md`) for dead relative links. Skill folders are not scanned: `scripts/validate.py` checks skill content and links. `CHANGELOG.md` is not scanned because its entries quote link syntax as examples.
 - Authority order, highest first: `PRINCIPLES.md`, `AGENTS.md`, the skills' `SKILL.md`, `INSTALL.md` and `README.md` (derived listings), `CHANGELOG.md` and `ROADMAP.md`.
-- Generated files and folders: none in the source tree (the installer writes `references/PRINCIPLES.md` and the lock file into the installed copies).
+- Generated files and folders: every skill's `references/PRINCIPLES.md`, written by `python scripts/validate.py --sync-principles` from the root `PRINCIPLES.md` and checked by `scripts/validate.py`.
 - Docs-impact map: `.agents/docs-impact.json`; gate: the `docs-impact` commit-msg hook in `.pre-commit-config.yaml`; reminder extension: not installed.
 
 ## Commands
