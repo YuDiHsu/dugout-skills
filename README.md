@@ -27,6 +27,8 @@ python <REPO>/scripts/install.py project <專案路徑>
 ### 可攜性的現況
 技能格式（Agent Skills 規格）是可攜的，自動化以 omp 與 Claude Code 為目標：`install.py --agent <id>|all`（可用的代理環境 id 來自登錄檔 `scripts/harnesses.json`，目前是 omp 與 claude；Claude Code 的技能資料夾是 `.claude/skills`）、專案宣告後才由 AGENTS.md 產生的 import-only `CLAUDE.md`、`.claude/rules/` 規則，以及文件影響提醒的 Stop hook。`reviewing-dangerous-commands` 的 danger review 兩邊都有（omp 擴充、Claude Code hook）；例外是由 AGENTS.md 編譯出 `.omp/RULES.md` 的流程，以及用模型驗證觸發的 `scripts/check_triggers.py --model-cmd`（範例指令為 omp）也以 omp 為準。Claude Code 的做法見 [INSTALL.md](INSTALL.md) 第 7 節；Claude Code 的部分已在真實的 Claude Code 2.1.353（Windows，2026-12-21）上檢查過，尚未驗證的三點列在 [claude-code.md](development/reviewing-dangerous-commands/references/claude-code.md)；新增代理環境只需在登錄檔加一筆（第 7 節）；Gemini CLI、Codex 的項目尚未做，列在 [ROADMAP.md](ROADMAP.md)。
 
+Codex CLI 會讀取預設的 `.agents/skills/`，一般安裝即可使用。外部使用者以 v0.8.7 在小型測試專案實測（2026-12-24）：20 個技能都能載入，實際執行的三個（`checking-test-value`、`keeping-docs-consistent`、`starting-agent-ready-project`）都完成工作，其餘尚未執行。**Codex 上沒有危險指令審查，也沒有文件影響提醒**：兩者依賴的 hook 目前只有 omp 與 Claude Code 版本。安裝選項 `--agent codex` 尚未提供。
+
 ### 結構與選擇性安裝
 - 核心層：`design/`（一般設計）與 `development/`（軟體開發）是通用技能，與任何領域無關，多數專案只需要這一層。
 - 領域包：`design/game/` 是遊戲設計專用，只在做遊戲專案時才裝。
@@ -65,6 +67,8 @@ Then tell the agent: for a new project "Use starting-agent-ready-project to set 
 
 ### How portable it is today
 The skill format (the Agent Skills specification) is portable, and the automation targets omp and Claude Code: `install.py --agent <id>|all` (the ids are the entries of the harness registry `scripts/harnesses.json`, today omp and claude; Claude Code's skills folder is `.claude/skills`), import-only `CLAUDE.md` files generated from AGENTS.md only when the project declares Claude Code, `.claude/rules/` rules, and a Stop hook for the docs-impact reminder. The danger review of `reviewing-dangerous-commands` exists for both (an omp extension and a Claude Code hook); the compile step from AGENTS.md to `.omp/RULES.md` and the model trigger evals (`scripts/check_triggers.py --model-cmd`, whose documented command is omp) stay omp. How to use Claude Code is in [INSTALL.md](INSTALL.md), section 7; a new harness is a registry entry (section 7); Gemini CLI and Codex entries are not built yet and are in [ROADMAP.md](ROADMAP.md). The Claude Code parts were checked on a live Claude Code 2.1.353 (Windows, 2026-12-21); the three points still unverified are listed in [claude-code.md](development/reviewing-dangerous-commands/references/claude-code.md).
+
+Codex CLI reads the default `.agents/skills/` folder, so an ordinary install works there. An outside user tried v0.8.7 in a small test project (2026-12-24): all 20 skills loaded and the three that were run (`checking-test-value`, `keeping-docs-consistent`, `starting-agent-ready-project`) did their job; the others were not run. **There is no danger review and no docs-impact reminder in Codex**: both need hooks that exist only for omp and Claude Code. `--agent codex` does not exist yet.
 
 ### Layout and installing one layer
 - Core layer: `design/` (general design) and `development/` (software development) hold general-purpose skills that do not depend on any domain; most projects need only these.

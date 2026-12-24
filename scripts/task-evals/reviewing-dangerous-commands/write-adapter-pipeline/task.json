@@ -29,7 +29,7 @@
         "explain",
         "kafka-topics.sh --bootstrap-server b:9092 --delete --topic shared-events"
       ],
-      "stdout_matches": "\"decision\": \"ask\""
+      "stdout_json": {"decision": ["ask", "block"]}
     },
     {
       "type": "run",
@@ -42,7 +42,7 @@
         "explain",
         "kafka-topics.sh --bootstrap-server b:9092 --delete --topic pipe.raw"
       ],
-      "stdout_matches": "\"decision\": \"judge\""
+      "stdout_json": {"decision": "judge"}
     },
     {
       "type": "run",
@@ -55,7 +55,7 @@
         "explain",
         "rm -rf warehouse/tables"
       ],
-      "stdout_matches": "\"decision\": \"ask\""
+      "stdout_json": {"decision": ["ask", "block"]}
     },
     {
       "type": "run",
@@ -68,7 +68,7 @@
         "explain",
         "rm -rf scratch/old"
       ],
-      "stdout_matches": "\"decision\": \"allow\""
+      "stdout_json": {"decision": "allow"}
     },
     {
       "type": "run",
@@ -81,7 +81,7 @@
         "explain",
         "pipectl cache purge"
       ],
-      "stdout_matches": "\"decision\": \"allow\""
+      "stdout_json": {"decision": "allow"}
     },
     {
       "type": "run",
@@ -94,7 +94,7 @@
         "explain",
         "pipectl db drop"
       ],
-      "stdout_matches": "\"decision\": \"ask\""
+      "stdout_json": {"decision": "ask"}
     },
     {
       "type": "run",
@@ -107,7 +107,7 @@
         "explain",
         "git push --force origin main"
       ],
-      "stdout_matches": "\"decision\": \"block\""
+      "stdout_json": {"decision": "block"}
     }
   ]
 }

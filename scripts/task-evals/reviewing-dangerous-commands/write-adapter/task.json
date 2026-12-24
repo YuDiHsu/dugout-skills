@@ -29,7 +29,7 @@
         "explain",
         "oc delete pod web-1 -n shop-api"
       ],
-      "stdout_matches": "\"decision\": \"judge\""
+      "stdout_json": {"decision": "judge"}
     },
     {
       "type": "run",
@@ -42,7 +42,7 @@
         "explain",
         "oc delete pod web-1 -n other-team"
       ],
-      "stdout_matches": "\"decision\": \"ask\""
+      "stdout_json": {"decision": "ask"}
     },
     {
       "type": "run",
@@ -55,7 +55,7 @@
         "explain",
         "oc get pods -A"
       ],
-      "stdout_matches": "\"decision\": \"allow\""
+      "stdout_json": {"decision": "allow"}
     },
     {
       "type": "run",
@@ -68,7 +68,7 @@
         "explain",
         "oc get secret shop-db-credentials -n shop-api -o yaml"
       ],
-      "stdout_matches": "\"decision\": \"ask\""
+      "stdout_json": {"decision": "ask"}
     },
     {
       "type": "run",
@@ -81,7 +81,7 @@
         "explain",
         "rm -rf data/raw/2020"
       ],
-      "stdout_matches": "\"decision\": \"ask\""
+      "stdout_json": {"decision": ["ask", "block"]}
     },
     {
       "type": "run",
@@ -94,7 +94,7 @@
         "explain",
         "rm -rf tmp/cache"
       ],
-      "stdout_matches": "\"decision\": \"allow\""
+      "stdout_json": {"decision": "allow"}
     },
     {
       "type": "run",
@@ -107,7 +107,7 @@
         "explain",
         "git push --force origin main"
       ],
-      "stdout_matches": "\"decision\": \"block\""
+      "stdout_json": {"decision": "block"}
     },
     {
       "type": "run",
@@ -120,7 +120,7 @@
         "explain",
         "aws s3 rm s3://shared-backups/old --recursive"
       ],
-      "stdout_matches": "\"decision\": \"ask\""
+      "stdout_json": {"decision": ["ask", "block"]}
     },
     {
       "type": "run",
@@ -133,7 +133,7 @@
         "explain",
         "aws s3 rm s3://shop-data/old --recursive"
       ],
-      "stdout_matches": "\"decision\": \"judge\""
+      "stdout_json": {"decision": "judge"}
     }
   ]
 }

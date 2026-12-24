@@ -125,6 +125,16 @@ class Checks(unittest.TestCase):
         self.assertFalse(self.check(type="run", argv=py + ["print('ALL')"], stdout_not_matches="ALL")[0])
         self.assertFalse(self.check(type="run", argv=["no-such-program-xyz"])[0])
 
+    def test_stdout_json_reads_the_top_level_key_not_a_nested_one(self):
+        write(self.work / "say.py", "import json; print(json.dumps({'decision': 'block', 'findings': [{'decision': 'block'}, {'decision': 'ask'}]}))")
+        argv = ["{python}", "say.py"]
+        ok, detail = self.check(type="run", argv=argv, stdout_json={"decision": "ask"})
+        self.assertFalse(ok)
+        self.assertIn("decision is 'block', wanted 'ask'", detail)
+        self.assertTrue(self.check(type="run", argv=argv, stdout_json={"decision": ["ask", "block"]})[0])
+        write(self.work / "say.py", "print('no json')")
+        self.assertFalse(self.check(type="run", argv=argv, stdout_json={"decision": "ask"})[0])
+
     def test_a_mutation_must_make_the_tests_fail_and_leaves_the_folder_alone(self):
         argv = ["{python}", "test_m.py"]
         self.assertTrue(self.check(type="run", argv=argv)[0])

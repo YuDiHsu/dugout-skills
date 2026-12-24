@@ -30,6 +30,8 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
 
 ## Rules (optional, in the json block above)
 - Each rule: `{"id": "<kebab-id>", "pattern": "<portable regex, case-insensitive>", "decision": "allow|judge|ask|block", "why": "<reason shown to the agent>", "use": "<the supported command, optional>"}`.
+- Do not write a rule for something already in a `protected` list (`filesystem.protected_paths`, `storage.protected_buckets`, `kubernetes.protected`, ...): those lists look at what the command changes and ask the owner, while a rule's pattern is searched in the whole text. A rule on the bare name `shared-backups` also blocks `grep -rn shared-backups docs`, and `rm.*data/raw` blocks `rm -rf tmp/x && cat data/raw/a.csv`.
+- Write one only for what the lists cannot say (your own tool's subcommand, or a change that must be refused instead of asked). Match the verb and its target, stop the pattern at `;`, `&`, `|` and line ends (`[^;&|\n]*`), then run `danger_classify.py explain` on one command it must stop and on a read of the same thing, which must pass.
 - `allow` lowers `judge` and `ask` findings in the matching command segment; it never lifts a `block`.
 - The owner dialog shows the rule's `id`, `why` and `use` as written; with a model explanation on (`owner_dialog` below) nobody has to translate them.
 

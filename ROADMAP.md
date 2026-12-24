@@ -29,7 +29,7 @@ What is left to do, in priority order inside each section. No dates. A finished 
 - Goal: a project that also uses Gemini CLI or Codex gets working instruction files from the one source. Added only when a project needs one of them (owner, 2026-12-19), not ahead of need.
 - Deliverables: a registry entry (`scripts/harnesses.json`) for each, with facts read from its documentation (skills folders, instruction file, import syntax, native AGENTS.md support, size cap, minimum version) and a source with a date; a Gemini CLI setting that reads AGENTS.md (or generated import-only GEMINI.md files); a size-cap check for Codex.
 - Done when: `check_targets.py` passes for a sample project targeting the harness the project uses.
-- Depends on: a project that uses the harness; the facts of that harness verified against its documentation.
+- Depends on: a project that uses the harness; the facts of that harness verified against its documentation. Codex: the skills already load from `.agents/skills/` (README, How portable it is today), so its entry is small; hooks (danger review, docs-impact reminder) are a separate, larger step.
 - Docs: `PRINCIPLES.md` (§2.3, §2.5).
 
 ### Tools as an installable package
