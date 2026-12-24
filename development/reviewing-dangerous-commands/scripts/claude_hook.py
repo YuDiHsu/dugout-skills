@@ -11,6 +11,11 @@ Needs Claude Code 2.1.332 or later (`onFailure`, PreSkillShellCommand).
                         no prompt can be shown the call is denied as pending and queued, or deferred (see the variables).
   claude_hook.py post   PostToolUse and PostToolUseFailure: a call the hook asked about that ran was approved by the owner;
                         log it, store its grant, drop it from the queue report.
+  claude_hook.py prompt UserPromptSubmit: note that the owner is there, so a failure of the review that keeps repeating is
+                        asked about once per prompt, not once per command. Prints nothing and never blocks.
+
+The hook has its own wall clock: 5 seconds before the timeout its settings give it, it writes the most severe answer it
+knows by then (at least `ask` once the classifier said judge or ask) and ends.
 
 Options:
   --root DIR       project folder (default: $CLAUDE_PROJECT_DIR, else the event's cwd)
@@ -46,16 +51,18 @@ import argparse
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
-from dc_rules.claude import project_adapter, run  # noqa: E402
+from dc_rules.claude import Outcome, Watch, project_adapter, run  # noqa: E402
+from dc_rules.claude_judge import MODEL_THREAD  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("event", choices=("pre", "post"))
+    ap.add_argument("event", choices=("pre", "post", "prompt"))
     ap.add_argument("--root", type=Path)
     ap.add_argument("--adapter", type=Path)
     ap.add_argument("--log", type=Path)
@@ -76,16 +83,25 @@ def main(argv: list[str] | None = None) -> int:
     sys.stdout.flush()
     answer_fd = os.dup(1)
     os.dup2(2, 1)
+
+    def write(outcome: Outcome) -> None:
+        if outcome.output is not None:
+            data = (json.dumps(outcome.output) + "\n").encode("utf-8")
+            while data:
+                data = data[os.write(answer_fd, data) :]
+        if outcome.stderr:
+            os.write(2, (outcome.stderr + "\n").encode("utf-8", "replace"))
+
+    watch = Watch(write)  # one answer, from here or from the clock
+    watch.start()
+    outcome = run(a.event, payload, dict(os.environ), root, (a.adapter or project_adapter(root)).resolve(), _HERE.parent, a.log, watch)
     try:
-        outcome = run(a.event, payload, dict(os.environ), root, (a.adapter or project_adapter(root)).resolve(), _HERE.parent, a.log)
-    finally:
-        sys.stdout.flush()
-        os.dup2(answer_fd, 1)
-        os.close(answer_fd)
-    if outcome.output is not None:
-        sys.stdout.write(json.dumps(outcome.output) + "\n")
-    if outcome.stderr:
-        sys.stderr.write(outcome.stderr + "\n")
+        sys.stdout.flush()  # what a project hook printed; losing it must not lose the answer
+    except (OSError, ValueError):
+        pass
+    watch.answer(outcome)
+    if any(t.name == MODEL_THREAD and t.is_alive() for t in threading.enumerate()):
+        os._exit(outcome.code)  # an abandoned model call may hold a pipe: do not wait for it on the way out
     return outcome.code
 
 

@@ -15,6 +15,7 @@ One command runs what CI runs: every `*.py` compiles, `scripts/validate.py`, the
 ```sh
 python scripts/run_checks.py --jobs 4          # on Windows: uv run --no-project python scripts/run_checks.py --jobs 4
 ```
+- On Windows, run the checks in WSL: the full run took 2 min 3 s there with `--jobs 6` against 6 to 9 min on Windows (starting processes is what is slow). `wsl bash scripts/wsl_checks.sh` copies the working tree (without `.git`) into the WSL file system and runs the full checks; `wsl bash scripts/wsl_checks.sh <command>` runs one command at that copy's root. The distribution needs `git`, `rsync`, `uv` and Node 22.18 or newer on the script's `PATH`; the script's default command brings pytest, coverage and pytest-xdist. What behaves differently on Windows (paths and drive letters, the omp extension, process trees and wall-clock limits: `test_dc_rules.py`, `test_dc_extension.py`, `test_dc_wallclock.py`) still needs a native run when you change it.
 - Before a commit only the fast checks run: `uvx pre-commit run --all-files` (seconds).
 - Before a push, the tests the change can affect: `run_checks.py --selected` (the pre-push hook runs it). The whole suite runs in CI on every pull request and on `main`, and you run it before you open a pull request.
 - `--list` shows the steps, `--only compile|checks|installs|tests` runs a part. The checks and their flags are described in [AGENTS.md](AGENTS.md), "Validate".

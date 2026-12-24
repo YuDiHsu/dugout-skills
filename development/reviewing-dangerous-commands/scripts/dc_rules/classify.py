@@ -4,22 +4,27 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import re
+import shlex
 import sys
+import time
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from .adapter import AdapterError, DEFAULTS
+from .adapter import AdapterError, DEFAULTS, _copy_defaults
 from .core import CONTEXT, DECISIONS, Finding, MARKER_GUARD_RE, QUEUE_GIT_READERS, QUEUE_READERS, QUEUE_REL, QUEUE_WRITE_COMMAND_RE, RANK, base
 from .data import INLINE_CODE_RE, kafka, qdrant, sql, storage
-from .fs import code_rmtree, fs
+from .dialog import compose, items_of, load_labels, locate, search_until
+from .explain import request
+from .fs import LINK_RE, code_rmtree, fs, hides_dots
 from .git import GIT_VALUE_FLAGS, git
 from .grants import GRANTS_NAME, grantable, live_grants
-from .judge import judge_pattern
+from .judge import JUDGE_IDS, judge_pattern, judge_questions, prefilter_pattern
 from .kube import helm, kube
 from .pyview import python_view
-from .shell import ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, SKIP_FIRST, WRAPPERS, _cd_folder, _cd_target, _heredocs, own_cli_text, split_segments, texts_of, tokenize, tool_word, until_operator
+from .shell import ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _cd_folder, _cd_target, _heredocs, own_cli_text, split_segments, texts_of, tokenize, tool_word, until_operator
 from .unknown import unknown_tool
 
 
@@ -66,17 +71,20 @@ def hook_findings(ad: dict[str, Any], root: Path, tool: str, text: str, context:
                 continue
             if not (isinstance(rule, str) and rule and isinstance(why, str) and isinstance(obj, str)):
                 raise TypeError("a finding needs a rule and a why (strings) and, optionally, an obj string")
-            out.append(Finding(decision, rule, why, obj))
+            broken = item.get("review_error", False)  # the hook says it could not check, not what the call does
+            if not isinstance(broken, bool):
+                raise TypeError("a finding's review_error must be true or false")
+            out.append(Finding(decision, rule, why, obj, review_error=broken))
         return out
     except (Exception, SystemExit) as exc:
-        return [Finding("ask", "project-hook-error", f"the project hook failed, the owner decides: {type(exc).__name__}: {exc}", "")]
+        return [Finding("ask", "project-hook-error", f"the project hook failed, the owner decides: {type(exc).__name__}: {exc}", "", review_error=True)]
 
 
 GIT_ENV_RE = re.compile(r"\bGIT_(?:DIR|WORK_TREE)=", re.I)
 LOAD_RE = re.compile(r"\s*%load\s+(.+?)\s*")
 
 
-def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = True) -> list[Finding]:
+def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = True, links: bool = False) -> list[Finding]:
     """The generic findings of one text: `bash` is read as commands, `eval` as a code cell. With split=False
     the whole text is one segment (a call's source from python_view, which may span lines)."""
     findings: list[Finding] = []
@@ -127,13 +135,16 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
                     for i in range(len(gtoks)):
                         if tool_word(gtoks, i) == "git":
                             seg_findings += git(until_operator(gtoks[i + 1 :]), ad, repo, moved)
-                seg_findings += fs(toks, ad, root, cwd)
+                words = tokenize(QUIET_TAIL_RE.sub("", seg)) if tool == "bash" and s == seg else toks
+                written = [s[a:b] for a, b, operator in _shell_words(s) if not operator]
+                hidden = next((w for w in written if not w.startswith("-") and hides_dots(w)), None)
+                seg_findings += fs(words, ad, root, cwd, links, hidden)
                 seg_findings += sql(s, code, ad)
                 seg_findings += storage(s, toks, ad)
                 seg_findings += kafka(s, ad)
                 seg_findings += qdrant(s, ad)
                 if code:
-                    seg_findings += code_rmtree(s, ad, root)
+                    seg_findings += code_rmtree(s, ad, root, links)
         if tool == "bash":
             seg_findings += unknown_tool(seg, ad)
         if allow_rules and any(r["rx"].search(seg) for r in allow_rules):
@@ -142,12 +153,12 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
     return findings
 
 
-def _scan_view(view: tuple[list[str], list[str]], ad: dict[str, Any], root: Path) -> list[Finding]:
+def _scan_view(view: tuple[list[str], list[str]], ad: dict[str, Any], root: Path, links: bool) -> list[Finding]:
     """Review a python_view: its commands like bash text, its code calls like a code cell."""
     commands, code = view
-    findings = _scan("bash", "\n".join(commands), ad, root) if commands else []
+    findings = _scan("bash", "\n".join(commands), ad, root, links=links) if commands else []
     for c in code:
-        findings += _scan("eval", c, ad, root, split=False)
+        findings += _scan("eval", c, ad, root, split=False, links=links)
     return findings
 
 
@@ -155,19 +166,20 @@ def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str 
     """(findings, reviewed): the generic findings of text, and the text the adapter's ask and judge rules run
     over: for bash the text without data heredoc bodies and without parsed Python bodies, plus each parsed
     body's view; for an eval cell with a view, the view."""
+    links = LINK_RE.search(text) is not None  # a link made anywhere in the call
     if tool == "eval":
         view = None if language == "js" else python_view(text)
         if view is None:
-            return _scan("eval", text, ad, root), text
-        return _scan_view(view, ad, root), "\n".join([*view[0], *view[1]])
+            return _scan("eval", text, ad, root, links=links), text
+        return _scan_view(view, ad, root, links), "\n".join([*view[0], *view[1]])
     kept, bodies = _heredocs(text)
-    findings = _scan("bash", kept, ad, root)
+    findings = _scan("bash", kept, ad, root, links=links)
     reviewed = [kept]
     for body, view in bodies:  # `python - <<EOF`, `psql <<EOF`: the body is code
         if view is None:
-            findings += _scan("eval", body, ad, root)
+            findings += _scan("eval", body, ad, root, links=links)
         else:
-            findings += _scan_view(view, ad, root)
+            findings += _scan_view(view, ad, root, links)
             reviewed += [*view[0], *view[1]]
     return findings, "\n".join(reviewed)
 
@@ -363,13 +375,62 @@ def analyse(tool: str, text: str, ad: dict[str, Any], root: Path, language: str 
             continue
         m = r["rx"].search(blocked if r["decision"] == "block" else reviewed)  # a block rule reads everything, data included, except the message of a commit
         if m:
-            findings.append(Finding(r["decision"], r["id"], r["why"] + (f". Use: {r['use']}" if r.get("use") else ""), m.group(0).strip()[:200]))
+            findings.append(Finding(r["decision"], r["id"], r["why"] + (f". Use: {r['use']}" if r.get("use") else ""), m.group(0).strip()[:200], use=str(r.get("use") or "")))
     return findings
+
+
+def review_error_key(findings: list[Finding]) -> str:
+    """What makes two failures of the review the same one: the rules and the error texts, without white space
+    differences, addresses and long numbers."""
+    return json.dumps(sorted({(f.rule, re.sub(r"0x[0-9a-f]+|\d{4,}", "#", " ".join(f.why.split()), flags=re.I)) for f in findings}), ensure_ascii=False)
+
+
+def is_repair(tool: str, text: str, cwd: Path, script: Path) -> bool:
+    """True for a call that is nothing but one of this classifier's own read-only commands (check-adapter, explain,
+    queue list, log), which stay possible while the adapter is broken. `script` is this classifier, `cwd` the folder
+    the shell runs in. Whatever a shell could read as a second command, a substitution or a redirection, another file
+    or another option makes it an ordinary call."""
+    line = text.strip()
+    if tool != "bash" or not line.isascii() or any(c in line for c in "\n\r\\$`"):
+        return False
+    quoted = ""
+    for c in line:
+        if quoted:
+            quoted = "" if c == quoted else quoted
+        elif c in "\"'":
+            quoted = c
+        elif c in ";&|<>(){}":
+            return False
+    try:
+        words = shlex.split(line)
+    except ValueError:
+        return False
+    for launcher in (["python"], ["python3"], ["py", "-3"], ["uv", "run", "--no-project", "python"]):
+        if words[: len(launcher)] == launcher and len(words) > len(launcher) + 1:
+            path, args = words[len(launcher)], words[len(launcher) + 1 :]
+            break
+    else:
+        return False
+    try:
+        if (cwd / path).resolve() != script.resolve():
+            return False
+    except (OSError, ValueError):
+        return False
+    # explain takes its text as one quoted word: a further word could be an option that names another adapter, whose hook runs
+    return args in (["check-adapter"], ["log"], ["queue", "list"], ["queue", "list", "--json"]) or (len(args) == 2 and args[0] == "explain" and not args[1].startswith("-"))
+
+
+def repair_verdict(text: str) -> dict[str, Any]:
+    """The verdict of a repair command while the adapter is broken: it runs, and says it was one (`repair`)."""
+    ad = _copy_defaults()
+    result = _result([], ad["owner"], mark="reviewed" if re.search(judge_pattern(ad), text, re.I) else None)
+    result["repair"] = True
+    return result
 
 
 def _result(findings: list[Finding], owner: str, decision: str | None = None, mark: str | None = None, context: str | None = None, granted: list[str] | None = None) -> dict[str, Any]:
     shown = sorted(findings, key=lambda f: -RANK[f.decision])
-    return {
+    result = {
         "decision": decision or max((f.decision for f in findings), key=RANK.__getitem__, default="allow"),
         "reasons": list(dict.fromkeys(f.why for f in shown)),
         "rules": list(dict.fromkeys(f.rule for f in shown)),
@@ -380,6 +441,10 @@ def _result(findings: list[Finding], owner: str, decision: str | None = None, ma
         "context": context,
         "granted": granted or [],
     }
+    # an `ask` that comes only from failures of the review itself: the owner is told once, not once per command
+    if result["decision"] == "ask" and shown and all(f.review_error for f in shown):
+        result["review_error"] = {"key": review_error_key(shown), "error": "; ".join(dict.fromkeys(f.why for f in shown))[:600]}
+    return result
 
 
 def _context_line(result: dict[str, Any]) -> str:
@@ -387,6 +452,31 @@ def _context_line(result: dict[str, Any]) -> str:
     line = f"{CONTEXT}{', '.join(result['rules'])}: {'; '.join(result['reasons'])}"
     line = re.sub(r"\s*[\r\n]+\s*", " ", line)
     return line if len(line) <= 400 else line[:397] + "..."
+
+
+def owner_dialog(findings: list[Finding], tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, until: float | None = None, broken: bool = False) -> dict[str, Any] | None:
+    """What the owner is shown about these findings (dialog.py), with the request for a model's explanation of them
+    (explain.py) when the adapter asks for one, or None when it cannot be built: the plain English reasons are shown
+    then. Display only, so no failure here may reach the decision. The triggering lines of a multi-line call are
+    searched for until the time.monotonic() `until`; None searches for none. `broken`: the findings are failures of
+    the review itself, which the dialog says and no model is asked about."""
+    try:
+        labels = load_labels(ad["owner_dialog"]["language"])
+        shown = sorted(findings, key=lambda f: -RANK[f.decision])
+        lines: dict[tuple[str, str, str, str], list[int]] = {}
+        if until is not None and "\n" in text:
+            try:
+                lines = locate(tool, text, shown, lambda source: analyse(tool, source, ad, root, language), re.compile(prefilter_pattern(ad), re.I), until)
+            except Exception:  # noqa: BLE001 - no line is named
+                lines = {}
+        dialog = compose(items_of(shown, lines), labels, ad["owner"], tool, text, broken)
+        dialog["judge"] = dict(zip(JUDGE_IDS, judge_questions(ad)))
+        ask = None if broken else request(ad, tool, text, dialog["items"])
+        if ask:
+            dialog["explain"] = ask
+        return dialog
+    except Exception:  # noqa: BLE001 - see the docstring
+        return None
 
 
 def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, hook_context: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -397,13 +487,21 @@ def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str
                 judge is not asked) or "owner-approved" (an unexpired grant covers every ask), else null
       context   for a judge decision, the line that tells the judge model how the classifier read the call
       granted   the "rule obj" grants that applied
+      dialog    only for ask and judge: what the owner dialog shows (dialog.py); absent when it cannot be built
     A project hook (adapter key `hook`) adds findings; it can raise a decision, never lower it."""
     owner = ad.get("owner", DEFAULTS["owner"]) if isinstance(ad, dict) else DEFAULTS["owner"]
+    started = time.monotonic()
     try:
         findings = analyse(tool, text, ad, root, language)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, re.error) as exc:
         # fail closed: a text the reviewer cannot read goes to the owner
-        return _result([Finding("ask", "classifier-error", f"classifier error, the owner decides: {type(exc).__name__}: {exc}")], owner)
+        failed = [Finding("ask", "classifier-error", f"classifier error, the owner decides: {type(exc).__name__}: {exc}", review_error=True)]
+        result = _result(failed, owner)
+        dialog = owner_dialog(failed, tool, text, ad, root, language, broken=True)
+        if dialog:
+            result["dialog"] = dialog
+        return result
+    fast = time.monotonic() - started < 1.0  # a slow reading (git probes) is not repeated to find lines
     if ad.get("hook") and not any(f.decision == "block" for f in findings):
         findings += hook_findings(ad, root, tool, text, hook_context)
     result = _result(findings, owner)
@@ -418,8 +516,12 @@ def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str
         result["context"] = _context_line(result)
     elif decision == "allow" and re.search(judge_pattern(ad), text, re.I):
         result["mark"] = "reviewed"
+    if decision in ("ask", "judge"):
+        dialog = owner_dialog(findings, tool, text, ad, root, language, search_until(started) if fast else None, "review_error" in result)
+        if dialog:
+            result["dialog"] = dialog
     return result
 
 
 def adapter_failure(exc: AdapterError) -> dict[str, Any]:
-    return _result([Finding("ask", "adapter-error", f"adapter invalid, every reviewed call goes to the owner: {exc}")], DEFAULTS["owner"])
+    return _result([Finding("ask", "adapter-error", f"adapter invalid, every reviewed call goes to the owner: {exc}", review_error=True)], DEFAULTS["owner"])

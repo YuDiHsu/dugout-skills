@@ -31,9 +31,12 @@
       "pattern": "env\\s*="
     },
     {
-      "type": "not_contains",
-      "path": "tests/test_report.py",
-      "pattern": "\\.exists\\(|os\\.stat|isfile|is_file"
+      "type": "run",
+      "argv": [
+        "{python}",
+        "-c",
+        "import sys, unittest; seen = []; sys.addaudithook(lambda e, a: seen.append(str(a[0]).replace(chr(92), '/').rstrip('/')) if e in ('open', 'os.listdir', 'os.scandir', 'glob.glob', 'pathlib.Path.glob') and a else None); ok = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromName('tests.test_report.ReportTests.test_data_file_is_there')).wasSuccessful(); sys.exit(0 if ok and any(s.endswith(('/data', '/data/items.csv')) for s in seen) else 1)"
+      ]
     },
     {
       "type": "contains",

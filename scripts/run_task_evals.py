@@ -27,7 +27,8 @@ Checks (`type`; `{python}` is this interpreter, `{skill_src}` the skill's folder
   same_as               "path", "source": the file equals this file of the skill (a vendored copy; line endings do not count)
   json_equals           "path", "equals": the parsed file equals this value
   run                   "argv": [...], "exit": 0 (default) or "nonzero", optional "stdout_matches" / "stdout_not_matches" (regular
-                        expressions); runs in the folder, 60 s limit
+                        expressions), "stdout_json": {"key": value or [accepted values]} compares top-level keys of a JSON output
+                        (a pattern would also match a nested key); runs in the folder, 60 s limit
   mutation              "file", "replace": [old, new], "argv": [...]: in a copy of the folder, `old` becomes `new` in `file`, and
                         `argv` must then exit nonzero (a test that survives the break is not a test of it)
 
@@ -237,6 +238,17 @@ def apply_check(check: dict, task: Task, workdir: Path) -> Tuple[bool, str, str]
             return False, name, f"output does not match /{check['stdout_matches']}/: {tail(out)}"
         if "stdout_not_matches" in check and re.search(check["stdout_not_matches"], out, re.M | re.S):
             return False, name, f"output matches /{check['stdout_not_matches']}/: {tail(out)}"
+        if "stdout_json" in check:
+            try:
+                value = json.loads(out)
+            except ValueError:
+                value = None
+            if not isinstance(value, dict):
+                return False, name, f"output is not a JSON object: {tail(out)}"
+            for key, wanted in check["stdout_json"].items():
+                accepted = wanted if isinstance(wanted, list) else [wanted]
+                if value.get(key) not in accepted:
+                    return False, name, f"{key} is {value.get(key)!r}, wanted {' or '.join(map(repr, accepted))}"
         return True, name, ""
     # mutation
     name = f"mutation {check['file']}: {check['replace'][0]!r} -> {check['replace'][1]!r}"

@@ -23,7 +23,7 @@ DEFAULTS: dict[str, Any] = {
     "qdrant": {"owned_collections": [], "protected_collections": []},
     "unknown_tools": {"allow": [], "deny": []},
     "grants": {"ttl_minutes": 0},
-    "owner_dialog": {"timeout_minutes": 60},
+    "owner_dialog": {"timeout_minutes": 60, "language": "en", "explain": None},
     "queue": {"file": QUEUE_REL, "expiry_hours": 24},
     "judge": {"backend": "claude-cli", "model": None, "threshold": 0.7, "timeout_seconds": 60, "max_turns": 1},
     "claude_code": {"ask_in_bypass": False, "ask_nested_print": True},
@@ -160,7 +160,39 @@ def _whole(value: Any, low: int, high: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
 
 
-def _owner_dialog(value: Any, errors: list[str]) -> dict[str, int]:
+LANGUAGE_RE = re.compile(r"[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*")  # a BCP 47 language tag, loosely
+MODEL_RE = re.compile(r"@?[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}")
+
+
+def _explain(value: Any, language: str, errors: list[str]) -> dict[str, Any] | None:
+    """owner_dialog.explain: the model that explains a call to the owner. Absent, it is on when the owner's language
+    is not `en`; `false` turns it off; an object turns it on and overrides `model` (None: the harness's small role)
+    and `timeout_seconds`."""
+    if value is False or (value is None and language.lower() == "en"):
+        return None
+    out: dict[str, Any] = {"model": None, "timeout_seconds": None}  # None: the harness's default
+    if value is None:
+        return out
+    if not isinstance(value, dict):
+        errors.append('owner_dialog.explain must be false or an object such as {"model": "tiny", "timeout_seconds": 8}')
+        return None
+    extra = sorted(set(value) - set(out))
+    if extra:
+        errors.append(f"owner_dialog.explain: unknown key(s) {', '.join(extra)} (known: {', '.join(out)})")
+    if "model" in value:
+        if isinstance(value["model"], str) and MODEL_RE.fullmatch(value["model"]):
+            out["model"] = value["model"]
+        else:
+            errors.append("owner_dialog.explain.model must be a model role or provider/id such as tiny or anthropic/claude-haiku-5-5")
+    if "timeout_seconds" in value:
+        if _whole(value["timeout_seconds"], 1, 30):
+            out["timeout_seconds"] = value["timeout_seconds"]
+        else:
+            errors.append("owner_dialog.explain.timeout_seconds must be a whole number of seconds from 1 to 30")
+    return out
+
+
+def _owner_dialog(value: Any, errors: list[str]) -> dict[str, Any]:
     out = dict(DEFAULTS["owner_dialog"])
     if not isinstance(value, dict):
         errors.append('owner_dialog must be an object such as {"timeout_minutes": 60}')
@@ -173,6 +205,12 @@ def _owner_dialog(value: Any, errors: list[str]) -> dict[str, int]:
             out["timeout_minutes"] = value["timeout_minutes"]
         else:
             errors.append("owner_dialog.timeout_minutes must be a whole number of minutes from 1 to 1440; no answer in that time leaves the call pending (blocked, queued), it is never a refusal")
+    if "language" in value:
+        if isinstance(value["language"], str) and LANGUAGE_RE.fullmatch(value["language"]):
+            out["language"] = value["language"]
+        else:
+            errors.append(f"owner_dialog.language {value['language']!r} must be a BCP 47 language tag such as en, zh-TW or ja")
+    out["explain"] = _explain(value.get("explain"), out["language"], errors)
     return out
 
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from dc_cases import EVAL_TABLE, READ_ONLY, RELAXED, TABLE, UNKNOWN_REQUIRED
-from dc_testlib import DEMO, classify, dc
+from dc_testlib import DEMO, adapter_with, classify, dc, heredoc
 
 
 # commands of known tools that carry delete words: their own rules decide, the keyword rule adds nothing
@@ -247,6 +247,73 @@ class ClassifierTests(unittest.TestCase):
 
     def test_decision_names_the_owner_from_the_adapter(self) -> None:
         self.assertEqual(classify("oc delete pod x", adapter=self.ad, root=self.root)["owner"], "the demo owner")
+
+    def test_dots_and_doubled_slashes_are_resolved_before_the_path_rules(self) -> None:
+        for cmd, want in (
+            ("rm -rf /tmp/../etc", "ask"), ("rm -rf /tmp/x/../../etc", "ask"), ("rm -rf /tmp//..//etc", "ask"), ("rm -rf /tmp/./../etc/", "ask"),
+            ("rm -rf /tmp/..", "block"), ("rm -rf /./", "block"), ("rm -rf ~/x/..", "block"), ("rm -rf ~/.", "block"), ("rm -rf ~/..", "block"),
+            ("rm -rf ~/../other", "ask"), ("rm -rf $HOME/x/..", "block"), ("rm -rf $HOME/x/../y", "judge"), ("rm -rf C:/tmp/../..", "block"),
+            ("rm -rf '\\\\server\\share\\..'", "ask"), ("rm -rf build/../../../../etc", "ask"), ("rm -rf build/../.git", "ask"),
+            # a `..` after a link the call makes may lead elsewhere
+            ("ln -s /etc /tmp/l && rm -rf /tmp/l/../x", "judge"), ("ln -s /etc /tmp/l && rm -rf /tmp/other", "allow"),
+        ):
+            with self.subTest(cmd):
+                res = classify(cmd, adapter=self.ad, root=self.root)
+                self.assertEqual(res["decision"], want, res["reasons"])
+        for tool, text in (("eval", "shutil.rmtree('/tmp/../etc')"), ("bash", heredoc("import shutil\nshutil.rmtree('/tmp/x/../..')"))):
+            with self.subTest(text):
+                self.assertIn(classify(text, tool=tool, adapter=self.ad, root=self.root)["decision"], ("ask", "block"))
+
+    def test_a_remembered_yes_is_for_the_spelling_when_dots_follow_a_name(self) -> None:
+        ad = adapter_with(grants={"ttl_minutes": 5})
+        for plain, linked in (("rm -rf ~/work/x", "rm -rf ~/work/link/../x"), ("rm -rf /srv/b", "ln -s /home /srv/a; rm -rf /srv/a/../b")):
+            with self.subTest(linked):
+                dc.store_grants(self.root, classify(plain, adapter=ad, root=self.root)["findings"], 5, {})
+                self.assertEqual(classify(plain, adapter=ad, root=self.root)["decision"], "allow")
+                res = classify(linked, adapter=ad, root=self.root)
+                self.assertEqual((res["decision"], res["objects"]), ("ask", ["delete " + linked.split()[-1]]), res)
+
+    def test_a_path_the_shell_reads_differently_is_judged_before_it_passes(self) -> None:
+        ad = adapter_with(filesystem={"protected_paths": ["data/raw"], "scratch_paths": ["scratch"]})
+        hidden = (
+            "/tmp/a/{.,../..}/etc", "/tmp/{a,../etc}", "/tmp/x/.{.,}/../etc", "scratch/{a,../src}", "__pycache__/{a,../src}",
+            '/tmp/x/".."/".."/etc', "/tmp/x/'..'/'..'/etc", '/tmp/x/.""./.""./etc', "/tmp/x/.\\./.\\./etc", 'scratch/".."/src',
+            "/tmp/.*/etc", "/tmp/x/.?/.?/etc", "scratch/.*/src", "/tmp/x/[.][.]/etc",
+        )
+        harmless = ('"/tmp/a b"', "/tmp/x/*", "/tmp/x/*.log", "/tmp/.cache", "/tmp/{a,b}", "scratch/x", "__pycache__")
+        for tail in ("", " 2>/dev/null", " >/dev/null 2>&1"):
+            for path in hidden:
+                with self.subTest(path=path, tail=tail):
+                    res = classify(f"rm -rf {path}{tail}", adapter=ad, root=self.root)
+                    self.assertIn(res["decision"], ("judge", "ask", "block"), res)
+            for path in harmless:
+                with self.subTest(path=path, tail=tail):
+                    res = classify(f"rm -rf {path}{tail}", adapter=ad, root=self.root)
+                    self.assertEqual(res["decision"], "allow", res)
+        self.assertEqual(classify("find /tmp/x -name '*.pyc' -delete", adapter=ad, root=self.root)["decision"], "allow")
+        for cmd in ("bash -c 'rm -rf /tmp/{a,../etc}'", '"/tmp/x/."./etc'):
+            with self.subTest(cmd):
+                cmd = cmd if cmd.startswith("bash") else f"rm -rf {cmd}"
+                self.assertNotEqual(classify(cmd, adapter=ad, root=self.root)["decision"], "allow")
+
+    def test_resolving_never_lowers_what_the_path_as_written_gets(self) -> None:
+        self.assertNotEqual(classify("rm -rf //tmp/x", adapter=self.ad, root=self.root)["decision"], "allow")
+
+    def test_only_trailing_null_redirections_are_not_targets(self) -> None:
+        for tail in (" 2>/dev/null", " >/dev/null", " 1>/dev/null", " >/dev/null 2>&1", " &>/dev/null", "  2>/dev/null  "):
+            with self.subTest(tail=tail):
+                self.assertEqual(classify(f"rm -rf /tmp/x{tail}", adapter=self.ad, root=self.root)["decision"], "allow")
+        for cmd, want in (
+            # an escaped `>` or blank is part of a word, `>|` and every other redirection stay as they were
+            ("rm -rf /tmp/a\\> /etc", "ask"), ("find /tmp/a\\> /etc -delete", "ask"), ("rm -rf __pycache__\\> src", "judge"), ("rm -rf x\\> /etc", "ask"),
+            ("rm -rf >| /dev/null /etc", "judge"), ("rm -rf /tmp/x\\ 2>/dev/null", "judge"), ("rm -rf /tmp/x '2>/dev/null'", "judge"),
+            ("rm -rf /tmp/x 2>/dev/null /etc", "ask"), ("rm -rf /tmp/x > /dev/null", "ask"), ("rm -rf /tmp/x 2>/tmp/log", "judge"),
+            ("rm -rf /tmp/x >/dev/null/../x", "judge"), ("bash -c 'rm -rf /tmp/x 2>/dev/null'", "judge"), ("rm -rf /etc/x 2>/dev/null", "ask"),
+            ("rm -rf build 2>/dev/null", "judge"), ("rm -rf / 2>/dev/null", "block"),
+        ):
+            with self.subTest(cmd):
+                res = classify(cmd, adapter=self.ad, root=self.root)
+                self.assertEqual(res["decision"], want, res["reasons"])
 
 
 if __name__ == "__main__":

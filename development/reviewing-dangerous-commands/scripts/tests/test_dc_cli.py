@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -79,6 +80,55 @@ class CliTests(unittest.TestCase):
         (line,) = self.log_lines()
         self.assertEqual((line["event"], line["decided_by"]), ("owner-decision", "user"))
         self.assertNotIn("hunter2", json.dumps(line))
+
+    def test_redaction_covers_credentials_of_every_shape_and_leaves_names_and_paths(self) -> None:
+        from dc_rules.log import redact
+
+        for text, secret in (
+            ("git push https://ghp_Zx9@github.com/o/r", "ghp_Zx9"),
+            ("git push https://ghp_Zx9:x-oauth-basic@github.com/o/r", "ghp_Zx9"),
+            ("psql postgres://admin:Zx9pw@db/x", "Zx9pw"),
+            ("redis-cli -u redis://:Zx9pw@host:6379", "Zx9pw"),
+            ("curl -H 'Authorization: Basic Zx9b64==' u", "Zx9b64"),
+            ('curl -H "Authorization: token Zx9tok" u', "Zx9tok"),
+            ("curl -H Authorization:Zx9tok u", "Zx9tok"),
+            ("curl -H 'Authorization: Digest username=\"a\", response=\"Zx9dig\"' u", "Zx9dig"),
+            ("curl -u admin:Zx9pw u", "Zx9pw"),
+            ("curl -uadmin:Zx9pw u", "Zx9pw"),
+            ("curl --user 'admin:Zx9 pw' u", "Zx9 pw"),
+            ("export GH_PAT=Zx9pat", "Zx9pat"),
+            ("SSH_KEY='Zx9 key' make", "Zx9 key"),
+            ("DBPWD=Zx9pw make", "Zx9pw"),
+            ("az storage x --connection-string AccountKey=Zx9key==;", "Zx9key"),
+            ('echo \'{"private_key": "Zx9key"}\'', "Zx9key"),
+            ("az storage blob list --account-key Zx9key", "Zx9key"),
+            ("az ad sp create --client-secret 'Zx9 secret'", "Zx9 secret"),
+            ("os.environ['OPENAI_API_KEY'] = 'Zx9key'", "Zx9key"),
+            ('process.env["SERVICE_KEY"] = "Zx9key"', "Zx9key"),
+            ("aws configure set aws_secret_access_key Zx9sec", "Zx9sec"),
+            ("aws configure set profile.x.aws_session_token Zx9tok", "Zx9tok"),
+            ("DB_PASS=Zx9pw make", "Zx9pw"),
+            ("curl 'https://h/c/b?sv=1&sig=Zx9sig&se=2'", "Zx9sig"),
+            ("curl -H 'Cookie: session=Zx9ses; theme=Zx9two' u", "Zx9ses"),
+            ('curl -H "Set-Cookie: id=Zx9two" u', "Zx9two"),
+            ("curl 'https://h/c?X-Amz-Date=1&X-Amz-Signature=Zx9amz'", "Zx9amz"),
+            ("GPG_PASSPHRASE=Zx9phr gpg -c f", "Zx9phr"),
+            ("gpg --passphrase Zx9phr -c f", "Zx9phr"),
+        ):
+            self.assertNotIn(secret, redact(text), text)
+            self.assertIn("***", redact(text), text)
+        for text in (
+            "docker run -u 1000:1000 img", "docker run -u root:root img", "docker run -u $(id -u):$(id -g) img", "date -u +%H:%M:%S",
+            "git push -u origin HEAD:refs/heads/x", "git clone ssh://git@github.com/o/r", "pip install git+https://github.com/o/r@v1.0",
+            'curl -H "Authorization: Bearer $TOKEN" u', "PATH=/usr/bin:$PATH make", "compat=true monkey=banana", "ssh -o StrictHostKeyChecking=no h",
+            "ssh --key=/etc/ssl/k.pem h", "KEY=$OTHER make", "oc get secret my-key -n ns", "cat ./keys/pat.txt",
+            "tool --account-key $KEY", "tool --ssh-key ~/.ssh/k", "sort --sort-key name", "tool --partition-key id --primary-key=id", "aws configure set region eu-west-1", "BYPASS=1 make", "curl 'https://h/x?design=1'",
+        ):
+            self.assertEqual(redact(text), text)
+        began = time.monotonic()
+        for long in ("a-" * 100_000, "x://" * 50_000, "-u " * 50_000, "authorization: " * 20_000, "config set " + "secret" * 20_000):
+            redact(long)
+        self.assertLess(time.monotonic() - began, 5)  # no start per character that scans to the end
 
     def test_check_adapter_and_patterns(self) -> None:
         self.assertEqual(self.run_cli("check-adapter").returncode, 0)

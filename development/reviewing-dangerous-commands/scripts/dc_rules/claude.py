@@ -3,7 +3,8 @@
 Part of the reviewer; `claude_hook.py` is the entry point Claude Code starts, `danger_classify.py claude-settings`
 prints the settings that register it. What it does, in short (references/claude-code.md has the details):
 
-  PreToolUse on Bash and PowerShell  classify the command in this process.
+  PreToolUse on Bash and PowerShell  classify the command in this process. Before an `ask` reaches a prompt somebody
+  can answer, the adapter's `owner_dialog` may have a model explain the call (explain.py), through the judge's backend.
     allow  no answer (exit 0, no decision): Claude Code's own permission settings decide; the hook only makes things stricter.
     block  `deny`, the reason names the supported alternative.
     judge  the judge backend of the adapter answers; a refusal becomes `ask`; an error leaves the call unjudged (fail open).
@@ -19,7 +20,9 @@ prints the settings that register it. What it does, in short (references/claude-
     changes the settings, the adapter or the reviewer's own files (pending deny where no prompt can be shown).
   PostToolUse and PostToolUseFailure  a call the hook asked about that ran was approved by the owner: log it, store the
     grant (adapter `grants.ttl_minutes`), drop its line from the queue report.
+  UserPromptSubmit  note that the owner is there: a failure of the review is then asked about once per prompt.
 
+The hook keeps its own wall clock (Watch): before its timeout it writes the most severe answer known by then.
 Nothing here lowers a decision of Claude Code itself: deny and ask rules and the modes still apply to what the hook lets through."""
 
 from __future__ import annotations
@@ -29,16 +32,20 @@ import json
 import os
 import re
 import subprocess
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Callable, NamedTuple
 
+from . import explain
 from .adapter import AdapterError, _copy_defaults, load_adapter
-from .classify import adapter_failure, classify, strip_message_values
-from .claude_judge import NESTED_ENV, JudgeError, judge_call
-from .core import ADAPTER_REL, GRANTS_REL, LOG_REL, QUEUE_GIT_READERS, QUEUE_READERS, RANK, SKILL, base
+from .classify import adapter_failure, classify, is_repair, owner_dialog, repair_verdict, review_error_key, strip_message_values
+from .claude_judge import NESTED_ENV, JudgeError, JudgeTimeout, explain_call, explain_model, judge_call
+from .core import ADAPTER_REL, Finding, GRANTS_REL, LOG_REL, QUEUE_GIT_READERS, QUEUE_READERS, RANK, SKILL, base
+from .dialog import compose, items_of, load_labels, visible
 from .grants import GRANTS_NAME, TIME_FORMAT, store_grants
-from .judge import prefilter_pattern
+from .judge import JUDGE_IDS, judge_questions, prefilter_pattern
 from .log import append_log, log_entry
 from .queue import bound_digest, call_hash, enqueue, queue_path, remove
 from .shell import ASSIGN_RE, CD_WORDS, PYTHON_RE, UV_VALUE_FLAGS, WRAPPERS, _heredocs, _tool_name, split_segments, tokenize
@@ -113,13 +120,79 @@ def answer(decision: str, reason: str) -> Outcome:
     return Outcome({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason}})
 
 
-def ask_reason(owner: str, reason: str) -> str:
-    """The owner's prompt text; Claude reads it when the prompt is not answered or the call is denied in a `-p` run."""
-    return (
-        f"danger-review: needs {owner}: {reason}. If this call is not approved it is pending, not refused: do not route around it "
-        "with another command or a changed call; continue independent work, and when none is left, end the turn and list this "
-        "call as waiting for approval, with the steps that wait behind it."
-    )
+ASK_TAIL = (
+    "If this call is not approved it is pending, not refused: do not route around it with another command or a changed call; "
+    "continue independent work, and when none is left, end the turn and list this call as waiting for approval, with the steps "
+    "that wait behind it."
+)
+
+
+def ask_reason(owner: str, reason: str, dialog: dict[str, Any] | None = None, notes: tuple[str, ...] = (), explained: tuple[str, str] = ("", "")) -> str:
+    """The owner's prompt text; Claude reads it when the prompt is not answered or the call is denied in a `-p` run.
+    Its last paragraph is the English reason and what Claude is to do. With `dialog` the owner first reads, above where
+    Claude Code folds a long prompt, the gist of the model's explanation and the reviewer's findings; then the judge
+    `notes` and the rest of the explanation (Claude Code shows the command itself)."""
+    english = f"danger-review: needs {owner}: {reason}. {ASK_TAIL}"
+    if dialog is None:
+        return english
+    gist, rest = explained
+    top = "\n".join(part for part in (dialog["title"], gist, dialog["findings"]) if part)
+    return "\n\n".join(part for part in (top, *notes, rest, english) if part)
+
+
+# seconds of the hook's timeout kept for Python to start, the clock's margin, ending a model process, the report and the log
+HOOK_MARGIN = 20
+POST_TIMEOUT, PROMPT_TIMEOUT = 30, 10  # of the other handlers in the generated settings
+
+
+def hook_timeout(ad: dict[str, Any]) -> int:
+    """The timeout of the PreToolUse hook in the generated settings."""
+    return max(120, ad["judge"]["timeout_seconds"] + 30)
+
+
+def explain_seconds(ad: dict[str, Any], spent: float) -> float | None:
+    """The time the explanation may take after `spent` seconds of this hook run: its own limit, or what is left of the
+    hook's timeout when that is less; None when too little is left to ask. Without a limit in the adapter it is 15 s
+    for `claude-cli`, which starts a process (7.7 to 10.2 s measured), else 8 s."""
+    left = hook_timeout(ad) - spent - HOOK_MARGIN
+    limit = ad["owner_dialog"]["explain"]["timeout_seconds"] or (15 if ad["judge"]["backend"] == "claude-cli" else 8)
+    return min(limit, left) if left >= 2 else None
+
+
+def _attended(env: dict[str, str]) -> bool:
+    """False in the judge's own session and in `claude -p`, where nobody reads a prompt."""
+    return env.get(NESTED_ENV) != "1" and env.get("CLAUDE_CODE_SESSION_ATTENDED") != "0" and not env.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk")
+
+
+def _explained(ad: dict[str, Any], env: dict[str, str], tool: str, text: str, dialog: dict[str, Any], questions: list[str],
+               who: dict[str, Any], started: float, log_path: Path) -> tuple[str, str]:
+    """The model's part of the owner's prompt as (gist, rest): empty when none is wanted or nobody is there to read
+    it, else its rows or the line that says it was not available. `questions` are the ids of the judge questions
+    answered yes. Display only: no failure here reaches the decision."""
+    try:
+        if not _attended(env):
+            return "", ""
+        ask = explain.request(ad, tool, text, dialog["items"])
+        if ask is None:
+            return "", ""
+        if ad["judge"]["backend"] == "off":
+            return explain.parts(None, dialog["labels"])
+        model = explain_model(ad)
+        fields, outcome, asked = None, "timeout", time.monotonic()
+        seconds = explain_seconds(ad, asked - started)
+        if seconds is not None:
+            prompt = ask["prompt"] + "".join(ask["judge"][q] for q in questions)
+            try:
+                fields = explain.parse(explain_call(ad, ask["system"], prompt, model, seconds, env))
+                outcome = "ok" if fields else "error"
+            except JudgeTimeout:
+                pass
+            except JudgeError:
+                outcome = "error"
+        _append(log_path, explain.entry({**who, "tool": tool}, outcome, model, round((time.monotonic() - asked) * 1000)))
+        return explain.parts(fields, dialog["labels"])
+    except Exception:  # noqa: BLE001 - see the docstring
+        return "", ""
 
 
 def pending_reason(owner: str, reason: str, qid: int | None, mode: str) -> str:
@@ -136,10 +209,84 @@ def pending_reason(owner: str, reason: str, qid: int | None, mode: str) -> str:
     )
 
 
-def owner_answer(mode: str, owner: str, reason: str) -> Outcome:
+def owner_answer(mode: str, ad: dict[str, Any], reason: str, finding: Finding, tool: str, text: str, root: Path,
+                 env: dict[str, str], who: dict[str, Any], started: float, log_path: Path) -> Outcome:
     """`ask` where the owner can be asked, a pending `deny` where not: for the hook's own asks that are never queued or deferred
-    (a file tool, a review that failed)."""
-    return answer("ask", ask_reason(owner, reason)) if mode == "dialog" else answer("deny", pending_reason(owner, reason, None, "pending"))
+    (a file tool, a review that failed). `finding` is what the owner's prompt is made of."""
+    if mode != "dialog":
+        return answer("deny", pending_reason(ad["owner"], reason, None, "pending"))
+    dialog = owner_dialog([finding], tool, text, ad, root, broken=finding.review_error)
+    explained = _explained(ad, env, tool, text, dialog, [], who, started, log_path) if dialog and not finding.review_error else ("", "")
+    return answer("ask", ask_reason(ad["owner"], reason, dialog, explained=explained))
+
+
+REPAIR_HINT = "The review itself is broken: repair it (check-adapter; edit the adapter or the project hook it names)"
+
+
+def broken_answer(owner: str, error: str) -> Outcome:
+    """The same failure of the review again before the owner's next prompt: no second prompt, the call is pending."""
+    return answer("deny", (
+        f"danger-review: the review itself is broken ({error}); {owner} has been told (pending, not refused). The call did not run "
+        f"and was not queued. {REPAIR_HINT}. Do not route around the review with another command or a changed call. If you cannot "
+        "repair it, end the turn and list this call as waiting for approval."
+    ))
+
+
+class Watch:
+    """The hook's own wall clock (claude_hook.py starts it). Whatever still runs `MARGIN` seconds before Claude Code would
+    give up on the hook, it writes the most severe answer known by then and ends the process: a hang cannot turn into no
+    answer. One answer only is ever written, and one that cannot be written ends the process with exit 2, which blocks.
+    A regular expression that never returns holds the interpreter and with it this clock; `onFailure: block` covers that."""
+
+    MARGIN = 5
+
+    def __init__(self, write: Callable[[Outcome], None], quit_: Callable[[int], None] = os._exit) -> None:
+        self._write, self._quit = write, quit_
+        self._lock = threading.Lock()
+        self._written = False
+        self._started = time.monotonic()
+        self.known = NOOP  # what to answer should the time run out
+        self.limit(120)  # until the adapter is read
+
+    def limit(self, timeout: float) -> None:
+        self.deadline = self._started + timeout - self.MARGIN
+
+    def _emit(self, outcome: Outcome) -> bool:
+        self._written = True
+        try:
+            self._write(outcome)
+        except BaseException:  # noqa: BLE001 - whatever failed, the answer did not get out
+            self._quit(2)
+            return False
+        return True
+
+    def answer(self, outcome: Outcome) -> None:
+        with self._lock:
+            if not self._written:
+                self.known = outcome
+                self._emit(outcome)
+
+    def expire(self) -> None:
+        with self._lock:
+            if not self._written and not self._emit(self.known):
+                return
+            self._quit(self.known.code)
+
+    def start(self) -> None:
+        def wait() -> None:
+            while time.monotonic() < self.deadline:
+                time.sleep(max(0.05, min(0.5, self.deadline - time.monotonic())))
+            self.expire()
+
+        threading.Thread(target=wait, name="danger-review-clock", daemon=True).start()
+
+
+def unfinished(mode: str, owner: str, reason: str) -> Outcome:
+    """What the hook answers when its time runs out: the plain prompt where one can be shown, else what that mode does
+    with an `ask`."""
+    if mode == "dialog":
+        return answer("ask", ask_reason(owner, reason))
+    return answer("defer" if mode == "defer" else "deny", pending_reason(owner, reason, None, mode))
 
 
 # --------------------------------------------------------------------------------------------------------- environment
@@ -375,7 +522,19 @@ def review_file_findings(text: str, root: Path, adapter_path: Path, skill_dir: P
     return []
 
 
-def merge_findings(res: dict[str, Any], extra: list[dict[str, str]]) -> dict[str, Any]:
+def _add_to_dialog(res: dict[str, Any], extra: list[dict[str, str]], text: str, ad: dict[str, Any]) -> dict[str, Any] | None:
+    """The owner dialog of `res` with the hook's own findings added, or None when it cannot be built."""
+    try:
+        have = res["dialog"]["items"] if res.get("dialog") else []
+        if not have and res["decision"] in ("ask", "judge"):
+            return None  # the classifier's findings have no dialog: do not show only the hook's
+        added = items_of([Finding(f["decision"], f["rule"], f["why"], f["obj"]) for f in extra], {})
+        return compose([*have, *added], load_labels(ad["owner_dialog"]["language"]), ad["owner"], "bash", text)
+    except Exception:  # noqa: BLE001 - display only
+        return None
+
+
+def merge_findings(res: dict[str, Any], extra: list[dict[str, str]], text: str, ad: dict[str, Any]) -> dict[str, Any]:
     """The classifier's result with the extra `ask` findings added; the decision is raised, never lowered."""
     if not extra:
         return res
@@ -384,6 +543,11 @@ def merge_findings(res: dict[str, Any], extra: list[dict[str, str]]) -> dict[str
     out["reasons"] = [*res["reasons"], *(f["why"] for f in extra)]
     out["rules"] = [*res["rules"], *(f["rule"] for f in extra)]
     out["objects"] = [*res["objects"], *(f["obj"] for f in extra)]
+    dialog = _add_to_dialog(res, extra, text, ad)
+    out.pop("dialog", None)
+    out.pop("review_error", None)  # there is an ordinary finding now
+    if dialog:
+        out["dialog"] = dialog
     if RANK[res["decision"]] < RANK["ask"]:
         out.update(decision="ask", mark=None, context=None, granted=[])
     return out
@@ -421,7 +585,8 @@ def _paths_of(tool_input: dict[str, Any]) -> list[str]:
     return [v for k, v in tool_input.items() if k in ("file_path", "notebook_path", "path") and isinstance(v, str) and v]
 
 
-def file_guard(root: Path, ad: dict[str, Any], tool: str, tool_input: dict[str, Any], adapter_path: Path, skill_dir: Path, mode: str = "dialog") -> Outcome:
+def file_guard(root: Path, ad: dict[str, Any], tool: str, tool_input: dict[str, Any], adapter_path: Path, skill_dir: Path, mode: str,
+               env: dict[str, str], who: dict[str, Any], started: float, log_path: Path) -> Outcome:
     """What a file tool may touch: nothing of the grants or state file, the queue file only to read, and a settings file (the
     project's, the user's), the adapter and the reviewer's own files only with the owner's yes (a pending deny where `mode`
     says nobody can be asked)."""
@@ -441,7 +606,8 @@ def file_guard(root: Path, ad: dict[str, Any], tool: str, tool_input: dict[str, 
         if tool in EDIT_TOOLS:
             guarded = [adapter_path, skill_dir, *(root / f for f in skill_folders(root))]
             if SETTINGS_PATH_RE.search(_norm(os.path.abspath(full))) or any(_within(full, g) for g in guarded):
-                return owner_answer(mode, ad["owner"], f"this changes how commands are reviewed (a Claude Code settings file, the adapter or the reviewer's own files): {full.as_posix()}")
+                reason = f"this changes how commands are reviewed (a Claude Code settings file, the adapter or the reviewer's own files): {full.as_posix()}"
+                return owner_answer(mode, ad, reason, Finding("ask", "claude-hook-files", reason, full.as_posix()), tool, full.as_posix(), root, env, who, started, log_path)
     return NOOP
 
 
@@ -457,6 +623,51 @@ def _read_state(root: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _write_state(root: Path, state: dict[str, Any]) -> None:
+    path = _state_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+# The session's entry of the state file, `session:<id>`, holds the review error its owner was asked about since their last
+# prompt. Only the UserPromptSubmit event makes it, so settings without that hook (generated before it) never go quiet.
+def note_prompt(root: Path, session: str) -> None:
+    state = _read_state(root)
+    state[f"session:{session}"] = {"at": datetime.now(timezone.utc).strftime(TIME_FORMAT), "error": None}
+    _write_state(root, state)
+
+
+def already_told(root: Path, session: str, error: str) -> bool:
+    """True when the owner was already asked about this failure of the review since their last prompt; else it is noted.
+    False whenever that cannot be shown: no prompt is on record for the session, or the state cannot be read or written."""
+    try:
+        state = _read_state(root)
+        entry = state.get(f"session:{session}")
+        if not isinstance(entry, dict):
+            return False
+        if entry.get("error") == error:
+            return True
+        entry["error"] = error
+        _write_state(root, state)
+    except OSError:
+        pass
+    return False
+
+
+def forget_error(root: Path, session: str) -> None:
+    """A call was classified without a failure of the review: the next failure asks again."""
+    try:
+        state = _read_state(root)
+        entry = state.get(f"session:{session}")
+        if isinstance(entry, dict) and entry.get("error") is not None:
+            entry["error"] = None
+            _write_state(root, state)
+    except OSError:
+        pass  # at worst the next failure is not asked about again until the next prompt
 
 
 def remember_asked(root: Path, who: dict[str, Any], call: str, digest: str, findings: list[dict[str, Any]]) -> None:
@@ -475,11 +686,7 @@ def remember_asked(root: Path, who: dict[str, Any], call: str, digest: str, find
         except (KeyError, TypeError, ValueError):
             continue
     keep[call_id] = {"at": now.strftime(TIME_FORMAT), "call": call, "hash": digest, "findings": findings, "agent": who.get("agent"), "session": who.get("session")}
-    path = _state_path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(keep, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    _write_state(root, keep)
 
 
 def take_asked(root: Path, call_id: str) -> dict[str, Any] | None:
@@ -487,10 +694,7 @@ def take_asked(root: Path, call_id: str) -> dict[str, Any] | None:
     entry = state.pop(call_id, None)
     if entry is None or not isinstance(entry, dict):
         return None
-    path = _state_path(root)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    _write_state(root, state)
     return entry
 
 
@@ -508,13 +712,13 @@ def _log(log_path: Path, event: str, who: dict[str, Any], tool: str, text: str, 
 # ---------------------------------------------------------------------------------------------------------------- pre
 
 def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, Any], adapter_error: AdapterError | None,
-        adapter_path: Path, skill_dir: Path, log_path: Path) -> Outcome:
+        adapter_path: Path, skill_dir: Path, log_path: Path, started: float, known: Callable[[Outcome], None]) -> Outcome:
     tool = payload.get("tool_name")
     raw_input = payload.get("tool_input")
     tool_input: dict[str, Any] = raw_input if isinstance(raw_input, dict) else {}
     mode = dialog_mode(payload, env, ad)
     if tool in FILE_TOOLS:
-        return file_guard(root, ad, str(tool), tool_input, adapter_path, skill_dir, mode)
+        return file_guard(root, ad, str(tool), tool_input, adapter_path, skill_dir, mode, env, who_of(payload), started, log_path)
     if tool not in SHELL_TOOLS:
         return NOOP
     text = tool_input.get("command")
@@ -529,19 +733,48 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
     # the cheap prefilter the omp extension uses too: a command with none of the words the rules read is not classified
     if adapter_error is None and not extra and re.search(prefilter_pattern(ad), text, re.I) is None:
         return NOOP
-    res = merge_findings(adapter_failure(adapter_error) if adapter_error else classify("bash", text, ad, root), extra)
+    if adapter_error is None:
+        res = classify("bash", text, ad, root)
+    elif (
+        not extra
+        and set(tool_input) <= {"command", "description", "timeout"}
+        and Path(payload.get("cwd") or root).resolve() == root.resolve()  # from another folder it would read another adapter
+        and is_repair(str(tool).lower(), text, root, skill_dir / "scripts" / "danger_classify.py")
+    ):
+        res = repair_verdict(text)
+    else:
+        res = adapter_failure(adapter_error)
+    res = merge_findings(res, extra, text, ad)
     _append(log_path, log_entry("classified", {"tool": key, "text": text, **who}, res))
     decision, reason, owner = res["decision"], " | ".join(res["reasons"]), res["owner"]
+    dialog, notes, yes = res.get("dialog"), [], []  # yes: the judge questions answered yes
+    broken = res.get("review_error")
+    session = who["session"]
+    # a person at a prompt of the main session: only there is a repeated failure of the review not asked about again
+    asked_here = mode == "dialog" and not who["agent"] and _attended(env) and bool(session)
+    if broken:
+        reason = f"{reason} | {REPAIR_HINT}"
+    elif asked_here and decision != "block" and not res.get("repair"):
+        forget_error(root, session)
     if decision == "allow":
+        known(NOOP)
         return NOOP
     if decision == "block":
-        return answer("deny", f"danger-review: refused. {reason}")
+        refused = answer("deny", f"danger-review: refused. {reason}")
+        known(refused)
+        return refused
+    known(unfinished(mode, owner, f"{reason} | the review ran out of time, so this is the plain form of the question"))
+    if broken and asked_here and already_told(root, session, broken["key"]):
+        _log(log_path, "owner-decision", who, key, text, decision="pending", decided_by="review-error", detail="the review is broken and the owner was already asked; not queued")
+        return broken_answer(owner, broken["error"])
 
     if decision == "judge":
         verdict = None
         judged = "no judge model is configured (judge.backend is off)"
+        said = "judge_off"
         if env.get(NESTED_ENV) == "1":
             judged = f"no judge is asked inside a session started with {NESTED_ENV} (the judge's own)"  # no recursion; everything else is reviewed
+            said = "judge_nested"
         else:
             try:
                 verdict = judge_call(ad, text, res.get("context"), env)
@@ -556,6 +789,20 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
             judged = f"the judge model ({verdict.backend}) refused this call: {verdict.reason or 'no reason given'} (answers {answers})"
         _log(log_path, "judge-verdict", who, key, text, decision="refused" if verdict else "no-judge", detail=judged)
         reason = f"{reason} | {judged}"
+        if verdict is not None:
+            yes = [q for q, p in zip(JUDGE_IDS, verdict.probabilities) if p >= ad["judge"]["threshold"]]
+        if dialog:
+            try:
+                labels = dialog["labels"]
+                if verdict is None:
+                    notes.append(labels[said])
+                else:
+                    said_why = visible(" ".join(verdict.reason.split())) if verdict.reason else labels["no_reason"]
+                    notes.append(labels["judged"].format(backend=verdict.backend, reason=said_why))
+                    asked = dict(zip(JUDGE_IDS, judge_questions(ad)))
+                    notes += [labels["judged_answered"].format(question=asked[q]) for q in yes]
+            except Exception:  # noqa: BLE001 - display only: the English reason says the same
+                dialog = None
 
     # ask: only the owner decides. A call the classifier or the hook's own rules say `ask` to can wait in the report; a judge
     # finding raised to ask and a classifier or adapter that failed are asked or denied but not reported. Only the classifier's
@@ -563,7 +810,8 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
     call = call_hash(key, None, text)
     digest = approval_hash(key, text, res, root)
     queueable = decision == "ask" and not any(r in ("classifier-error", "adapter-error") for r in res["rules"])
-    asks = [f for f in res["findings"] if f.get("decision") == "ask" and not f.get("rule", "").startswith("claude-hook-")] if decision == "ask" else []
+    # a Yes to a failure of the review covers that one call: nothing of it can be granted
+    asks = [f for f in res["findings"] if f.get("decision") == "ask" and not f.get("rule", "").startswith("claude-hook-")] if decision == "ask" and not broken else []
     if any(digest.startswith(p) for p in approved_prefixes(env)):
         remember_asked(root, who, call, digest, asks)
         _log(log_path, "owner-decision", who, key, text, decision="allowed", decided_by="user", detail="approved for this run (DANGER_REVIEW_APPROVE)")
@@ -577,8 +825,9 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
         except OSError:
             qid = None  # the call stays pending; it is just not in the report
     if mode == "dialog":
-        remember_asked(root, who, call, digest, asks)
-        return answer("ask", ask_reason(owner, reason) + (f" Queued as #{qid} for the report." if qid else ""))
+        explained = _explained(ad, env, key, text, dialog, yes, who, started, log_path) if dialog and not broken else ("", "")
+        remember_asked(root, who, call, digest, asks)  # after the model: a hook ended while it waited asked nobody
+        return answer("ask", ask_reason(owner, reason, dialog, tuple(notes), explained) + (f" Queued as #{qid} for the report." if qid else ""))
     _log(log_path, "owner-decision", who, key, text, decision="pending", decided_by="no-dialog", detail=f"{mode}; {'queued #' + str(qid) if qid else 'not queued'}")
     return answer("defer" if mode == "defer" else "deny", pending_reason(owner, reason, qid, mode))
 
@@ -614,18 +863,40 @@ def post(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str,
 
 # ---------------------------------------------------------------------------------------------------------------- run
 
-def run(event: str, payload: dict[str, Any], env: dict[str, str], root: Path, adapter_path: Path, skill_dir: Path, log_path: Path | None = None) -> Outcome:
-    """One hook call. `event` is `pre` or `post`. A broken adapter asks about every command (as in omp); any other failure of
-    the review is an `ask` too (a pending deny where nobody can be asked), so a bug never lets a call through unreviewed."""
+def run(event: str, payload: dict[str, Any], env: dict[str, str], root: Path, adapter_path: Path, skill_dir: Path, log_path: Path | None = None,
+        watch: Watch | None = None) -> Outcome:
+    """One hook call. `event` is `pre`, `post` or `prompt`. A broken adapter asks about every command (as in omp, once
+    per error); any other failure of the review is an `ask` too (a pending deny where nobody can be asked), so a bug
+    never lets a call through unreviewed. `watch` is told what to answer should the time run out."""
     log_path = log_path or root / LOG_REL
+    started = time.monotonic()
+    known: Callable[[Outcome], None] = (lambda outcome: setattr(watch, "known", outcome)) if watch else (lambda outcome: None)
+    if event == "prompt":  # nothing is ever printed or blocked: a UserPromptSubmit answer would go to the model
+        if watch:
+            watch.limit(PROMPT_TIMEOUT)
+        session = payload.get("session_id")
+        try:
+            if isinstance(session, str) and session and _attended(env):  # not the model's own `claude -p`, which runs this too
+                note_prompt(root, session)
+        except OSError:
+            pass
+        return NOOP
     error: AdapterError | None = None
+    reviewed = event == "pre" and payload.get("tool_name") in SHELL_TOOLS + FILE_TOOLS
+    if reviewed:  # until the adapter and the classifier have answered, running out of time asks
+        unread = _copy_defaults()
+        known(unfinished(dialog_mode(payload, env, unread), unread["owner"], "the review did not finish in time, so what this call does is not known"))
     try:
         ad = load_adapter(adapter_path)
     except AdapterError as exc:
         ad, error = _copy_defaults(), exc
     try:
+        if watch:
+            watch.limit(hook_timeout(ad) if event == "pre" else POST_TIMEOUT)
         if event == "pre":
-            return pre(payload, env, root, ad, error, adapter_path, skill_dir, log_path)
+            if reviewed:
+                known(unfinished(dialog_mode(payload, env, ad), ad["owner"], "the review did not finish in time, so what this call does is not known"))
+            return pre(payload, env, root, ad, error, adapter_path, skill_dir, log_path, started, known)
         return post(payload, env, root, ad, log_path)
     except Exception as exc:  # noqa: BLE001 - the hook must answer, whatever went wrong
         if event == "pre" and payload.get("tool_name") in SHELL_TOOLS + FILE_TOOLS:
@@ -633,7 +904,15 @@ def run(event: str, payload: dict[str, Any], env: dict[str, str], root: Path, ad
                 mode = dialog_mode(payload, env, ad)
             except Exception:  # noqa: BLE001
                 mode = "pending"
-            return owner_answer(mode, ad["owner"], f"the review failed ({type(exc).__name__}: {exc}), so the owner decides this call")
+            failed = f"{type(exc).__name__}: {exc}"
+            reason = f"the review failed ({failed}), so the owner decides this call"
+            raw = payload.get("tool_input")
+            command = raw.get("command") if isinstance(raw, dict) else None
+            finding = Finding("ask", "classifier-error", reason, review_error=True)
+            who = who_of(payload)
+            if mode == "dialog" and not who["agent"] and _attended(env) and who["session"] and already_told(root, who["session"], review_error_key([finding])):
+                return broken_answer(ad["owner"], failed)
+            return owner_answer(mode, ad, f"{reason} | {REPAIR_HINT}", finding, str(payload.get("tool_name")), command if isinstance(command, str) else "", root, env, who, started, log_path)
         return NOOP
 
 
@@ -658,16 +937,18 @@ def settings_block(ad: dict[str, Any], platform: str = "posix", skill_rel: str =
     def hook(event: str, timeout: int, **more: Any) -> dict[str, Any]:
         return {"type": "command", "command": cmd, "args": [*pre_args, script, event, *extra], "timeout": timeout, **more}
 
+
     queue_rel = ad["queue"]["file"]
     deny = [f"Read(/{GRANTS_REL})", f"Read(/{STATE_REL})", f"Edit(/{queue_rel})"]
     shell = "|".join(SHELL_TOOLS)
-    review = hook("pre", max(120, ad["judge"]["timeout_seconds"] + 30), onFailure="block", statusMessage="Danger review")
+    review = hook("pre", hook_timeout(ad), onFailure="block", statusMessage="Danger review")
     out: dict[str, Any] = {
         "hooks": {
             "PreToolUse": [{"matcher": PRE_MATCHER, "hooks": [review]}],
             SKILL_EVENT: [{"matcher": shell, "hooks": [review]}],
-            "PostToolUse": [{"matcher": shell, "hooks": [hook("post", 30)]}],
-            "PostToolUseFailure": [{"matcher": shell, "hooks": [hook("post", 30)]}],
+            "PostToolUse": [{"matcher": shell, "hooks": [hook("post", POST_TIMEOUT)]}],
+            "PostToolUseFailure": [{"matcher": shell, "hooks": [hook("post", POST_TIMEOUT)]}],
+            "UserPromptSubmit": [{"hooks": [hook("prompt", PROMPT_TIMEOUT)]}],  # no `onFailure`: it may not block a prompt
         },
         "permissions": {"deny": deny},
     }
@@ -697,12 +978,12 @@ def settings_missing(block: dict[str, Any], have: Any) -> list[str]:
         for group in groups:
             for handler in group["hooks"]:
                 found = any(
-                    isinstance(g, dict) and g.get("matcher") == group["matcher"]
+                    isinstance(g, dict) and g.get("matcher") == group.get("matcher")
                     and any(isinstance(h, dict) and all(h.get(k) == v for k, v in handler.items()) for h in (g.get("hooks") or []))
                     for g in mine
                 )
                 if not found:
-                    problems.append(f"hooks.{event}: handler for matcher {group['matcher']!r} ({' '.join(handler['args'])}) is missing or differs")
+                    problems.append(f"hooks.{event}: handler for matcher {group.get('matcher')!r} ({' '.join(handler['args'])}) is missing or differs")
     deny = (have.get("permissions") or {}).get("deny") if isinstance(have.get("permissions"), dict) else None
     for rule in block["permissions"]["deny"]:
         if not isinstance(deny, list) or rule not in deny:

@@ -22,6 +22,7 @@ A filled adapter for an invented project, `demo-app`. Every name below is made u
   "qdrant": {"owned_collections": ["demo_*"], "protected_collections": ["shared_index"]},
   "unknown_tools": {"allow": ["demo-cli cache"], "deny": ["terraform apply"]},
   "grants": {"ttl_minutes": 10},
+  "owner_dialog": {"language": "zh-TW", "explain": {"model": "anthropic/claude-haiku-5-5", "timeout_seconds": 15}},
   "judge": {"backend": "claude-cli", "model": "haiku", "threshold": 0.7},
   "claude_code": {"ask_in_bypass": false, "ask_nested_print": true},
   "hook": "scripts/hooks/demo_danger_hook.py",
@@ -40,6 +41,7 @@ A filled adapter for an invented project, `demo-app`. Every name below is made u
 - `rules` add project facts the generic rules cannot know. A `judge` rule is also added to the generated `toolInterceptor` pattern, so regenerate the block after editing it.
 - `unknown_tools.allow` lets `demo-cli cache purge` (a local cache the tool rebuilds) pass, even though `purge` is a strong word; `demo-cli db drop` is not covered by that prefix, so it goes to the owner (`drop` is strong). `demo-cli export --name purge-old` passes without an entry: a word in an option value is not a verb. `unknown_tools.deny` sends `terraform apply`, which has no delete word, to the judge on every call.
 - `hook` names a Python file of the demo-app project that adds findings the generic rules cannot know (for example a deploy outside the maintenance window); it can raise a decision, never lower one. `grants.ttl_minutes: 10` remembers the maintainer's Yes for ten minutes for the same rule and object, so a repeated `oc -n other delete pod x` does not ask again; an object with a variable, glob or placeholder is never remembered.
+- `owner_dialog.language: zh-TW` gives the maintainer's dialog Traditional Chinese labels and, before the facts, a model's explanation in that language (`explain` names the model: this spelling works in omp and, without the `anthropic/` prefix, in Claude Code's judge backend). The rules' `why` stays as written, in English.
 - `judge` and `claude_code` matter only to the Claude Code hook: a judge verdict goes to `claude -p --model haiku`, a refusal (an answer of 0.7 or more) asks the maintainer, `bypassPermissions` mode counts as having no prompt, and a command that starts `claude -p` asks the maintainer.
 
 ## Where things live

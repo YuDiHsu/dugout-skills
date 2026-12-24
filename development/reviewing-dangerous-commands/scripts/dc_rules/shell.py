@@ -235,6 +235,11 @@ def without_redirects(raws: list[str]) -> list[str]:
     return out
 
 
+# The redirections that only silence a command, as the last words of a segment: each unquoted and after a blank that is
+# not escaped. Nothing else is taken from a delete's targets.
+QUIET_TAIL_RE = re.compile(r"(?:(?<!\\)[ \t]+(?:[12]?>/dev/null|&>/dev/null|2>&1))+[ \t]*\Z")
+
+
 def tokenize(s: str, argv: bool = False, keep_empty: bool = False) -> list[str]:
     """The words of s with quotes removed. argv: without redirections and their targets, for the arguments of a command.
     keep_empty: a quoted empty word (`""`) stays as an empty string, which it is as an argument."""

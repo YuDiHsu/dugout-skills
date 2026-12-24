@@ -10,7 +10,9 @@ Two backends, chosen by the adapter's `judge.backend`:
               only. The key is never logged and never put in an error text.
 The answer is three probabilities of yes (one per question); a call is refused when any is at or above `judge.threshold`.
 A judge that cannot answer (not installed, no key, timeout, bad output) is an error, which the hook turns into
-"not judged" (fail open, as in omp); the owner sees it in the log."""
+"not judged" (fail open, as in omp); the owner sees it in the log.
+
+The owner's explanation (explain.py) goes through the same two backends (`explain_call`)."""
 
 from __future__ import annotations
 
@@ -18,14 +20,18 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
+import threading
 import urllib.error
 import urllib.request
-from typing import Any, NamedTuple
+from typing import Any, Callable, NamedTuple
 
+from .explain import FIELDS
 from .judge import CONTEXT_NOTE, judge_questions
 
 NESTED_ENV = "DANGER_REVIEW_NESTED"
+MODEL_THREAD = "danger-review-model"  # a call abandoned at its limit stays on a thread of this name
 API_VERSION = "2026-10-21"
 API_URL = "https://api.anthropic.com/v1/messages"
 DEFAULT_CLI_MODEL = "haiku"
@@ -59,6 +65,10 @@ class Answer(NamedTuple):
 
 class JudgeError(Exception):
     """The judge could not answer. The message is safe to log (no key, no prompt text)."""
+
+
+class JudgeTimeout(JudgeError):
+    """No answer in the time given."""
 
 
 def prompt_text(ad: dict[str, Any], text: str, context: str | None) -> str:
@@ -104,12 +114,36 @@ def _structured(stdout: str) -> Any:
     raise JudgeError(f"claude gave no structured output (subtype {data.get('subtype')!r})")
 
 
+def _bounded(work: Callable[[], Any], seconds: float, late: str, end: Callable[[], None] = lambda: None) -> Any:
+    """What work() gives, within `seconds` of wall clock. It runs on a thread of its own: past the limit it is left
+    behind (`end` stops what it started, best effort) and JudgeTimeout(late) is raised, so nothing it waits for, a pipe
+    another process still holds or a server that trickles, can hold the hook."""
+    done = threading.Event()
+    result: list[tuple[bool, Any]] = []
+
+    def run() -> None:
+        try:
+            result.append((True, work()))
+        except BaseException as exc:  # noqa: BLE001 - raised again on the caller's thread
+            result.append((False, exc))
+        done.set()
+
+    threading.Thread(target=run, name=MODEL_THREAD, daemon=True).start()
+    if not done.wait(seconds):
+        end()
+        raise JudgeTimeout(late)
+    worked, value = result[0]
+    if worked:
+        return value
+    raise value
+
+
 def _end_tree(proc: subprocess.Popen[str]) -> None:
-    """End proc and everything it started. On Windows `claude` may be a `.cmd` shim: ending only the shim leaves its child
-    holding the pipes, and reading them would wait for that child."""
+    """End proc and what it started, best effort and without waiting for either: a process whose parent already exited is
+    out of reach, and its pipes are not read or closed."""
     try:
         if os.name == "nt":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10, check=False)
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=False)
         else:
             os.killpg(proc.pid, signal.SIGKILL)
     except (OSError, subprocess.SubprocessError):
@@ -120,72 +154,64 @@ def _end_tree(proc: subprocess.Popen[str]) -> None:
         pass
 
 
-def _run(argv: list[str], prompt: str, env: dict[str, str], timeout: int) -> tuple[int, str]:
-    """(exit status, stdout) of argv with prompt on stdin, in its own process group; JudgeError at the timeout."""
+def _run(argv: list[str], prompt: str, env: dict[str, str], timeout: float) -> tuple[int, str]:
+    """(exit status, stdout) of argv with prompt on stdin, in its own process group; JudgeTimeout at the timeout."""
     group: dict[str, Any] = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=env, **group)
     except OSError as exc:
         raise JudgeError(f"claude could not start ({type(exc).__name__})") from None
-    try:
-        out, _err = proc.communicate(prompt, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _end_tree(proc)
-        try:
-            proc.communicate(timeout=5)
-        except (subprocess.TimeoutExpired, OSError, ValueError):
-            for pipe in (proc.stdin, proc.stdout, proc.stderr):
-                if pipe:
-                    pipe.close()
-        raise JudgeError(f"claude did not answer in {timeout} seconds") from None
+    out, _err = _bounded(lambda: proc.communicate(prompt), timeout, f"claude did not answer in {timeout:g} seconds", lambda: _end_tree(proc))
     return proc.returncode, out
 
 
-def ask_cli(ad: dict[str, Any], prompt: str, env: dict[str, str]) -> Any:
-    judge = ad["judge"]
+def _ask_cli(model: str, system: str, schema: dict[str, Any], instruction: str, prompt: str, env: dict[str, str], timeout: float, max_turns: int) -> Any:
     exe = shutil.which("claude", path=env.get("PATH"))
     if not exe:
         raise JudgeError("`claude` was not found on PATH")
     # the instruction is the positional prompt; the call data comes on stdin. `--tools ""` (no built-in tools) and
     # `--disallowedTools` (no MCP tools) take lists, so each is followed by another flag and cannot swallow the next word.
     argv = [
-        exe, "-p", "Answer the questions in the piped input.", "--model", judge["model"] or DEFAULT_CLI_MODEL,
-        "--max-turns", str(judge["max_turns"]), "--output-format", "json", "--json-schema", json.dumps(SCHEMA, separators=(",", ":")),
-        "--tools", "", "--disallowedTools", "mcp__*", "--no-session-persistence", "--system-prompt", SYSTEM,
+        exe, "-p", instruction, "--model", model,
+        "--max-turns", str(max_turns), "--output-format", "json", "--json-schema", json.dumps(schema, separators=(",", ":")),
+        "--tools", "", "--disallowedTools", "mcp__*", "--no-session-persistence", "--system-prompt", system,
     ]
-    code, out = _run(argv, prompt, {**env, NESTED_ENV: "1"}, judge["timeout_seconds"])
+    code, out = _run(argv, prompt, {**env, NESTED_ENV: "1"}, timeout)
     if code != 0:
         raise JudgeError(f"claude exited with status {code}")
     return _structured(out)
 
 
-def ask_api(ad: dict[str, Any], prompt: str, env: dict[str, str]) -> Any:
-    judge = ad["judge"]
+def _ask_api(model: str, system: str, schema: dict[str, Any], tool: str, prompt: str, env: dict[str, str], timeout: float, max_tokens: int) -> Any:
     key = env.get("ANTHROPIC_API_KEY", "").strip()
     if not key:
         raise JudgeError("ANTHROPIC_API_KEY is not set in the hook's environment")
     url = env.get("ANTHROPIC_BASE_URL", "").rstrip("/")
     url = f"{url}/v1/messages" if url else API_URL
     body = {
-        "model": judge["model"],
-        "max_tokens": 400,
-        "system": SYSTEM,
+        "model": model,
+        "max_tokens": max_tokens,
+        "system": system,
         "messages": [{"role": "user", "content": prompt}],
-        "tools": [{"name": "report", "description": "Report the probabilities.", "input_schema": SCHEMA}],
+        "tools": [{"name": "report", "description": tool, "input_schema": schema}],
         "tool_choice": {"type": "tool", "name": "report"},
     }
     req = urllib.request.Request(
         url, data=json.dumps(body).encode("utf-8"), method="POST",
         headers={"content-type": "application/json", "anthropic-version": API_VERSION, "authorization": f"Bearer {key}"},
     )
+    def post() -> Any:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # its timeout is per socket operation only
+            return json.loads(resp.read().decode("utf-8"))
+
     try:
-        with urllib.request.urlopen(req, timeout=judge["timeout_seconds"]) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        data = _bounded(post, timeout, "the API could not be reached or did not answer in time")
     except urllib.error.HTTPError as exc:
         exc.close()
         raise JudgeError(f"the API answered HTTP {exc.code}") from None
-    except (urllib.error.URLError, TimeoutError, OSError):
-        raise JudgeError("the API could not be reached or did not answer in time") from None
+    except (urllib.error.URLError, OSError) as exc:
+        late = isinstance(getattr(exc, "reason", exc), (TimeoutError, socket.timeout))  # socket.timeout: Python 3.9
+        raise (JudgeTimeout if late else JudgeError)("the API could not be reached or did not answer in time") from None
     except ValueError:
         raise JudgeError("the API answered something that is not JSON") from None
     blocks = data.get("content") if isinstance(data, dict) else None
@@ -202,5 +228,28 @@ def judge_call(ad: dict[str, Any], text: str, context: str | None, env: dict[str
     if judge["backend"] == "off":
         return None
     prompt = prompt_text(ad, text, context)
-    raw = ask_cli(ad, prompt, env) if judge["backend"] == "claude-cli" else ask_api(ad, prompt, env)
+    if judge["backend"] == "claude-cli":
+        raw = _ask_cli(judge["model"] or DEFAULT_CLI_MODEL, SYSTEM, SCHEMA, "Answer the questions in the piped input.", prompt, env, judge["timeout_seconds"], judge["max_turns"])
+    else:
+        raw = _ask_api(judge["model"], SYSTEM, SCHEMA, "Report the probabilities.", prompt, env, judge["timeout_seconds"], 400)
     return parse_answer(raw, judge["threshold"], judge["backend"])
+
+
+def explain_model(ad: dict[str, Any]) -> str:
+    """The model that writes the owner's explanation: `owner_dialog.explain.model` when this backend can take it (a
+    Claude model id, `anthropic/<id>`, or for claude-cli an alias), else the judge's (an omp role name, another
+    provider)."""
+    own = ad["judge"]["model"] or DEFAULT_CLI_MODEL
+    name = ((ad["owner_dialog"]["explain"] or {}).get("model") or "").removeprefix("anthropic/")
+    if name.startswith("claude-") or (ad["judge"]["backend"] == "claude-cli" and name in ("haiku", "sonnet", "opus")):
+        return name
+    return own
+
+
+def explain_call(ad: dict[str, Any], system: str, prompt: str, model: str, timeout: float, env: dict[str, str]) -> Any:
+    """The explanation object from the judge's backend (which must not be `off`), with its isolation and credentials;
+    JudgeError or JudgeTimeout when there is none. The caller checks the fields."""
+    schema = {"type": "object", "properties": {key: {"type": "string"} for key in FIELDS}, "required": list(FIELDS)}
+    if ad["judge"]["backend"] == "claude-cli":
+        return _ask_cli(model, system, schema, "Explain the call in the piped input.", prompt, env, timeout, ad["judge"]["max_turns"])
+    return _ask_api(model, system, schema, "Report the explanation.", prompt, env, timeout, 800)

@@ -34,8 +34,14 @@ Commands (options go before the command):
   classify       stdin JSON {"tool": "bash"|"eval", "text": ..., optional "language", "session",
                  "agent", "tool_call_id"} -> one JSON line {"decision", "reasons", "rules", "objects",
                  "owner", "findings", "mark", "context", "granted"}, for an `ask` also "bound" (a hash
-                 over the content of every file the call names); appends a redacted line to the log. An
-                 invalid adapter gives "ask".
+                 over the content of every file the call names), for `ask` and `judge` also "dialog" (what the
+                 owner is shown, and with owner_dialog.explain on the request a model explains it from; display
+                 only); appends a redacted line to the log. An invalid adapter gives "ask".
+                 With an adapter that does not load, a call that is nothing but check-adapter, explain, queue list or log
+                 of this script (and whose payload says "bare": true) is allowed, so the adapter can be repaired.
+  explanation    stdin JSON {"outcome": "ok"|"timeout"|"error", "answer": the model's text, "model", "ms", ...}
+                 -> {"section", "brief", "ok"}: the dialog rows of that answer (or the line that says there is
+                 none) and a log line `explain` with the outcome, the model and the time, not the text
   grant          stdin JSON {"findings": [...], "session", "agent", "tool_call_id"}: store the owner's
                  Yes for each grantable `ask` finding for the adapter's grants.ttl_minutes (0 = off)
   log            stdin JSON {"event": ..., ...} -> appends one redacted line to the log
@@ -49,7 +55,7 @@ Commands (options go before the command):
   judge-rule     print the toolInterceptor block for the project's .omp/config.yml; with
                  --check FILE exit 1 when FILE does not contain that block verbatim
   claude-settings  print the Claude Code settings block that registers claude_hook.py (the PreToolUse, PreSkillShellCommand,
-                 PostToolUse and PostToolUseFailure hooks and the permission deny rules for the review's own files; needs
+                 PostToolUse, PostToolUseFailure and UserPromptSubmit hooks and the permission deny rules for the review's own files; needs
                  Claude Code 2.1.332 or later). --platform windows uses `py -3` (default: this machine's), --skill-path is
                  the skill folder relative to the project (default: the destination the project's skills lock records for
                  the `claude` harness, else .claude/skills/reviewing-dangerous-commands). For managed
@@ -136,11 +142,14 @@ try:
     )
     from dc_rules.classify import (  # noqa: F401
         GH_MESSAGE_ALONE_RE, GH_MESSAGE_ATTACHED_RE, GIT_MESSAGE_ALONE_RE, GIT_MESSAGE_ATTACHED_RE, LOAD_RE,
-        MESSAGE_SUBCOMMANDS, adapter_failure, analyse, classify, hook_findings, load_hook, strip_message_values,
+        MESSAGE_SUBCOMMANDS, adapter_failure, analyse, classify, hook_findings, is_repair, load_hook, repair_verdict,
+        strip_message_values,
     )
     from dc_rules.claude import (  # noqa: F401
         claude_skill_folder, settings_block as claude_settings_block, settings_missing as claude_settings_missing, settings_text as claude_settings_text,
     )
+    from dc_rules import explain as explanations
+    from dc_rules.dialog import label_language, load_labels
 finally:
     if _ADDED:
         sys.path.remove(_HERE)
@@ -241,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--skill-path", help="claude-settings: the skill folder relative to the project (default: where the project's skills lock puts the copy for Claude Code)")
     ap.add_argument("--managed-skill-dir", help="claude-settings: absolute skill folder for a managed-settings file")
     ap.add_argument("--managed-adapter", help="claude-settings: absolute adapter file for a managed-settings file")
-    ap.add_argument("command", choices=("classify", "grant", "log", "explain", "queue", "check-adapter", "patterns", "judge-rule", "claude-settings"))
+    ap.add_argument("command", choices=("classify", "explanation", "grant", "log", "explain", "queue", "check-adapter", "patterns", "judge-rule", "claude-settings"))
     ap.add_argument("text", nargs=argparse.REMAINDER, help="explain: the command to classify (everything after the command word); queue: the queue command and its flags")
     a = ap.parse_args(argv)
 
@@ -306,6 +315,10 @@ def main(argv: list[str] | None = None) -> int:
                   f"{len(ad['kubernetes']['owned_namespaces'])} owned namespace(s), {len(ad['rules'])} rule(s); "
                   f"{len(ad['filesystem']['scratch_paths'])} scratch path(s); "
                   f"hook {ad['hook'] or 'none'}; grants {ad['grants']['ttl_minutes']} min; judge {ad['judge']['backend']}")
+            language, explain = ad["owner_dialog"]["language"], ad["owner_dialog"]["explain"]
+            if label_language(language).lower() != language.lower():
+                print(f"note: no fixed labels for owner_dialog.language {language!r}: buttons and headings are English; "
+                      f"the explanation is {'written in ' + language if explain else 'off'}")
         return 0
     if a.command == "queue":
         return _queue_command(a.text, root, adapter_path, log_path, a.no_log)
@@ -316,6 +329,7 @@ def main(argv: list[str] | None = None) -> int:
             res = classify(a.tool, " ".join(a.text), load_adapter(adapter_path), root, a.language)
         except AdapterError as exc:
             res = adapter_failure(exc)
+        res.get("dialog", {}).pop("items", None)  # for the Claude Code hook, in process; the extension never reads it
         print(json.dumps(res, ensure_ascii=False))
         return 0
     try:
@@ -326,6 +340,21 @@ def main(argv: list[str] | None = None) -> int:
     if a.command == "log":
         if not a.no_log:
             append_log(log_path, log_entry(str(payload.get("event") or "note"), payload))
+        return 0
+    if a.command == "explanation":
+        try:
+            language = load_adapter(adapter_path)["owner_dialog"]["language"]
+        except AdapterError:
+            language = "en"
+        labels = load_labels(language)
+        outcome = payload.get("outcome") if payload.get("outcome") in ("ok", "timeout", "error") else "error"
+        fields = explanations.parse(payload.get("answer")) if outcome == "ok" else None
+        if outcome == "ok" and fields is None:
+            outcome = "error"
+        if not a.no_log:
+            ms = payload.get("ms")
+            append_log(log_path, explanations.entry(payload, outcome, str(payload.get("model") or ""), ms if isinstance(ms, int) else 0))
+        print(json.dumps({"section": explanations.section(fields, labels), "brief": explanations.brief(fields, labels), "ok": fields is not None}, ensure_ascii=False))
         return 0
     if a.command == "grant":
         try:
@@ -348,11 +377,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         res = classify(tool, text, load_adapter(adapter_path), root, language)
     except AdapterError as exc:
-        res = adapter_failure(exc)
+        # `bare`: the caller saw no input beside the command that changes where or how it runs
+        repair = payload.get("bare") is True and is_repair(tool, text, root, Path(__file__).resolve())
+        res = repair_verdict(text) if repair else adapter_failure(exc)
     if res["decision"] == "ask":
         res["bound"] = bound_digest(text, root)  # an approval of this call holds only while these files stay as they are
     if not a.no_log:
         append_log(log_path, log_entry("classified", payload, res))
+    res.get("dialog", {}).pop("items", None)
     print(json.dumps(res, ensure_ascii=False))
     return 0
 
