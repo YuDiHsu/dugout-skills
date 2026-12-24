@@ -114,7 +114,7 @@ List every installed skill under `skills`. (The script also records a content `s
 Success: `<PROJECT>/.agents/skills.lock.json` exists, its `commit` is a 40-character hash, and every listed skill has a folder with `SKILL.md`. Commit the `.agents/` changes in the project through its normal review.
 
 ### Vendored files (skills that ship scripts the project must keep itself)
-A few skills (`writing-selectable-tests`: `select_tests.py`, `check_test_map.py`, the recorder; `checking-test-value`: `check_test_value.py`) ship files that the project's hooks and test runs call without the skill: they are listed in the skill's `vendor.json` and copied, flat, into one folder per skill that the project names. The Agent Skills front matter has no field for a file list, so the manifest is a separate file. Only `project` vendors; a user-level install does not.
+Some skills (`writing-selectable-tests`: `select_tests.py`, `check_test_map.py`, the recorder; `checking-test-value`: `check_test_value.py`; `keeping-docs-consistent`: `docs_impact.py`, `lint_docs.py`; `maintaining-changelog-roadmap`: `check_changelog.py`; `writing-agents-md`: `compile_rules.py`) ship files that the project's hooks and test runs call without the skill: they are listed in the skill's `vendor.json` and copied, flat, into one folder per skill that the project names. The Agent Skills front matter has no field for a file list, so the manifest is a separate file. Only `project` vendors; a user-level install does not.
 ```sh
 python <REPO>/scripts/install.py project <PROJECT> --select writing-selectable-tests checking-test-value \
     --vendor-dest writing-selectable-tests=tools/testsel --vendor-dest checking-test-value=tools/testsel
