@@ -57,7 +57,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 NON_CATEGORY = {"scripts"}
-DEFAULT_SOURCE = "https://github.com/YuDiHsu/package-skills.git"
+DEFAULT_SOURCE = "https://github.com/YuDiHsu/dugout-skills.git"
 SKIP_NAMES = {"__pycache__", ".git", ".DS_Store", ".pytest_cache"}
 NOT_SHIPPED = "evals/tasks"  # task evals (fixtures, checks, solutions): for this repository's runner, never copied into a project or a user folder
 LOCK_NAME = "skills.lock.json"

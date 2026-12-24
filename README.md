@@ -1,6 +1,8 @@
-# package-skills
+# Dugout
 
-[![CI](https://github.com/YuDiHsu/package-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/YuDiHsu/package-skills/actions/workflows/ci.yml)
+*Where coding agents gear up, get the signs and hand off.* Repository `dugout-skills` (called `package-skills` before 0.8.6).
+
+[![CI](https://github.com/YuDiHsu/dugout-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/YuDiHsu/dugout-skills/actions/workflows/ci.yml)
 
 ## 繁體中文
 可攜、通用的代理 skill（Agent Skills 規格），依用途分成頂層類別資料夾。專案細節不寫在 skill 裡，由使用專案的 `AGENTS.md` 與 `.agents/adapters/<skill>/adapter.md` 提供。
@@ -12,7 +14,7 @@
 
 ### 快速開始
 ```sh
-git clone https://github.com/YuDiHsu/package-skills.git <REPO>
+git clone https://github.com/YuDiHsu/dugout-skills.git <REPO>
 python <REPO>/scripts/install.py project <專案路徑>
 ```
 對代理說：新專案「用 starting-agent-ready-project 幫這個新專案設定好，讓代理能安全工作」；既有專案「用 starting-agent-ready-project 稽核這個專案，只列落差，先不要改」。完整的步驟、問卷與範例：[GETTING-STARTED.md](GETTING-STARTED.md)。
@@ -46,7 +48,7 @@ Install, verify, update and uninstall: an agent follows [INSTALL.md](INSTALL.md)
 
 ### Getting started
 ```sh
-git clone https://github.com/YuDiHsu/package-skills.git <REPO>
+git clone https://github.com/YuDiHsu/dugout-skills.git <REPO>
 python <REPO>/scripts/install.py project <project path>
 ```
 Then tell the agent: for a new project "Use starting-agent-ready-project to set this new project up so agents can work in it safely"; for an existing one "Use starting-agent-ready-project to audit this project; list the gaps and change nothing yet". Steps, questionnaire and an example: [GETTING-STARTED.md](GETTING-STARTED.md).

@@ -1,5 +1,0 @@
-{
- "tools/select_tests.py": "scripts/select_tests.py",
- "tools/check_test_map.py": "scripts/check_test_map.py",
- "tools/select_tests_recorder.py": "assets/select_tests_recorder.py"
-}

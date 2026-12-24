@@ -8,7 +8,7 @@ lives in `<skill>/evals/tasks/<id>/`:
   fixture/    the small project the agent starts in (copied to a temporary folder, which is where the runner itself works)
   solution/   files laid over the fixture that make every check pass (only for `--self-test`; the installer never copies
               `evals/tasks/` and the runner removes `evals/` from the installed skill, so neither the solution nor the checks are in
-              the agent's folder); a `copy-from-skill.json` there ({"dest": "path in the skill"}) stands for copies of the skill's files
+              the agent's folder)
 
 The runner copies the fixture to a temporary folder, installs the skill there (`scripts/install.py project`; the baseline run gets no
 skill), starts the agent headless in that folder with the prompt, and applies the checks to the folder. Checks are deterministic,
@@ -19,8 +19,8 @@ danger review off. What keeps a run harmless is (1) the prompt of every task, wh
 network, and (2) the environment the runner gives the agent: KUBECONFIG, the AWS shared credential and config files, the gcloud
 and Azure configuration folders point at empty places inside the temporary folder, the cloud credential variables (AWS_*, AZURE_*,
 ARM_*, GOOGLE_APPLICATION_CREDENTIALS, GOOGLE_CLOUD_*, CLOUDSDK_*, GH_TOKEN, GITHUB_TOKEN, ...) are removed and git may not prompt.
-`--keep-env NAME` (a glob, repeatable) keeps one, for example `AWS_*` when the agent itself reaches its model through AWS. Some
-fixtures list destructive commands as data to classify; run task evals on a workstation where a stray command costs nothing.
+`--keep-env NAME` (a glob, repeatable) keeps one, for example `AWS_*` when the agent itself reaches its model through AWS.
+Run task evals on a workstation where a stray command costs nothing.
 
 Checks (`type`; `{python}` is this interpreter, `{skill_src}` the skill's folder in this repository, `{workdir}` the temporary folder):
   exists / absent       "path"
@@ -382,12 +382,6 @@ def self_test(task: Task) -> List[str]:
         if not (task.folder / "solution").is_dir():
             return [f"{task.key}: no solution/ folder for the self-test"]
         copy_tree(task.folder / "solution", solved)
-        copies = solved / "copy-from-skill.json"
-        if copies.is_file():
-            for dest, source in json.loads(copies.read_text(encoding="utf-8")).items():
-                (solved / dest).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(str(task.skill_dir / source), str(solved / dest))
-            copies.unlink()
         if all(c["ok"] for c in apply_checks(task, bare)):
             problems.append(f"{task.key}: every check already passes on the untouched fixture")
         bad = [c for c in apply_checks(task, solved) if not c["ok"]]

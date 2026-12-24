@@ -157,7 +157,7 @@ def urls_of(rows: list[dict]) -> list[str]:
 
 def probe(url: str, timeout: float) -> str:
     """'' when the URL answers 2xx/3xx (redirects are followed), otherwise a short reason. HEAD first, GET when HEAD fails."""
-    headers = {"User-Agent": "package-skills-check-sources/1"}
+    headers = {"User-Agent": "dugout-skills-check-sources/1"}
     reason = ""
     for method in ("HEAD", "GET"):
         try:

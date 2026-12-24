@@ -2,7 +2,7 @@
 
 ## Paths
 - Changelog: `CHANGELOG.md`; roadmap: `ROADMAP.md`.
-- Link-reference base URL: `https://github.com/YuDiHsu/package-skills`; `[Unreleased]` compares the newest tag with `HEAD`, each release links its tag (`releases/tag/vX.Y.Z`).
+- Link-reference base URL: `https://github.com/YuDiHsu/dugout-skills`; `[Unreleased]` compares the newest tag with `HEAD`, each release links its tag (`releases/tag/vX.Y.Z`).
 - Release on the hosting platform: `gh release create vX.Y.Z --verify-tag --title vX.Y.Z --notes-file <that version's changelog section>`, only after the `release-triggers.yml` run for the tag passed (CONTRIBUTING.md, Releasing).
 
 ## Language and formats

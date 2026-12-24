@@ -68,12 +68,6 @@ class RepositoryTasks(unittest.TestCase):
         code, out, err = run("--self-test", "--root", str(REPO))
         self.assertEqual(code, 0, out + err)
 
-    def test_the_three_key_skills_each_have_three_to_five_tasks(self):
-        tasks = rte.find_tasks(REPO, [], [])
-        count = {s: len([t for t in tasks if t.skill == s]) for s in ("writing-selectable-tests", "reviewing-dangerous-commands", "checking-test-value")}
-        for skill, n in count.items():
-            self.assertTrue(3 <= n <= 5, f"{skill} has {n} task(s)")
-
     def test_every_prompt_says_it_works_in_its_own_folder_only(self):
         for task in rte.find_tasks(REPO, [], []):
             self.assertRegex(task.prompt, r"(?i)only inside this folder", task.key)

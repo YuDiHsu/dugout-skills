@@ -1,7 +1,7 @@
 # Adapter: writing-skills (this repository)
 
 ## Facts
-- Skill repository path and remote: this repository, `https://github.com/YuDiHsu/package-skills.git`.
+- Skill repository path and remote: this repository, `https://github.com/YuDiHsu/dugout-skills.git`.
 - Category folders and where a new skill goes: `design/` (general design work), `design/game/` (game design), `development/` (software development); any visible top-level folder except `scripts/` is a category.
 - Body-length limit and forbidden-token list: 150 lines; local `scripts/denylist.txt` (template `scripts/denylist.example.txt`).
 

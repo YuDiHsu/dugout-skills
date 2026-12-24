@@ -6,14 +6,6 @@ What is left to do, in priority order inside each section. No dates. A finished 
 
 ## Next
 
-### Task evaluations: make them mean something or cut them
-- Status: Not started
-- Goal: the task evaluations either show a difference the skill causes or are reduced to a with-skill smoke test.
-- Deliverables: a repeat count per task (pass rate over N runs); the `set-up-selection` prompt or checks made exact about the folder; baseline tasks that the baseline can attempt (or the without mode dropped where it cannot); a decision recorded in the maintainer document.
-- Done when: a rerun gives a per-task pass rate over at least 5 runs and the document states what the numbers do and do not show.
-- Depends on: nothing.
-- Docs: `CONTRIBUTING.md` (Releasing), `scripts/run_task_evals.py`.
-
 ## Later
 
 ### Claude Code: the remaining live checks

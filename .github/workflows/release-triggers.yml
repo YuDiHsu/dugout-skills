@@ -5,12 +5,12 @@ name: Release trigger eval
 #
 # Credentials: no API key. The job proves its identity to Anthropic with the GitHub OIDC token (Workload Identity Federation)
 # and gets a short-lived access token. The owner's federation rule (Claude Console, Workload identity) is, exactly:
-#   subject_prefix  repo:YuDiHsu@46337820/package-skills@1469611366:ref:refs/tags/v*
+#   subject_prefix  repo:YuDiHsu@46337820/dugout-skills@1469611366:ref:refs/tags/v*
 #                   (the trailing * makes it a prefix match; without it the match is exact. GitHub's `sub` carries the owner
 #                   and repository ids after `@`, as the first run's authentication history showed on 2026-12-19, so the
-#                   name-only form `repo:YuDiHsu/package-skills:...` never matches)
+#                   name-only form `repo:YuDiHsu/dugout-skills:...` never matches)
 #   audience        https://api.anthropic.com
-#   claims          repository_owner=YuDiHsu, repository=YuDiHsu/package-skills, event_name=push,
+#   claims          repository_owner=YuDiHsu, repository=YuDiHsu/dugout-skills, event_name=push,
 #                   repository_owner_id=46337820, repository_id=1469611366
 # So the exchange works only for a run that a push of a `v*` tag started. There is no manual trigger: a workflow_dispatch run has
 # event_name=workflow_dispatch and every exchange would get an opaque 401. To run it again on the same tag (a missing variable,
