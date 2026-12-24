@@ -25,6 +25,8 @@
  "ai_unavailable": "(The AI explanation was not available.)",
  "defer": "Defer, wait for me",
  "yes": "Yes, run it this once",
+ "yes_scope": "Yes, and do not ask about this scope for {minutes} minutes",
+ "scope_row": "Same scope: {scope}",
  "no": "No, refuse it",
  "approve_all": "Approve all",
  "choose": "Choose one by one",

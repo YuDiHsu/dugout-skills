@@ -67,6 +67,7 @@ def request(ad: dict[str, Any], tool: str, text: str, items: list[dict[str, Any]
         payload["findings_not_shown"] = len(items) - FINDINGS_SENT
     return {
         **settings,
+        "timeout_seconds": settings["timeout_seconds"] or 8,
         "system": SYSTEM.format(language=ad["owner_dialog"]["language"]),
         "prompt": json.dumps(payload, ensure_ascii=False),
         "judge": {qid: f"\nThe judge model refused this call, answering yes to this question: {q}" for qid, q in zip(JUDGE_IDS, judge_questions(ad))},

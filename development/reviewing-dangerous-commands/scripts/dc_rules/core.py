@@ -18,6 +18,8 @@ QUEUE_REL = ".omp/state/danger-review-queue.json"  # the default of the adapter 
 # than `queue list` (words taken after quotes, commas, brackets and line continuations are removed), and a command
 # that names the file and is not a plain reader (see `_queue_write` in classify.py).
 QUEUE_WRITE_COMMAND_RE = re.compile(r"danger_classify\.py(?:\s+--?[\w-]+(?:[= ]\s*(?!queue\b)[^\s-]\S*)?)*\s+queue\s+(?!list\b)\S", re.I)
+# `danger_classify.py grant` records the owner's Yes: only the extension runs it, after a dialog
+GRANT_COMMAND_RE = re.compile(r"danger_classify\.py(?:\s+--?[\w-]+(?:[= ]\s*(?!grant\b)[^\s-]\S*)?)*\s+grant(?![\w-])", re.I)
 QUEUE_READERS = frozenset((
     "cat", "head", "tail", "less", "more", "grep", "egrep", "fgrep", "rg", "wc", "ls", "dir", "stat", "file", "jq", "type",
     "get-content", "gc", "test", "[", "diff", "cmp", "sha256sum", "md5sum", "echo", "printf",
@@ -55,12 +57,13 @@ def glob_any(patterns: list[str], value: str | None) -> bool:
 
 class Finding:
     """One thing a rule saw. `use` (an adapter rule's supported command) is kept apart for the owner dialog; it is
-    already part of `why`. `review_error` marks a finding that says the review itself failed, not what the call does."""
+    already part of `why`. `review_error` marks a finding that says the review itself failed, not what the call does.
+    `scope` is (action, one named place, declared by the project) when the owner may approve such calls for a while."""
 
-    __slots__ = ("decision", "rule", "why", "obj", "use", "review_error")
+    __slots__ = ("decision", "rule", "why", "obj", "use", "review_error", "scope")
 
-    def __init__(self, decision: str, rule: str, why: str, obj: str = "", use: str = "", review_error: bool = False) -> None:
-        self.decision, self.rule, self.why, self.obj, self.use, self.review_error = decision, rule, why, obj, use, review_error
+    def __init__(self, decision: str, rule: str, why: str, obj: str = "", use: str = "", review_error: bool = False, scope: tuple[str, str, bool] | None = None) -> None:
+        self.decision, self.rule, self.why, self.obj, self.use, self.review_error, self.scope = decision, rule, why, obj, use, review_error, scope
 
 
 def verb_obj(verb: str, obj: str) -> str:

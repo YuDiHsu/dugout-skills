@@ -24,7 +24,7 @@ The same adapter key, prompt, cleaning and labels as in omp ([queue.md](queue.md
 - Model: `explain.model` when this backend can take it (a Claude model id, `anthropic/<id>`, or for `claude-cli` `haiku`, `sonnet` or `opus`), else the judge's model. omp role names such as `tiny` mean nothing here. One name such as `anthropic/claude-haiku-5-5` serves both harnesses.
 - Time: `explain.timeout_seconds`, and never more than what the hook's own timeout has left after the classifier and the judge, less 20 seconds for starting and stopping processes; with less than 2 seconds left there is no call. A prompt therefore comes up to that many seconds later.
 - No answer in time, an error or a malformed answer: the prompt without the section, with one line that says so. Log: `explain` with `outcome`, `model` and `ms`. An answer is not kept between calls.
-- With `claude-cli` the call starts a second Claude Code process: 7.7 to 10.2 s were measured (Haiku, Windows), at or over the default of 8. Set `explain.timeout_seconds` to 15 or so there.
+- With `claude-cli` the call starts a second Claude Code process: 7.7 to 10.2 s were measured (Haiku, Windows), so without `explain.timeout_seconds` the hook waits 15 (8 with `api`).
 - Claude Code folds a long prompt reason: in 2.1.358 about the first 10 lines showed, then `… (+15 more lines)`. The title, the gist and the first finding's reason are meant to be in that part; further findings, the judge's words, the rest of the explanation and the English paragraph may be folded. The prompt shows the command itself above.
 
 The reason of an `ask` says the call is pending, not refused, and forbids routing around it: Claude reads it in a `-p` run, where Claude Code denies a prompt nobody can answer, and after a No if Claude Code passes it on. Never lower an `ask` in the adapter to silence a prompt (SKILL.md, Rules).
@@ -56,6 +56,7 @@ As in omp ([queue.md](queue.md), A broken reviewer asks once), kept in the hook'
 - A refusal is `ask` with the judge's reason. It is not queued, and the owner's Yes in the prompt runs the call; the owner's answer is not remembered (a judge finding is not grantable), so the call is judged again next time.
 
 ## Grants and the log
+- No wider (scope) answer here: Claude Code's prompt offers only Yes and No, so grants stay exact objects ([rules.md](rules.md), Grants).
 - The hook notes every call it asked about (`.omp/state/danger-review-claude-asked.json`, keyed by tool call id, dropped after a day). When PostToolUse or PostToolUseFailure reports that call (same tool, same text), the owner said yes: the hook logs `owner-decision` (allowed, decided by user), stores the grant for the adapter's `grants.ttl_minutes` and drops the call from the queue report. A call with no note is never recorded as approved, and only the classifier's findings become grants (never the hook's own `claude-hook-*` findings).
 - The log is the omp log (`.omp/logs/danger-review.jsonl`): `classified`, `owner-decision`, `queue-enqueued`, `explain`, plus `judge-verdict` and `judge-error`; `tool` is `bash` or `powershell`. The state folder name `.omp` is shared with omp; git-ignore it.
 - Grants, the state file and the queue report are protected by text review of commands and by the file-tool guards; they are not protected against a script that builds the path at run time (same strength as omp).

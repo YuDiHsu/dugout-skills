@@ -33,7 +33,8 @@ literals are reviewed; strings that are plain data (assignments, str.replace, pr
 Commands (options go before the command):
   classify       stdin JSON {"tool": "bash"|"eval", "text": ..., optional "language", "session",
                  "agent", "tool_call_id"} -> one JSON line {"decision", "reasons", "rules", "objects",
-                 "owner", "findings", "mark", "context", "granted"}, for an `ask` also "bound" (a hash
+                 "owner", "findings", "mark", "context", "granted"}; with "scoped": true and a "session" also
+                 "scopes" and "scope_offer"; for an `ask` also "bound" (a hash
                  over the content of every file the call names), for `ask` and `judge` also "dialog" (what the
                  owner is shown, and with owner_dialog.explain on the request a model explains it from; display
                  only); appends a redacted line to the log. An invalid adapter gives "ask".
@@ -42,9 +43,12 @@ Commands (options go before the command):
   explanation    stdin JSON {"outcome": "ok"|"timeout"|"error", "answer": the model's text, "model", "ms", ...}
                  -> {"section", "brief", "ok"}: the dialog rows of that answer (or the line that says there is
                  none) and a log line `explain` with the outcome, the model and the time, not the text
-  grant          stdin JSON {"findings": [...], "session", "agent", "tool_call_id"}: store the owner's
-                 Yes for each grantable `ask` finding for the adapter's grants.ttl_minutes (0 = off)
-  log            stdin JSON {"event": ..., ...} -> appends one redacted line to the log
+  grant          stdin JSON {"findings": [...], "scopes": [...], "session", "agent", "tool_call_id"}: store the
+                 owner's Yes for each grantable `ask` finding, and each approved scope for that session, for the
+                 adapter's grants.ttl_minutes (0 = off); {"revoke": [scopes], "session"} drops the session's scope
+                 grants that cover them (the owner said No). The extension only: an agent's call is refused
+  log            stdin JSON {"event": ..., ...} -> appends one redacted line to the log; `log granted` prints the
+                 grants, the revocations and the calls that ran without a question because of a grant
   explain TEXT   classify TEXT (--tool eval for a code cell) and print the decision; no log
   queue list     show the calls that wait for the owner (read-only; `--json` for a machine). The file is a
                  report: `queue add`, `remove` and `sweep` keep it and belong to the extension (a call that runs
@@ -132,7 +136,7 @@ try:
         STAR_MODULES, python_view,
     )
     from dc_rules.grants import (  # noqa: F401
-        GRANTS_NAME, TIME_FORMAT, grantable, live_grants, store_grants,
+        GRANTS_NAME, TIME_FORMAT, grantable, live_grants, revoke_scopes, store_grants, store_scopes,
     )
     from dc_rules.log import (  # noqa: F401
         BEARER_RE, FLAG_SECRET_RE, SECRET_RE, URL_CRED_RE, append_log, log_entry, redact,
@@ -155,6 +159,26 @@ finally:
         sys.path.remove(_HERE)
 
 
+
+
+def granted_lines(log_path: Path) -> list[str]:
+    """The log lines about what runs without a question: each grant, each revocation and each call a grant covered."""
+    try:
+        lines = log_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and (entry.get("granted") or entry.get("revoked")):
+            what = ", ".join(map(str, entry.get("granted") or entry.get("revoked") or []))
+            event = "ran" if entry.get("event") == "classified" else str(entry.get("event"))
+            command = " ".join(str(entry.get("command") or "").split())[:160]
+            out.append("  ".join(x for x in (str(entry.get("ts") or ""), event, what, command) if x))
+    return out
 
 
 def _stdin_json() -> dict[str, Any]:
@@ -254,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("text", nargs=argparse.REMAINDER, help="explain: the command to classify (everything after the command word); queue: the queue command and its flags")
     a = ap.parse_args(argv)
 
-    if a.command not in ("explain", "queue") and a.text:
+    if a.command not in ("explain", "queue") and a.text and (a.command, a.text) != ("log", ["granted"]):
         ap.error(f"unexpected argument(s) after {a.command}: {' '.join(a.text)} (put options before the command)")
     root = a.root.resolve()
     adapter_path = a.adapter or root / ADAPTER_REL
@@ -322,6 +346,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.command == "queue":
         return _queue_command(a.text, root, adapter_path, log_path, a.no_log)
+    if a.command == "log" and a.text:
+        for line in granted_lines(log_path):
+            print(line)
+        return 0
     if a.command == "explain":
         if not a.text:
             ap.error("explain needs the command text")
@@ -362,20 +390,27 @@ def main(argv: list[str] | None = None) -> int:
         except AdapterError as exc:
             print(f"adapter problems: {exc}")
             return 1
-        findings = payload.get("findings")
+        findings, scopes, revoke = (payload.get(k) if isinstance(payload.get(k), list) else [] for k in ("findings", "scopes", "revoke"))
         who = {k: payload[k] for k in ("session", "agent", "tool_call_id") if isinstance(payload.get(k), str)}
-        stored = store_grants(root, findings if isinstance(findings, list) else [], ttl, who)
+        revoked = revoke_scopes(root, revoke, who.get("session")) if revoke else []
+        stored = store_grants(root, findings, ttl, who)
+        stored += [f"scope {s}" for s in store_scopes(root, scopes, ttl, who)]
         if not a.no_log:
-            append_log(log_path, {**log_entry("grant", payload), "granted": [redact(s) for s in stored], "ttl_minutes": ttl})
-        print(json.dumps({"stored": stored, "ttl_minutes": ttl}, ensure_ascii=False))
+            if revoked:
+                append_log(log_path, {**log_entry("grant-revoked", payload), "revoked": [redact(s) for s in revoked]})
+            if not revoke:
+                append_log(log_path, {**log_entry("grant", payload), "granted": [redact(s) for s in stored], "ttl_minutes": ttl})
+        print(json.dumps({"stored": stored, **({"revoked": revoked} if revoke else {}), "ttl_minutes": ttl}, ensure_ascii=False))
         return 0
     tool, text = payload.get("tool"), payload.get("text")
     language = payload.get("language")
     if tool not in ("bash", "eval") or not isinstance(text, str) or not (language is None or isinstance(language, str)):
         print('error: classify needs {"tool": "bash"|"eval", "text": string, optional "language": string}', file=sys.stderr)
         return 2
+    # `scoped`: the extension's main session with a dialog, the only place a scope is offered or applies
+    session = payload.get("session") if payload.get("scoped") is True and isinstance(payload.get("session"), str) else None
     try:
-        res = classify(tool, text, load_adapter(adapter_path), root, language)
+        res = classify(tool, text, load_adapter(adapter_path), root, language, session=session)
     except AdapterError as exc:
         # `bare`: the caller saw no input beside the command that changes where or how it runs
         repair = payload.get("bare") is True and is_repair(tool, text, root, Path(__file__).resolve())
@@ -384,6 +419,8 @@ def main(argv: list[str] | None = None) -> int:
         res["bound"] = bound_digest(text, root)  # an approval of this call holds only while these files stay as they are
     if not a.no_log:
         append_log(log_path, log_entry("classified", payload, res))
+    if res.get("revoked") and not a.no_log:
+        append_log(log_path, {**log_entry("grant-revoked", payload), "revoked": [redact(s) for s in res["revoked"]]})
     res.get("dialog", {}).pop("items", None)
     print(json.dumps(res, ensure_ascii=False))
     return 0

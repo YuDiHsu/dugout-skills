@@ -152,9 +152,11 @@ def hook_timeout(ad: dict[str, Any]) -> int:
 
 def explain_seconds(ad: dict[str, Any], spent: float) -> float | None:
     """The time the explanation may take after `spent` seconds of this hook run: its own limit, or what is left of the
-    hook's timeout when that is less; None when too little is left to ask."""
+    hook's timeout when that is less; None when too little is left to ask. Without a limit in the adapter it is 15 s
+    for `claude-cli`, which starts a process (7.7 to 10.2 s measured), else 8 s."""
     left = hook_timeout(ad) - spent - HOOK_MARGIN
-    return min(ad["owner_dialog"]["explain"]["timeout_seconds"], left) if left >= 2 else None
+    limit = ad["owner_dialog"]["explain"]["timeout_seconds"] or (15 if ad["judge"]["backend"] == "claude-cli" else 8)
+    return min(limit, left) if left >= 2 else None
 
 
 def _attended(env: dict[str, str]) -> bool:
@@ -724,7 +726,7 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
     if adapter_error is None and not extra and re.search(prefilter_pattern(ad), text, re.I) is None:
         return NOOP
     if adapter_error is None:
-        res = classify("bash", text, ad, root)
+        res = classify("bash", text, ad, root, "powershell" if key == "powershell" else None)
     elif (
         not extra
         and set(tool_input) <= {"command", "description", "timeout"}

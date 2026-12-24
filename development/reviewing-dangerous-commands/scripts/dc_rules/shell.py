@@ -235,6 +235,37 @@ def without_redirects(raws: list[str]) -> list[str]:
     return out
 
 
+# a redirection written against the word before it (`x>log`, `x>>log`, `x<in`)
+ATTACHED_REDIRECT_RE = re.compile(r"([^<>\"']+?)&?[<>]+[&|]?(.*)", re.S)
+
+
+def target_words(s: str) -> list[str | None]:
+    """For each word of `tokenize(s)`, what it is as a target: None for a redirection or what it points to, the part
+    in front of a redirection written against it, else the word. One that runs a substitution stays a word."""
+    out: list[str | None] = []
+    skip = False
+    for m in TOK_RE.finditer(s):
+        raw = m.group()
+        found = tokenize(raw)
+        if not found:
+            continue
+        word: str | None = found[0]
+        runs = "$(" in raw or "`" in raw
+        if skip:
+            skip = False
+            word = word if runs else None
+        elif not _quoted(raw) and not runs:
+            whole = REDIRECT_WORD_RE.fullmatch(raw)
+            if whole:
+                word, skip = None, not whole.group(1)
+            else:
+                attached = ATTACHED_REDIRECT_RE.fullmatch(raw)
+                if attached:
+                    word, skip = attached.group(1), not attached.group(2)
+        out.append(word)
+    return out
+
+
 def tokenize(s: str, argv: bool = False, keep_empty: bool = False) -> list[str]:
     """The words of s with quotes removed. argv: without redirections and their targets, for the arguments of a command.
     keep_empty: a quoted empty word (`""`) stays as an empty string, which it is as an argument."""

@@ -34,6 +34,10 @@
 //          call, and only while the classifier still answers `ask` with the same rules and objects and the files
 //          the call names are unchanged. A line of the report that another session wrote (an earlier one, a
 //          subagent's) is only told to the owner: the identical call must be run again in this session to be asked.
+//          When the classifier says every finding of the call lies in a named scope (`scope_offer`; only asked for in
+//          the main session with a dialog, `scoped`), the dialog has one more answer after Yes: run it and do not ask
+//          again for that scope for grants.ttl_minutes, in this session only. Its row and label come from the
+//          classifier. An explicit No ends the session's scope grants that cover the call. Never in the batch dialog.
 //          After a Yes the verdict's ask findings go to `danger_classify.py grant` (the adapter's
 //          grants.ttl_minutes decides whether the Yes is remembered for the same objects), and the call runs with
 //          APPROVED as its first line (a comment); the generated judge rule skips a text that starts with it: omp
@@ -194,7 +198,10 @@ interface View {
 	judge: Record<string, string>;
 	explain: (ExplainRequest & { timeoutSeconds: number; judge: Record<string, string> }) | null;
 	localized: boolean;
+	scope: { answer: string; body: string } | null; // the wider answer, and the call's dialog with its scope row
 }
+// A scope the owner may approve, as the classifier wrote it; passed back to `grant` as it is.
+type Scope = Record<string, unknown>;
 // A call this session queued: what the owner is shown, what an approval of it is bound to, and the owner's answer.
 interface Waiting {
 	id: number;
@@ -209,6 +216,7 @@ interface Waiting {
 	expiresAt: number;
 	shown: boolean;
 	approved: boolean;
+	scopes: Scope[];
 	base: Record<string, unknown>;
 	ai: Explanation | null; // what the model said of it in its own dialog
 }
@@ -243,6 +251,8 @@ interface Verdict {
 	context: string | null;
 	granted: string[];
 	dialog: View | null;
+	scopes: Scope[]; // the scopes the findings lie in
+	scopeOffer: boolean; // every finding lies in one
 	broken: { key: string; error: string } | null; // the ask comes only from a failure of the review itself
 	repair: boolean; // a read-only command of the classifier, allowed while the adapter is broken
 }
@@ -319,7 +329,10 @@ function parseVerdict(out: string): Verdict {
 	const error: unknown = failed && typeof failed === "object" ? Reflect.get(failed, "error") : null;
 	const broken = decision === "ask" && typeof key === "string" && key && typeof error === "string" ? { key, error } : null;
 	const repair = "repair" in v && v.repair === true;
-	return { decision, reasons: reasons.map(String), rules, objects, bound, owner, findings, mark, context, granted, dialog, broken, repair };
+	const listed: unknown = "scopes" in v ? v.scopes : null;
+	const scopes = Array.isArray(listed) ? listed.filter((i): i is Scope => !!i && typeof i === "object") : [];
+	const scopeOffer = "scope_offer" in v && v.scope_offer === true;
+	return { decision, reasons: reasons.map(String), rules, objects, bound, owner, findings, mark, context, granted, dialog, scopes, scopeOffer, broken, repair };
 }
 
 // The verdict's `dialog`, or null when anything is missing or two answers read the same (the English texts then).
@@ -360,7 +373,14 @@ function parseDialog(d: unknown): View | null {
 			explain = { model: field(asked, "model"), system, prompt, timeoutSeconds: seconds, judge: strings(Reflect.get(asked, "judge")) };
 		}
 	}
-	return { title, body: `${findings}\n\n${call}`, summary: summary.map(String), first, labels, judge: strings(Reflect.get(d, "judge")), explain, localized: true };
+	let scope: View["scope"] = null;
+	const wider: unknown = Reflect.get(d, "scope");
+	if (wider && typeof wider === "object") {
+		const row = field(wider, "row");
+		const answer = field(wider, "answer");
+		if (row && answer && ![labels.defer, labels.yes, labels.no].includes(answer)) scope = { answer, body: `${findings}\n\n${row}\n\n${call}` };
+	}
+	return { title, body: `${findings}\n\n${call}`, summary: summary.map(String), first, labels, judge: strings(Reflect.get(d, "judge")), explain, localized: true, scope };
 }
 
 // `{name}` places of a label, filled in one pass so a value cannot bring its own.
@@ -415,6 +435,7 @@ function englishView(owner: string, reason: string, reasons: string[], objects: 
 		judge: {},
 		explain: null,
 		localized: false,
+		scope: null,
 	};
 }
 
@@ -486,7 +507,7 @@ async function classify(root: string, payload: Record<string, unknown>): Promise
 		const lines = why.split("\n").filter((line) => line.trim());
 		const error = [...new Set([lines[0], lines.at(-1)])].join(" ").replace(/\s+/g, " ").slice(0, 600);
 		const broken = { key: error.replace(/0x[0-9a-f]+|\d{4,}/gi, "#"), error };
-		return { decision: "ask", reasons: [why], rules: [], objects: [], bound: "", owner: "the user", findings: [], mark: null, context: null, granted: [], dialog: null, broken, repair: false };
+		return { decision: "ask", reasons: [why], rules: [], objects: [], bound: "", owner: "the user", findings: [], mark: null, context: null, granted: [], dialog: null, scopes: [], scopeOffer: false, broken, repair: false };
 	}
 }
 
@@ -512,15 +533,26 @@ async function note(root: string, payload: Record<string, unknown>): Promise<voi
 	}
 }
 
-// Remember the owner's Yes for the verdict's ask findings (the classifier stores it only when the adapter sets
-// grants.ttl_minutes above 0). A failure only means the next call asks again.
-async function remember(root: string, v: Verdict, base: Record<string, unknown>): Promise<void> {
+// Remember the owner's Yes for the verdict's ask findings, and `scopes` when they chose the wider answer (the
+// classifier stores it only when the adapter sets grants.ttl_minutes above 0). A failure only means the next call
+// asks again.
+async function remember(root: string, v: Verdict, base: Record<string, unknown>, scopes: Scope[]): Promise<void> {
 	const findings = v.findings.filter((f) => f.decision === "ask");
-	if (findings.length === 0) return;
+	if (findings.length === 0 && scopes.length === 0) return;
 	try {
-		await call(root, ["grant"], { findings, session: base.session, agent: base.agent, tool_call_id: base.tool_call_id });
+		await call(root, ["grant"], { findings, scopes, session: base.session, agent: base.agent, tool_call_id: base.tool_call_id });
 	} catch {
 		// the call itself was approved; nothing is stored
+	}
+}
+
+// The owner said No: the session's scope grants that cover this call end.
+async function revoke(root: string, scopes: Scope[], base: Record<string, unknown>): Promise<void> {
+	if (scopes.length === 0) return;
+	try {
+		await call(root, ["grant"], { revoke: scopes, session: base.session, agent: base.agent, tool_call_id: base.tool_call_id });
+	} catch {
+		// the call is refused either way
 	}
 }
 
@@ -780,7 +812,10 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel) {
 		const settle = async (e: Waiting, approve: boolean, how: string): Promise<void> => {
 			e.shown = true;
 			if (approve) e.approved = true;
-			else waiting.delete(e.key);
+			else {
+				waiting.delete(e.key);
+				await revoke(root, e.scopes, e.base);
+			}
 			explanations.delete(e.key);
 			await unqueue(root, s, e.base);
 			const detail = approve ? `approved ${how} (queued #${e.id}); runs once when the identical call comes again` : `rejected ${how} (queued #${e.id})`;
@@ -905,7 +940,9 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel) {
 		const rx = settings.prefilter;
 		if (rx && !rx.test(text)) return revised();
 		const bare = event.toolName === "bash" && Object.keys(event.input).every((k) => Object.hasOwn(BARE_INPUTS, k));
-		const v = await classify(root, bare ? { ...base, bare } : base);
+		// a scope is offered and applies only in the main session with a dialog
+		const scoped = ctx.hasUI && ctx.agent?.kind !== "sub" ? { scoped: true } : {};
+		const v = await classify(root, { ...base, ...scoped, ...(bare ? { bare } : {}) });
 		if (!v.broken && !v.repair) told = null; // classified without a failure of the review: the next one asks again
 		let reason = v.reasons.join(" | "); // what the agent is told, in English
 		if (v.broken) reason = `${reason} | ${REPAIR_HINT}`;
@@ -980,6 +1017,7 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel) {
 							expiresAt: before?.expiresAt ?? Date.now() + settings.queueExpiryHours * 3_600_000,
 							shown: answered || (before?.shown ?? false),
 							approved: false,
+							scopes: v.scopes,
 							base,
 						});
 					}
@@ -1008,8 +1046,11 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel) {
 		// The English view carries the whole reason, its additions included.
 		const view = v.dialog ?? englishView(v.owner, reason, v.reasons, v.objects, text, v.broken !== null);
 		if (view.explain && !v.broken) ai = await explain(ctx, key, view, question, { tool: event.toolName, tool_call_id: event.toolCallId, ...who(ctx) }, started);
-		const body = v.dialog ? [ai?.section, ...notes, view.body].filter(Boolean).join("\n\n") : view.body;
-		const asked = await choose(ctx.ui, view.title, body, [view.labels.defer, view.labels.yes, view.labels.no], settings.timeoutMinutes * 60_000);
+		const wider = v.scopeOffer && !v.broken && !afterRefusal ? view.scope : null;
+		const shownBody = wider ? wider.body : view.body;
+		const body = v.dialog ? [ai?.section, ...notes, shownBody].filter(Boolean).join("\n\n") : shownBody;
+		const options = [view.labels.defer, view.labels.yes, ...(wider ? [wider.answer] : []), view.labels.no];
+		const asked = await choose(ctx.ui, view.title, body, options, settings.timeoutMinutes * 60_000);
 		if (asked.kind === "timeout") return pending("owner-timeout", "owner-timeout", `no answer in ${settings.timeoutMinutes} minutes`, false);
 		if (asked.kind === "dismissed") return pending("owner-decision", "nobody", "the dialog was dismissed without an answer", false);
 		if (asked.kind === "failed") {
@@ -1018,18 +1059,20 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel) {
 		}
 		if (asked.value === view.labels.defer) return pending("owner-decision", "user", "deferred by the owner", true);
 		// An explicit Yes or No settles the call: it no longer waits, here or in the report.
-		const yes = asked.value === view.labels.yes;
+		const widened = wider !== null && asked.value === wider.answer;
+		const yes = widened || asked.value === view.labels.yes;
 		waiting.delete(key);
 		explanations.delete(key);
 		if (queueable) await unqueue(root, settings, base);
 		// stores ask findings only: a judge finding raised to ask is not grantable, and a Yes to a broken review is for one call
-		if (yes && !v.broken) await remember(root, v, base);
+		if (yes && !v.broken) await remember(root, v, base, widened ? v.scopes : []);
+		if (!yes) await revoke(root, v.scopes, base);
 		if (yes) {
 			forgetRefusals(judged, key);
 			refusedBy.delete(key);
 		}
 		const marked = yes ? withLine(event.toolName, cleaned, APPROVED) : undefined;
-		const detail = afterRefusal ? "after judge refusal" : marked ? "judge rule skipped" : undefined;
+		const detail = afterRefusal ? "after judge refusal" : widened ? "approved with its scope" : marked ? "judge rule skipped" : undefined;
 		await note(root, { ...base, event: "owner-decision", decision: yes ? "allowed" : "blocked", decided_by: "user", ...(detail ? { detail } : {}) });
 		if (yes) return marked ? { input: marked } : revised();
 		return { block: true, reason: `danger-review: ${v.owner} declined (${reason}).` };

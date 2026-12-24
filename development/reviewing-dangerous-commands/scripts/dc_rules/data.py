@@ -150,6 +150,12 @@ def storage(s: str, toks: list[str], ad: dict[str, Any]) -> list[Finding]:
         code_ops.append(("create" if "bucket" in m.group(1) else "write", bm.group(1) if bm else None, m.group(1)))
     out = []
     st = ad["storage"]
+    # a bucket name is one place only for these tools (which account and endpoint is part of the scope, grants.py);
+    # an `mc` or `rclone` bucket hangs on an alias of a local configuration
+    def scope(action: str, bucket: str, tool: str) -> tuple[str, str, bool] | None:
+        named = tool.startswith(("aws s3", "gsutil", "gcloud storage"))
+        return (action, f"bucket {bucket}", False) if named and action in ("delete", "write") else None
+
     for op, bucket, tool in ops + code_ops:
         verb = "delete bucket" if op == BUCKET_DELETE else "create bucket" if op == "create" else op
         protected = glob_any(st["protected_buckets"], bucket)
@@ -165,7 +171,7 @@ def storage(s: str, toks: list[str], ad: dict[str, Any]) -> list[Finding]:
             elif protected:
                 out.append(Finding("ask", "storage-protected", f"{tool} {what} {bucket}, which is protected", verb_obj(verb, bucket)))
             elif not owned:
-                out.append(Finding("ask", "storage-foreign-write", f"{tool} {what} {bucket}, which this project does not own", verb_obj(verb, bucket)))
+                out.append(Finding("ask", "storage-foreign-write", f"{tool} {what} {bucket}, which this project does not own", verb_obj(verb, bucket), scope=scope(verb, bucket, tool)))
         elif bucket is None:
             out.append(Finding("ask", "storage-unknown-bucket", f"{tool} deletes objects in a bucket the reviewer cannot read", ""))
         elif protected:
@@ -173,7 +179,7 @@ def storage(s: str, toks: list[str], ad: dict[str, Any]) -> list[Finding]:
         elif owned:
             out.append(Finding("judge", "storage-owned-delete", f"{tool} deletes objects in owned bucket {bucket}", bucket))
         else:
-            out.append(Finding("ask", "storage-foreign", f"{tool} deletes objects in bucket {bucket}, which this project does not own", verb_obj(verb, bucket)))
+            out.append(Finding("ask", "storage-foreign", f"{tool} deletes objects in bucket {bucket}, which this project does not own", verb_obj(verb, bucket), scope=scope(verb, bucket, tool)))
     return out
 
 
@@ -202,6 +208,8 @@ def kafka(s: str, ad: dict[str, Any]) -> list[Finding]:
     else:
         return []
     kc = ad["kafka"]
+    # only a command-line call shows which brokers it goes to (compared by the grants module)
+    cli = re.search(r"(?<![\w.-])kafka-[a-z-]+(?:\.sh|\.bat)?(?![\w.-])", s) is not None
     topics = sorted({t for rx in KAFKA_TOPIC_RES for t in rx.findall(s)})
     out = []
     for t in topics or [None]:
@@ -210,7 +218,7 @@ def kafka(s: str, ad: dict[str, Any]) -> list[Finding]:
         elif glob_any(kc["protected_topics"], t):
             out.append(Finding("ask", "kafka-protected", f"Kafka {verb} on protected topic {t}", verb_obj(verb, t)))
         elif not glob_any(kc["owned_topics"], t):
-            out.append(Finding("ask", "kafka-foreign", f"Kafka {verb} on topic {t}, which this project does not own", verb_obj(verb, t)))
+            out.append(Finding("ask", "kafka-foreign", f"Kafka {verb} on topic {t}, which this project does not own", verb_obj(verb, t), scope=(verb, f"topic {t}", False) if cli else None))
         elif verb in ("delete", "alter"):
             out.append(Finding("judge", "kafka-owned-change", f"Kafka {verb} on owned topic {t}", t))
     return out

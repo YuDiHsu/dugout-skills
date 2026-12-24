@@ -304,6 +304,148 @@ class _View:
         return list(dict.fromkeys(self.commands)), list(dict.fromkeys(self.code))
 
 
+# What a cell itself shows about the path of each `shutil.rmtree`: a name assigned once, unconditionally at module level,
+# before the call, from a literal, `tempfile.mkdtemp()`/`mkstemp()` or a path join of such parts
+_OPAQUE_NAMES = frozenset({"exec", "eval", "compile", "globals", "locals", "vars", "setattr", "delattr", "__import__"})
+_OPAQUE_ATTRS = frozenset({"chdir", "fchdir", "__dict__", "modules"})
+
+
+class _Unproven(Exception):
+    pass
+
+
+class _Paths:
+    def __init__(self, view: _View) -> None:
+        self.view = view
+        self.assigned: dict[str, tuple[ast.expr, tuple[int, int]]] = {}  # name -> value, where its statement ends
+        for st in view.tree.body:
+            if isinstance(st, ast.Assign) and len(st.targets) == 1:
+                target, value = st.targets[0], st.value
+            elif isinstance(st, ast.AnnAssign) and st.value is not None:
+                target, value = st.target, st.value
+            else:
+                continue
+            end = (st.end_lineno or st.lineno, st.end_col_offset or 0)
+            if isinstance(target, ast.Name):
+                self.assigned[target.id] = (value, end)
+            elif isinstance(target, ast.Tuple) and len(target.elts) == 2 and isinstance(target.elts[1], ast.Name) and isinstance(value, ast.Call) and self.qual(value.func) == "tempfile.mkstemp":
+                self.assigned[target.elts[1].id] = (ast.Subscript(value=value, slice=ast.Constant(value=1), ctx=ast.Load()), end)
+
+    def qual(self, node: ast.AST) -> str | None:
+        """The dotted name, only through names bound once (an import that nothing rebinds)."""
+        root = node
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if not isinstance(root, ast.Name) or self.view.binds.get(root.id, 0) > 1:
+            return None
+        return self.view.qual(node)
+
+    def value(self, node: ast.expr, at: tuple[int, int], depth: int = 0) -> tuple[str, str]:
+        """("lit", path) or ("fresh", what follows the temp object)."""
+        if depth > 20:
+            raise _Unproven("a path is built too deep to follow")
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return "lit", node.value
+        if isinstance(node, ast.Name):
+            found = self.assigned.get(node.id)
+            if self.view.binds.get(node.id) != 1 or found is None or found[1] > at:
+                raise _Unproven(f"{node.id} is not assigned exactly once, unconditionally, before the delete in this cell")
+            return self.value(found[0], at, depth + 1)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div)):
+            left, right = self.value(node.left, at, depth + 1), self.value(node.right, at, depth + 1)
+            return self.add(left, right) if isinstance(node.op, ast.Add) else self.join(left, right)
+        if isinstance(node, ast.JoinedStr):
+            out = ("lit", "")
+            for part in node.values:
+                if isinstance(part, ast.FormattedValue):
+                    if part.format_spec is not None or part.conversion not in (-1, 115):
+                        raise _Unproven("a path uses a format the reviewer does not follow")
+                    out = self.add(out, self.value(part.value, at, depth + 1))
+                else:
+                    out = self.add(out, self.value(part, at, depth + 1))
+            return out
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Call) and self.qual(node.value.func) == "tempfile.mkstemp" and isinstance(node.slice, ast.Constant) and node.slice.value == 1:
+            return self.temporary(node.value)
+        if isinstance(node, ast.Call) and not node.keywords or isinstance(node, ast.Call) and self.qual(node.func) == "tempfile.mkdtemp":
+            name = self.qual(node.func)
+            if name == "tempfile.mkdtemp":
+                return self.temporary(node)
+            if name in ("str", "os.fspath") and len(node.args) == 1:
+                return self.value(node.args[0], at, depth + 1)
+            if name in ("os.path.join", "pathlib.Path", "pathlib.PurePath") and node.args:
+                out = self.value(node.args[0], at, depth + 1)
+                for a in node.args[1:]:
+                    out = self.join(out, self.value(a, at, depth + 1))
+                return out
+        raise _Unproven("a path comes from something the reviewer does not follow")
+
+    def temporary(self, call: ast.Call) -> tuple[str, str]:
+        """mkdtemp or mkstemp with only a plain suffix and prefix: a fresh object in the temp folder."""
+        given = [*zip(("suffix", "prefix", "dir"), call.args), *((kw.arg, kw.value) for kw in call.keywords)]
+        for name, node in given:
+            text = node.value if isinstance(node, ast.Constant) else 0
+            plain = isinstance(text, str) and not re.search(r"[/\\]", text)
+            if not (name in ("suffix", "prefix") and (plain or text is None) or name in ("dir", "text") and text in (None, True, False)):
+                raise _Unproven("a temp object is made outside the temp folder, or in a way the reviewer does not follow")
+        return "fresh", ""
+
+    @staticmethod
+    def add(left: tuple[str, str], right: tuple[str, str]) -> tuple[str, str]:
+        if right[0] == "fresh":
+            if left != ("lit", ""):
+                raise _Unproven("a temp path is used inside a longer path")
+            return right
+        if left[0] == "fresh" and not left[1] and right[1] and not right[1].startswith("/"):
+            raise _Unproven("a path is a neighbour of the temp object, not below it")
+        return left[0], left[1] + right[1]
+
+    @staticmethod
+    def join(left: tuple[str, str], right: tuple[str, str]) -> tuple[str, str]:
+        """os.path.join: an absolute part starts over."""
+        if right[0] == "fresh" or re.match(r"[/\\]|[A-Za-z]:", right[1]):
+            return right
+        base = left[1]
+        if left[0] == "fresh" or (base and not base.endswith("/")):
+            base = base if base.endswith("/") else base + "/"
+        return left[0], base + right[1]
+
+
+def rmtree_values(source: str) -> tuple[list[tuple[str, str]] | None, list[str]]:
+    """The path of every `shutil.rmtree` call of a cell, each ("lit", path) or ("fresh", what follows a fresh temp
+    object), or None with what is known when one of them is not proven."""
+    try:
+        tree = compile(source, "<code>", "exec", ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+        paths = _Paths(_View(source, tree))
+        calls: list[ast.Call] = []
+        refs: list[ast.AST] = []
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Name) and n.id in _OPAQUE_NAMES or isinstance(n, ast.Attribute) and n.attr in _OPAQUE_ATTRS or type(n).__name__ in ("MatchAs", "MatchStar", "MatchMapping"):
+                return None, []
+            targets = n.targets if isinstance(n, (ast.Assign, ast.Delete)) else [n.target] if isinstance(n, (ast.AugAssign, ast.AnnAssign)) else []
+            for t in targets:  # `tempfile.mkdtemp = ...`
+                while isinstance(t, (ast.Attribute, ast.Subscript)):
+                    t = t.value
+                    if isinstance(t, ast.Name) and t.id in paths.view.aliases:
+                        return None, []
+            if isinstance(n, (ast.Name, ast.Attribute)) and (paths.view.qual(n) or "").split(".")[-1] == "rmtree":
+                refs.append(n)
+            if isinstance(n, ast.Call) and paths.qual(n.func) == "shutil.rmtree":
+                calls.append(n)
+        if not calls or len(refs) != len(calls):
+            return None, []
+        out = []
+        for call in calls:
+            node = call.args[0] if call.args else next((kw.value for kw in call.keywords if kw.arg == "path"), None)
+            if node is None:
+                return None, []
+            out.append(paths.value(node, (call.lineno, call.col_offset)))
+        return out, []
+    except _Unproven as exc:
+        return None, [str(exc)]
+    except (SyntaxError, ValueError, RecursionError, MemoryError, IndexError, _NoView):
+        return None, []
+
+
 def python_view(source: str) -> tuple[list[str], list[str]] | None:
     """Read Python source as a syntax tree and return (commands, code): the shell command lines of the command
     sinks (subprocess, os.system, os.popen, os.exec*, os.spawn*, asyncio.create_subprocess_*, pty.spawn, a bare

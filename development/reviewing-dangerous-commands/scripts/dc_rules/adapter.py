@@ -109,9 +109,13 @@ def _rules(value: Any, errors: list[str]) -> list[dict[str, Any]]:
         if not isinstance(item, dict) or not all(isinstance(item.get(k), str) and item[k] for k in ("id", "pattern", "decision", "why")):
             errors.append(f"{where} needs string fields id, pattern, decision, why (use is optional)")
             continue
-        extra = sorted(set(item) - {"id", "pattern", "decision", "why", "use"})
+        extra = sorted(set(item) - {"id", "pattern", "decision", "why", "use", "scope_grant"})
         if extra:
             errors.append(f"{where}: unknown key(s) {', '.join(extra)}")
+        if "scope_grant" in item and not isinstance(item["scope_grant"], bool):
+            errors.append(f"{where}: scope_grant must be true or false")
+        elif item.get("scope_grant") and item["decision"] in ("allow", "block"):
+            errors.append(f"{where}: scope_grant is for an ask or judge rule, not {item['decision']!r}")
         if item["decision"] not in DECISIONS:
             errors.append(f"{where}: decision {item['decision']!r} is not one of {', '.join(DECISIONS)}")
         if item["id"] in seen:
@@ -170,7 +174,7 @@ def _explain(value: Any, language: str, errors: list[str]) -> dict[str, Any] | N
     and `timeout_seconds`."""
     if value is False or (value is None and language.lower() == "en"):
         return None
-    out: dict[str, Any] = {"model": None, "timeout_seconds": 8}
+    out: dict[str, Any] = {"model": None, "timeout_seconds": None}  # None: the harness's default
     if value is None:
         return out
     if not isinstance(value, dict):

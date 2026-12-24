@@ -29,6 +29,8 @@ PREFILTER = (
     r"|6333|qdrant|delete_collection|recreate_collection|collection_aliases|create_alias|delete_alias|collection_name\s*="
     r"|danger-review-grants"
     r"|^\s*%load\b"
+    # what changes the cluster or account of later calls, which ends the owner's scope grants
+    r"|KUBECONFIG|(?:AWS|CLOUDSDK|BOTO|HELM|KAFKA)_[A-Z_]+=|\bunset\s+(?:AWS|CLOUDSDK|BOTO|HELM|KAFKA)_|\bkubectx\b|\bkubens\b|update-kubeconfig|get-credentials"
 )
 JUDGE = (
     r"\b(?:kubectl|oc)\b" + DRY_RUN + r"[^\n]*?\s(?:delete|apply|create|replace|patch|edit|scale|set|rollout\s+(?:restart|undo|pause|resume)|label|annotate|expose|run"

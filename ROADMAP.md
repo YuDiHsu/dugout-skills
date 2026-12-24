@@ -6,6 +6,14 @@ What is left to do, in priority order inside each section. No dates. A finished 
 
 ## Next
 
+### Run the danger reviewer's test files concurrently
+- Status: Not started
+- Goal: `test_danger_classify.py` takes about as long as its slowest test file, not the sum of all of them.
+- Deliverables: the runner starts each `tests/test_dc_*.py` in its own process, keeps each file's output together and exits non-zero when any fails; standard library only.
+- Done when: a run is measurably shorter on Windows and in WSL and reports the same number of tests.
+- Depends on: nothing; tests already write only in their own temporary folders.
+- Docs: `development/reviewing-dangerous-commands/scripts/test_danger_classify.py`.
+
 ## Later
 
 ### Claude Code: the remaining live checks
