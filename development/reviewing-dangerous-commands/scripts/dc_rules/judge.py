@@ -132,6 +132,9 @@ def _scope_text(ad: dict[str, Any]) -> str:
 
 
 CONTEXT_NOTE = "A first comment line `danger-review: context: ...` is the deterministic reviewer's reading of the call."
+# The stable ids of judge_questions(), in their order. Each omp rule's refusal message carries its id, which the
+# extension reads to tell the owner which question was answered yes.
+JUDGE_IDS = ("data-loss", "outside-scope", "service-outage")
 
 
 def judge_questions(ad: dict[str, Any]) -> list[str]:
@@ -148,14 +151,14 @@ def judge_rule(ad: dict[str, Any]) -> str:
     """The toolInterceptor block for .omp/config.yml. Judge rules fail open: with no judge model, or on a
     failed judge request, omp does not block."""
     pattern = judge_pattern(ad).replace("'", "''")
-    message = (
-        "danger-review (judge): the judge model refused this call. Stop. If a supported command or a reversible way exists "
-        f"(the reason or the adapter rule names it), use it; otherwise state the command, what it destroys and how it would be restored, and ask {ad['owner']}. "
-        "If the owner has authorised it, or it is needed, run the identical command once more unchanged: the reviewer then asks the owner in a dialog. "
-        "Never add a danger-review line."
-    )
     lines = ["toolInterceptor:", "  enabled: true", "  rules:"]
-    for q in judge_questions(ad):
+    for qid, q in zip(JUDGE_IDS, judge_questions(ad)):
+        message = (
+            f"danger-review (judge: {qid}): the judge model refused this call. Stop. If a supported command or a reversible way exists "
+            f"(the reason or the adapter rule names it), use it; otherwise state the command, what it destroys and how it would be restored, and ask {ad['owner']}. "
+            "If the owner has authorised it, or it is needed, run the identical command once more unchanged: the reviewer then asks the owner in a dialog. "
+            "Never add a danger-review line."
+        )
         lines += [
             "    - tools: [bash, eval]",
             f"      pattern: '{pattern}'",

@@ -19,7 +19,7 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
   "qdrant": {"owned_collections": ["<collection or glob this project owns>"], "protected_collections": ["<collection it must never touch>"]},
   "unknown_tools": {"allow": [], "deny": []},
   "grants": {"ttl_minutes": 0},
-  "owner_dialog": {"timeout_minutes": 60},
+  "owner_dialog": {"timeout_minutes": 60, "language": "en"},
   "queue": {"file": ".omp/state/danger-review-queue.json", "expiry_hours": 24},
   "judge": {"backend": "claude-cli", "model": "haiku", "threshold": 0.7, "timeout_seconds": 60, "max_turns": 1},
   "claude_code": {"ask_in_bypass": false, "ask_nested_print": true},
@@ -31,6 +31,7 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
 ## Rules (optional, in the json block above)
 - Each rule: `{"id": "<kebab-id>", "pattern": "<portable regex, case-insensitive>", "decision": "allow|judge|ask|block", "why": "<reason shown to the agent>", "use": "<the supported command, optional>"}`.
 - `allow` lowers `judge` and `ask` findings in the matching command segment; it never lifts a `block`.
+- The owner dialog shows the rule's `id`, `why` and `use` as written; with a model explanation on (`owner_dialog` below) nobody has to translate them.
 
 ## Scratch folders (optional, in the json block above)
 - `filesystem.scratch_paths`: project-relative folders such as `tmp` that are git-ignored scratch space. A recursive delete of the folder or anything inside it passes without the judge, like the system temp folder. Plain folder paths only: relative, no `..`, not `.`, no wildcards or variables. `protected_paths` win over scratch (a protected path inside a scratch folder still asks), and `tmp/../src` or a path built from variables is not scratch. Ask the owner before listing a folder that holds anything not rebuildable.
@@ -46,6 +47,8 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
 - `grants.ttl_minutes`: how many minutes the owner's Yes for one rule and object is remembered; 0 (the default) is off. Ask the owner before setting it above 0.
 
 - `owner_dialog.timeout_minutes`: how long the owner's dialog waits (1 to 1440, default 60). No answer in that time blocks the call as pending, never as a refusal, and queues it.
+- `owner_dialog.language`: the language the owner reads, a BCP 47 tag (default `en`). Fixed labels exist for `en` and `zh-TW` (others get English labels). Any other value than `en` turns the model explanation on. Display only; what the agent is told stays English. After upgrading the pinned skill, copy the extension again and regenerate the judge rule.
+- `owner_dialog.explain`: `{"model": "<role or provider/id>", "timeout_seconds": 8}` (both optional; 1 to 30 seconds) turns the explanation on, `false` off. A model writes what the call does, why it was stopped, whether it can be undone and what to check; it gets the findings and the call (secret-looking values redacted) and nothing of the conversation, so the call text leaves the machine for that model. omp default model: the `tiny` role. Claude Code: the judge's backend and, unless `model` is a Claude model, the judge's model (none when `judge.backend` is `off`).
 - `queue.file`, `queue.expiry_hours`: the report of calls nobody answered, and how long a call waits (default `.omp/state/danger-review-queue.json`, 24 hours). Git-ignore the folder of the file. The file approves nothing (approvals live in the extension's memory); a call may read it, not write it. See `references/queue.md` of the skill.
 
 ## Claude Code (optional, in the json block above; omp ignores both keys)

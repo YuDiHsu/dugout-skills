@@ -210,11 +210,11 @@ class QueueAdapterTests(unittest.TestCase):
     def test_defaults(self) -> None:
         ad = dc.validate_adapter(DEMO)
         self.assertEqual(ad["queue"], {"file": QUEUE_FILE, "expiry_hours": 24})
-        self.assertEqual(ad["owner_dialog"], {"timeout_minutes": 60})
+        self.assertEqual(ad["owner_dialog"], {"timeout_minutes": 60, "language": "en", "explain": None})
 
     def test_values_are_taken_and_checked(self) -> None:
         ad = dc.validate_adapter({**DEMO, "queue": {"file": "./.omp/state/q-pending.json", "expiry_hours": 6}, "owner_dialog": {"timeout_minutes": 15}})
-        self.assertEqual((ad["queue"], ad["owner_dialog"]), ({"file": ".omp/state/q-pending.json", "expiry_hours": 6}, {"timeout_minutes": 15}))
+        self.assertEqual((ad["queue"], ad["owner_dialog"]), ({"file": ".omp/state/q-pending.json", "expiry_hours": 6}, {"timeout_minutes": 15, "language": "en", "explain": None}))
         for bad, needle in (
             ({"queue": {"file": "../q-pending.json"}}, "queue.file"),
             ({"queue": {"file": "/abs/q-pending.json"}}, "queue.file"),

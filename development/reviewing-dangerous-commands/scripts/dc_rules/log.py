@@ -15,13 +15,59 @@ SECRET_RE = re.compile(
 )
 FLAG_SECRET_RE = re.compile(r"(?i)(--?(?:password|passwd|token|secret|api[-_]?key|access-key|secret-key)[ =]+)\S+")
 BEARER_RE = re.compile(r"(?i)(bearer\s+)[\w.\-~+/=]+")
-URL_CRED_RE = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+@")
+# scheme://userinfo@ : the userinfo ends at the last @ before the path
+URL_CRED_RE = re.compile(r"""(?i)((?<![a-z0-9+.-])[a-z0-9+.-]+://)([^/\s:@"'?#]*)(:[^/\s"']*)?@""")  # one start per word: not quadratic
+# an Authorization header or field of any scheme: the name, then the scheme (when there is one), then the credential
+AUTH_RE = re.compile(
+    r"""(?i)(\bauthorization["']?[ \t]*[:=][ \t]*["']?)([a-z][\w.-]*[ \t]+(?=[^\s"',;]))?"""
+    r"""((?:[\w-]+=(?:"[^"]*"|[^\s"',;]+)|[^\s"',;]+)(?:[,;][ \t]*[\w-]+=(?:"[^"]*"|[^\s"',;]+))*)"""
+)
+USER_FLAG_RE = re.compile(r"""(?<![\w-])(-u[ \t]*|--(?:proxy-)?user(?:[ \t]+|=))("[^"\r\n]*"|'[^'\r\n]*'|[^\s;&|<>()]+)""")
+# NAME=value where the name ends in PAT, KEY or PWD as a word of its own (GH_PAT, ssh-key, AccountKey): `compat=`,
+# `monkey=` and PATH are other words. TOKEN, SECRET, PASSWORD, PASSWD and CREDENTIAL(S) are SECRET_RE's.
+ASSIGN_RE = re.compile(
+    r"""(?<![\w.$-])((?:(?:[A-Za-z0-9_-]*[_-])?(?i:pat|key|pwd)|[A-Za-z0-9_-]*(?:KEY|Key|PWD|Pwd))["']?"""
+    r"""(?:[ \t]*=[ \t]*|:[ \t]+(?=["'])))("[^"\r\n]*"|'[^'\r\n]*'|[^\s,;&|<>()]+)"""
+)
+# what such an assignment gives that is not a secret: a path, a variable, or a value redacted already
+PLAIN_VALUE_RE = re.compile(r"""["']?(?:[$%/]|\.{1,2}[/\\]|~[/\\]|[A-Za-z]:[/\\]|\*\*\*)""")
+
+
+def _userinfo(m: re.Match[str]) -> str:
+    scheme, user, password = m.group(1), m.group(2), m.group(3)
+    if password is None:  # a bare token; `git@` is the account every clone address has
+        return m.group(0) if user in ("", "git") else f"{scheme}***@"
+    if password in (":", ":x-oauth-basic"):  # the token is the user name
+        return f"{scheme}***{password}@"
+    return f"{scheme}{user}:***@"
+
+
+def _authorization(m: re.Match[str]) -> str:
+    name, scheme, value = m.group(1), m.group(2) or "", m.group(3)
+    if scheme and name[-1] in ":=":  # `-H Authorization:abc123 url`: nothing is quoted, the next word is not part of it
+        return f"{name}*** {value}"
+    if value.startswith(("$", "*")):  # a variable or a substitution names no secret
+        return m.group(0)
+    return f"{name}{scheme}***"
+
+
+def _user_flag(m: re.Match[str]) -> str:
+    value = m.group(2)
+    quote = value[0] if value[:1] in ("'", '"') else ""
+    user, _, password = value.strip("\"'").partition(":")
+    # `-u 1000:1000` and `root:root` are a user and a group; a drive, a path or a variable is no password
+    if len(user) < 2 or not re.match(r"[\w$]", user) or not password or password[0] in "/\\$" or (user.isdigit() and password.isdigit()) or (user, password) == ("root", "root"):
+        return m.group(0)
+    return f"{m.group(1)}{quote}{user}:***{quote}"
 
 
 def redact(text: str) -> str:
     text = SECRET_RE.sub(lambda m: m.group(1) + "***", text)
     text = FLAG_SECRET_RE.sub(lambda m: m.group(1) + "***", text)
-    text = URL_CRED_RE.sub(lambda m: m.group(1) + "***@", text)
+    text = URL_CRED_RE.sub(_userinfo, text)
+    text = AUTH_RE.sub(_authorization, text)
+    text = USER_FLAG_RE.sub(_user_flag, text)
+    text = ASSIGN_RE.sub(lambda m: m.group(0) if PLAIN_VALUE_RE.match(m.group(2)) else m.group(1) + "***", text)
     return BEARER_RE.sub(lambda m: m.group(1) + "***", text)
 
 

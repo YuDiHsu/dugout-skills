@@ -54,10 +54,13 @@ def glob_any(patterns: list[str], value: str | None) -> bool:
 
 
 class Finding:
-    __slots__ = ("decision", "rule", "why", "obj")
+    """One thing a rule saw. `use` (an adapter rule's supported command) is kept apart for the owner dialog; it is
+    already part of `why`. `review_error` marks a finding that says the review itself failed, not what the call does."""
 
-    def __init__(self, decision: str, rule: str, why: str, obj: str = "") -> None:
-        self.decision, self.rule, self.why, self.obj = decision, rule, why, obj
+    __slots__ = ("decision", "rule", "why", "obj", "use", "review_error")
+
+    def __init__(self, decision: str, rule: str, why: str, obj: str = "", use: str = "", review_error: bool = False) -> None:
+        self.decision, self.rule, self.why, self.obj, self.use, self.review_error = decision, rule, why, obj, use, review_error
 
 
 def verb_obj(verb: str, obj: str) -> str:

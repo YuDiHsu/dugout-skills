@@ -4,6 +4,18 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- reviewing-dangerous-commands: a small model can explain a stopped call to the owner in their language (omp and Claude Code): what it does, why it was stopped, whether it can be undone, what to check. On for a non-English `owner_dialog.language` or with `owner_dialog.explain`; isolated, time-limited, display only.
+- reviewing-dangerous-commands: the dialog names the triggering lines and, after a judge refusal, the question answered yes; labels in English or Traditional Chinese. After upgrading, copy the omp extension again and regenerate the judge rule.
+
+### Changed
+- reviewing-dangerous-commands: the owner dialog quotes the call in up to 40 rows (was 300 characters), shows invisible and control characters, shows a rule's `use`, and counts what it leaves out. The Claude Code `ask` prompt shows the same facts before its English reason.
+- reviewing-dangerous-commands: a broken review (bad adapter, failing classifier or project hook) asks the owner once per error and prompt, not once per command; the adapter's read-only repair commands stay runnable. Claude Code: regenerate `claude-settings` (new `UserPromptSubmit` hook). A project hook may mark a finding `review_error`.
+- reviewing-dangerous-commands: redaction of logs, queue and model text also covers URL userinfo, any `Authorization:` scheme, `-u user:password` and names ending in PAT, KEY or PWD, so some log lines now show `***`.
+
+### Fixed
+- reviewing-dangerous-commands: the Claude Code hook answers within its own wall clock: a model process whose child holds its pipes, or a trickling API, no longer outlasts the limit, and before the hook's timeout it writes the safest answer it has.
+
 ## [0.8.7] - 2026-12-24
 
 ### Added
