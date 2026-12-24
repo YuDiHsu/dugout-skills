@@ -80,9 +80,9 @@ class Checks(unittest.TestCase):
         self.addCleanup(rte.rmtree, self.tmp)
         write(self.tmp / "skill" / "SKILL.md", SKILL_MD)
         write(self.tmp / "skill" / "scripts" / "tool.py", "print('tool')\n")
-        write(self.tmp / "skill" / "evals" / "tasks" / "t" / "fixture" / "keep.txt", "original\n")
-        write(self.tmp / "skill" / "evals" / "tasks" / "t" / "task.json", json.dumps({"prompt": "p", "checks": [{"type": "exists", "path": "x"}]}))
-        self.task = rte.Task("skill", self.tmp / "skill", self.tmp / "skill" / "evals" / "tasks" / "t")
+        write(self.tmp / "tasks" / "t" / "fixture" / "keep.txt", "original\n")
+        write(self.tmp / "tasks" / "t" / "task.json", json.dumps({"prompt": "p", "checks": [{"type": "exists", "path": "x"}]}))
+        self.task = rte.Task("skill", self.tmp / "skill", self.tmp / "tasks" / "t")
         self.work = self.tmp / "work"
         write(self.work / "keep.txt", "original\n")
         write(self.work / "m.py", "def half(x):\n    return x / 2\n")
@@ -190,7 +190,7 @@ class EndToEnd(unittest.TestCase):
             shutil.copyfile(str(HERE / name), str(self.root / "scripts" / name))
         shutil.copyfile(str(REPO / "PRINCIPLES.md"), str(self.root / "PRINCIPLES.md"))
         write(self.root / "category" / "demo" / "SKILL.md", SKILL_MD)
-        task = self.root / "category" / "demo" / "evals" / "tasks" / "answer"
+        task = self.root / "scripts" / "task-evals" / "demo" / "answer"
         write(task / "task.json", json.dumps({"prompt": "Work only inside this folder. Write answer.txt.", "timeout": 60,
                                               "checks": [{"type": "contains", "path": "answer.txt", "pattern": "with the skill"}]}))
         write(task / "fixture" / "README.md", "# fixture\n")
@@ -221,7 +221,7 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("1 task(s) failed with the skill", out)
 
     def test_a_baseline_that_also_passes_is_reported_as_no_difference(self):
-        easy = self.root / "category" / "demo" / "evals" / "tasks" / "easy"
+        easy = self.root / "scripts" / "task-evals" / "demo" / "easy"
         write(easy / "task.json", json.dumps({"prompt": "Work only inside this folder.", "checks": [{"type": "exists", "path": "README.md"}]}))
         write(easy / "fixture" / "README.md", "# fixture\n")
         code, out, err = run(*self.args, "--previous", str(self.tmp / "none.json"))
@@ -254,7 +254,7 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("REGRESSION demo/answer (with)", out)
 
     def test_a_rerun_of_one_task_or_one_mode_keeps_the_rest_of_latest(self):
-        easy = self.root / "category" / "demo" / "evals" / "tasks" / "easy"
+        easy = self.root / "scripts" / "task-evals" / "demo" / "easy"
         write(easy / "task.json", json.dumps({"prompt": "Work only inside this folder.", "checks": [{"type": "exists", "path": "README.md"}]}))
         write(easy / "fixture" / "README.md", "# fixture\n")
         self.assertEqual(run(*self.args)[0], 0)
@@ -264,28 +264,11 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(sorted(latest["demo/easy"]), ["with", "without"])
         self.assertEqual((latest["demo/answer"]["with"]["passed"], latest["demo/answer"]["without"]["passed"]), (True, False))
 
-    def test_the_agent_never_finds_tasks_checks_or_solutions_in_the_installed_skill(self):
-        # an installer that copies the whole skill folder, as install.py did before it left evals/tasks out
-        write(self.root / "scripts" / "install.py", (
-            "import shutil, sys\nfrom pathlib import Path\n"
-            "project, skill = Path(sys.argv[2]), sys.argv[sys.argv.index('--select') + 1]\n"
-            "shutil.copytree(str(Path(__file__).resolve().parent.parent / 'category' / skill), str(project / '.agents' / 'skills' / skill))\n"
-        ))
-        spy = self.tmp / "spy_agent.py"
-        seen = self.tmp / "seen.txt"
-        write(spy, (
-            "import os, sys\n"
-            "skill = sys.argv[sys.argv.index('--skill') + 1]\n"
-            "found = [os.path.join(d, f) for d, _, fs in os.walk(skill) for f in fs]\n"
-            f"open({str(seen)!r}, 'w', encoding='utf-8').write('\\n'.join(found))\n"
-            "open('answer.txt', 'w', encoding='utf-8').write('with the skill\\n')\n"
-        ))
-        code, out, err = run("--root", str(self.root), "--agent-cmd", f"{PY} {posix(spy)} {{prompt}}", "--mode", "with", "--out", str(self.tmp / "r.json"))
-        self.assertEqual(code, 0, out + err)
-        listing = seen.read_text(encoding="utf-8")
-        self.assertIn("SKILL.md", listing)
-        for leaked in ("solution", "task.json", "evals"):
-            self.assertNotIn(leaked, listing)
+    def test_a_task_folder_that_names_no_skill_is_an_error_not_a_skipped_task(self):
+        write(self.root / "scripts" / "task-evals" / "renamed" / "t" / "task.json", "{}")
+        code, _, err = run("--self-test", "--root", str(self.root))
+        self.assertEqual(code, 2)
+        self.assertIn("no skill named 'renamed'", err)
 
     def test_an_agent_past_its_time_limit_is_stopped_with_its_children_and_the_result_is_still_written(self):
         slow = self.tmp / "slow_agent.py"

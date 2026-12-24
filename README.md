@@ -7,12 +7,17 @@
 ## 繁體中文
 可攜、通用的代理 skill（Agent Skills 規格），依用途分成頂層類別資料夾。專案細節不寫在 skill 裡，由使用專案的 `AGENTS.md` 與 `.agents/adapters/<skill>/adapter.md` 提供。
 
-- `PRINCIPLES.md`：全 repo 共用的原則，設計與開發皆適用（安裝時複製到各 skill 的 `references/PRINCIPLES.md`）
+- `PRINCIPLES.md`：全 repo 共用的原則，設計與開發皆適用（各 skill 的 `references/PRINCIPLES.md` 是它的副本）
 - `design/`（一般設計）、`design/game/`（遊戲設計）、`development/`（軟體開發）：每個技能做什麼、何時用，見文末「技能導覽 / Skill guide」
 
 安裝、驗證、更新、移除：請代理依 [INSTALL.md](INSTALL.md) 執行（也可直接用 `python scripts/install.py`）。參與貢獻見 [CONTRIBUTING.md](CONTRIBUTING.md)，撰寫規則見 [AGENTS.md](AGENTS.md)；檢查：`python scripts/run_checks.py`。
 
 ### 快速開始
+想先試用一個技能（需要 Node.js，在專案資料夾執行）：
+```sh
+npx skills add YuDiHsu/dugout-skills --skill <技能名稱>
+```
+正式專案請用安裝程式：它會釘選版本、管理 hook 腳本的副本，並能用 `verify` 檢查是否被改動。
 ```sh
 git clone https://github.com/YuDiHsu/dugout-skills.git <REPO>
 python <REPO>/scripts/install.py project <專案路徑>
@@ -41,12 +46,17 @@ MIT，見 [LICENSE](LICENSE)。
 ## English
 Portable, generic skills for coding agents (Agent Skills specification), grouped in top-level category folders. Skills carry no project facts; the using project supplies them through its `AGENTS.md` and `.agents/adapters/<skill>/adapter.md`.
 
-- `PRINCIPLES.md`: repository-wide principles for design and development work (the installer copies it into each skill as `references/PRINCIPLES.md`)
+- `PRINCIPLES.md`: repository-wide principles for design and development work (each skill carries a copy as `references/PRINCIPLES.md`)
 - `design/` (general design), `design/game/` (game design), `development/` (software development): what each skill does and when to use it is in "技能導覽 / Skill guide" at the end
 
 Install, verify, update and uninstall: an agent follows [INSTALL.md](INSTALL.md) (or runs `python scripts/install.py`). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md); authoring rules: [AGENTS.md](AGENTS.md); check with `python scripts/run_checks.py`.
 
 ### Getting started
+To try one skill (needs Node.js; run it in the project folder):
+```sh
+npx skills add YuDiHsu/dugout-skills --skill <skill name>
+```
+For a project you keep, use the installer: it pins the version, manages the copies of hook scripts and can `verify` that nothing was changed.
 ```sh
 git clone https://github.com/YuDiHsu/dugout-skills.git <REPO>
 python <REPO>/scripts/install.py project <project path>
