@@ -49,7 +49,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 ## Hard rules for omp subagents
 omp's task subagents drop every context file named `AGENTS.md` but still receive the generated `.omp/RULES.md`. AGENTS.md stays the only hand-written source.
 - Mark a line only when it is a hard boundary a subagent must obey without reading anything else: a forbidden action, a shared or external system to leave alone, a commit or push rule. Background, commands and procedures stay unmarked; the file rides on every request, so keep it to a few lines.
-- Wrap the marked lines in `<!-- hard-rules:start -->` ... `<!-- hard-rules:end -->`, build with `scripts/compile_rules.py build AGENTS.md` (tests: `scripts/test_compile_rules.py`), run `check` in a pre-commit hook and commit the generated file (`check` exits 1 when it is missing, stale or hand-edited).
+- Wrap the marked lines in `<!-- hard-rules:start -->` ... `<!-- hard-rules:end -->`, build with `scripts/compile_rules.py build AGENTS.md` (tests: `scripts/test_compile_rules.py`), run `check` in a pre-commit hook and commit the generated file (`check` exits 1 when it is missing, stale or hand-edited). The installer can vendor the script into the project's hook folder (`vendor.json`, `--vendor-dest`); never edit the copy.
 - Marker details, exit codes, the hook entry and the nested-`.omp/` pitfall: read [omp-hard-rules](references/omp-hard-rules.md) before building or wiring the file.
 
 ## Claude Code

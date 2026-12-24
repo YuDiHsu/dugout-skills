@@ -10,6 +10,7 @@ Copy to `.agents/adapters/keeping-docs-consistent/adapter.md` in the project and
 
 ## Commands
 - Lint: `<python <skill>/scripts/lint_docs.py --rules <rules file>>`.
+- Folder of the vendored `docs_impact.py` and `lint_docs.py` (never edited by hand): `<folder given as --vendor-dest keeping-docs-consistent=<folder>, or none>`.
 - Checks that guard mirrors: `<test or generator commands>`.
 
 ## Routing table

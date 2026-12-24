@@ -4,6 +4,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-24
+
+### Added
+- keeping-docs-consistent, maintaining-changelog-roadmap, writing-agents-md: a `vendor.json` lists the scripts a project's commit hooks call (`docs_impact.py`, `lint_docs.py`, `check_changelog.py`, `compile_rules.py`), so `install.py project --vendor-dest` can keep the project's copies identical to the pinned version and `verify` reports an edited or outdated one. Without `--vendor-dest` nothing is copied and the install works as before.
+
 ## [0.8.4] - 2026-12-21
 
 ### Changed
@@ -244,7 +249,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.8.4...HEAD
+[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.8.5...HEAD
+[0.8.5]: https://github.com/YuDiHsu/package-skills/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/YuDiHsu/package-skills/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.8.3
 [0.8.2]: https://github.com/YuDiHsu/package-skills/compare/v0.8.1...v0.8.2

@@ -1,0 +1,6 @@
+{
+  "files": [
+    "scripts/docs_impact.py",
+    "scripts/lint_docs.py"
+  ]
+}
