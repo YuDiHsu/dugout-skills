@@ -95,7 +95,10 @@ def main(argv: list[str] | None = None) -> int:
     watch = Watch(write)  # one answer, from here or from the clock
     watch.start()
     outcome = run(a.event, payload, dict(os.environ), root, (a.adapter or project_adapter(root)).resolve(), _HERE.parent, a.log, watch)
-    sys.stdout.flush()
+    try:
+        sys.stdout.flush()  # what a project hook printed; losing it must not lose the answer
+    except (OSError, ValueError):
+        pass
     watch.answer(outcome)
     if any(t.name == MODEL_THREAD and t.is_alive() for t in threading.enumerate()):
         os._exit(outcome.code)  # an abandoned model call may hold a pipe: do not wait for it on the way out

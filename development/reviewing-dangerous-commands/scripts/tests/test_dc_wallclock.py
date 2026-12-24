@@ -17,6 +17,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from dc_claudelib import ASK_CMD, BLOCK_CMD, JUDGE_CMD, HOOK, HookCase
 from dc_testlib import DEMO, SCRIPTS, adapter_with
@@ -152,6 +153,28 @@ class WallClockTests(HookCase):
         watch.answer(refused)
         watch.expire()
         self.assertEqual(written, [refused])
+
+    def test_an_answer_that_cannot_be_written_ends_with_exit_2(self) -> None:
+        def broken(outcome: Any) -> None:
+            raise OSError("closed")
+
+        for emit in (lambda watch: watch.answer(cc.answer("deny", "no")), lambda watch: watch.expire()):
+            ended: list[int] = []
+            emit(cc.Watch(broken, ended.append))
+            self.assertEqual(ended, [2])
+
+    def test_time_that_runs_out_before_the_adapter_is_read_asks(self) -> None:
+        outcomes: list[Any] = []
+        watch = cc.Watch(outcomes.append, lambda code: None)
+        adapter = self.root / ".agents" / "adapters" / "reviewing-dangerous-commands" / "adapter.md"
+
+        def slow(path: Path) -> Any:
+            watch.expire()  # the clock runs out while the adapter is read
+            raise cc.AdapterError("late")
+
+        with mock.patch.object(cc, "load_adapter", slow):
+            cc.run("pre", self.payload(BLOCK_CMD), {}, self.root, adapter, SCRIPTS.parent, watch=watch)
+        self.assertEqual(outcomes[0].output["hookSpecificOutput"]["permissionDecision"], "ask")
 
     def test_a_block_is_known_as_soon_as_it_is_found(self) -> None:
         outcomes: list[Any] = []

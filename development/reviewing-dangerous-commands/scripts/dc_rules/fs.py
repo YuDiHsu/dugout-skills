@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .core import Finding, base, verb_obj
+from .core import Finding, RANK, base, verb_obj
 from .shell import ABS_RE, COMMAND_PREFIXES
 
 
@@ -23,28 +23,6 @@ CACHE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hy
 def _inside(path: str, folder: str) -> bool:
     p, f = os.path.normcase(os.path.normpath(path)), os.path.normcase(os.path.normpath(folder))
     return p == f or p.startswith(f.rstrip(os.sep) + os.sep)
-
-
-def _folder_scope(p: str, full: str, root: Path) -> tuple[str, str, bool] | None:
-    """("delete", "folder F") for a target strictly inside a folder F that is strictly inside the home folder, apart
-    from the project: what the owner may approve for a while. No folder that starts with a dot (keys, settings,
-    repositories) and no application data."""
-    if any(c in p for c in "\"'{}$%`") or ".." in p.replace("\\", "/").split("/"):
-        return None
-    folder, name = os.path.split(full)
-    if not name or name.startswith(".") or re.search(r"[*?\[]", folder) or os.path.islink(full):
-        return None
-    try:
-        home, real = os.path.realpath(str(Path.home())), os.path.realpath(folder)
-        project = os.path.realpath(str(root))
-    except (OSError, ValueError, RuntimeError, KeyError):
-        return None
-    if real == home or not _inside(real, home) or _inside(real, project) or _inside(project, os.path.realpath(full)):
-        return None
-    parts = Path(os.path.relpath(real, home)).parts
-    if any(x.startswith(".") or x.lower() in ("appdata", "library") for x in parts):
-        return None
-    return ("delete", f"folder {Path(real).as_posix()}", False)
 
 
 # words and calls that make a link: after one, `..` may not lead where the text says
@@ -103,32 +81,36 @@ def _past_a_name(p: str) -> bool:
 
 
 def path_finding(p: str, ad: dict[str, Any], root: Path, cwd: str | None, label: str, links: bool = False) -> Finding | None:
-    """The rules for deleting p, read with `.`, `..` and doubled slashes resolved. `cwd` is the folder relative paths
-    are read from (the project root until a cd moves it); None is unknown. `links`: the call creates a link, so a
-    `..` after a name may lead elsewhere and the path is judged at least."""
-    norm, above_home = normalised(p)
+    """The rules for deleting p, read as written and with `.`, `..` and doubled slashes resolved; the stricter answer
+    holds, so resolving never lowers one. `cwd` is the folder relative paths are read from (the project root until a cd
+    moves it); None is unknown. `links`: the call makes a link, so a `..` after a name may lead elsewhere and the path
+    is judged at least."""
     as_written = p.replace("\\", "/")
-    # what the finding says and its object name: the path as written, or what `..` makes of it
-    real = norm if ".." in as_written.split("/") and norm != as_written else p
-    shown = p if real is p else f"{p}, that is {norm}"
-    f = _rules_of(p, norm, above_home, real, shown, ad, root, cwd, label)
-    if links and (f is None or f.decision == "judge") and _past_a_name(p):
+    found = _rules_of(as_written, False, p, p, ad, root, cwd, label)
+    norm, above_home = normalised(p)
+    if above_home or norm != as_written:
+        # `..` names another path than the text does: the finding and its object say which
+        climbs = ".." in as_written.split("/")
+        read = _rules_of(norm, above_home, norm if climbs else p, f"{p}, that is {norm}" if climbs else p, ad, root, cwd, label)
+        if read and (found is None or RANK[read.decision] >= RANK[found.decision]):
+            found = read
+    if links and (found is None or found.decision == "judge") and _past_a_name(p):
         return Finding("judge", "fs-link", f"{label} of {p}: the call creates a link, so `..` may lead elsewhere", p)
-    return f
+    return found
 
 
-def _rules_of(p: str, norm: str, above_home: bool, real: str, shown: str, ad: dict[str, Any], root: Path, cwd: str | None, label: str) -> Finding | None:
+def _rules_of(norm: str, above_home: bool, name: str, shown: str, ad: dict[str, Any], root: Path, cwd: str | None, label: str) -> Finding | None:
+    """The rules for one reading `norm` of a path; `name` is what a finding's object calls it, `shown` its reason."""
     low = norm.lower().rstrip("/") or "/"
     if above_home or low in ("/", "/*") or HOME_RE.fullmatch(low) or re.fullmatch(r"[a-z]:(?:/\*)?", low):
-        return Finding("block", "fs-root", f"{label} removes the file-system root or the home folder ({shown})", p)
+        return Finding("block", "fs-root", f"{label} removes the file-system root or the home folder ({shown})", name)
     if re.search(r"[$%`]", norm):
-        return Finding("judge", "fs-variable", f"{label} of a path built from variables ({p})", p)
+        return Finding("judge", "fs-variable", f"{label} of a path built from variables ({shown})", name)
     if norm.startswith("~"):
-        scope = _folder_scope(p, os.path.normpath(os.path.expanduser(norm)), root) if norm.startswith("~/") else None
-        return Finding("ask", "fs-outside", f"{label} in the home folder, outside the project ({shown})", verb_obj("delete", real), scope=scope)
+        return Finding("ask", "fs-outside", f"{label} in the home folder, outside the project ({shown})", verb_obj("delete", name))
     absolute = bool(ABS_RE.match(norm))
     if not absolute and cwd is None:
-        return Finding("judge", "fs-after-cd", f"{label} of {p} after changing folder", p)
+        return Finding("judge", "fs-after-cd", f"{label} of {shown} after changing folder", name)
     folder = cwd or str(root)  # only a relative path reads it, and that case has a known folder
     full = os.path.normpath(norm if absolute else os.path.join(folder, norm))
     if not _inside(full, str(root)):
@@ -136,13 +118,13 @@ def _rules_of(p: str, norm: str, above_home: bool, real: str, shown: str, ad: di
             return None
         if not absolute and not _inside(folder, str(root)):
             where = Path(full).as_posix()  # a relative word means nothing once the folder moved: name the real path
-            return Finding("ask", "fs-outside", f"{label} outside the project folder ({p} in {Path(folder).as_posix()}, that is {where})", verb_obj("delete", where), scope=_folder_scope(p, full, root))
-        return Finding("ask", "fs-outside", f"{label} outside the project folder ({shown})", verb_obj("delete", real), scope=_folder_scope(p, full, root))
+            return Finding("ask", "fs-outside", f"{label} outside the project folder ({name} in {Path(folder).as_posix()}, that is {where})", verb_obj("delete", where))
+        return Finding("ask", "fs-outside", f"{label} outside the project folder ({shown})", verb_obj("delete", name))
     rel = Path(os.path.relpath(full, str(root))).as_posix()
     if rel in (".", "*", ".*") or rel.startswith("*"):
-        return Finding("ask", "fs-project", f"{label} of the whole project folder ({shown})", verb_obj("delete", real))
+        return Finding("ask", "fs-project", f"{label} of the whole project folder ({shown})", verb_obj("delete", name))
     if rel == ".git" or rel.startswith(".git/"):
-        return Finding("ask", "fs-git", f"{label} of the repository's .git folder", verb_obj("delete", p))
+        return Finding("ask", "fs-git", f"{label} of the repository's .git folder", verb_obj("delete", name))
     for pat in ad["filesystem"]["protected_paths"]:
         pat = pat.replace("\\", "/").strip("/")
         if fnmatch.fnmatchcase(rel, pat) or rel.startswith(pat.rstrip("/*") + "/") or pat.startswith(rel + "/"):
@@ -157,14 +139,12 @@ def _rules_of(p: str, norm: str, above_home: bool, real: str, shown: str, ad: di
     return Finding("judge", "fs-project-delete", f"{label} inside the project folder ({shown}); recoverable only if git or a rebuild has it", rel)
 
 
-def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None, words: list[str | None] | None = None, links: bool = False) -> list[Finding]:
-    """`words` is target_words of the text toks came from: redirections are not targets."""
+def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None, links: bool = False) -> list[Finding]:
     out: list[Finding] = []
     for i, t in enumerate(toks):
         b = base(t)
         rest = toks[i + 1 :]
-        args = rest if words is None else words[i + 1 :]  # aligned with rest, None for a redirection
-        targets: list[str | None] = []
+        targets: list[str] = []
         if i > 0 and base(toks[i - 1]) not in COMMAND_PREFIXES:
             continue  # an argument of another command, such as the `rm` of `aws s3 rm`
         if b in ("rm", "remove-item", "ri", "rd", "rmdir", "del", "erase"):
@@ -177,23 +157,23 @@ def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None, words: 
             while j < len(rest):
                 x = rest[j]
                 if x.lower() in ("-path", "-literalpath") and j + 1 < len(rest):
-                    targets.append(args[j + 1])
+                    targets.append(rest[j + 1])
                     j += 2
                 elif x.lower() in PS_VALUE_FLAGS:
                     j += 2
                 elif x.startswith("-") or x.lower() in ("/s", "/q"):
                     j += 1
                 else:
-                    targets.append(args[j])
+                    targets.append(x)
                     j += 1
             label = f"{b} recursive delete"
         elif b == "find" and "-delete" in rest:
-            targets = [a for a in args[: next((k for k, x in enumerate(rest) if x.startswith("-")), len(rest))] if a is not None] or ["."]
+            targets = rest[: next((k for k, x in enumerate(rest) if x.startswith("-")), len(rest))] or ["."]
             label = "find -delete"
         else:
             continue
         for p in targets:
-            f = None if p is None else path_finding(p, ad, root, cwd, label, links)
+            f = path_finding(p, ad, root, cwd, label, links)
             if f:
                 out.append(f)
         break

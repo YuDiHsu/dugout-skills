@@ -46,7 +46,7 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
 
 ## Project hook and grants (optional, in the json block above)
 - `hook`: a Python file, path relative to the project root, with `review(tool, text, **context)` returning an iterable of `{"decision": "judge|ask|block", "rule": "<kebab-id>", "why": "<reason>", "obj": "<object>"}` for project facts the generic rules cannot know (a live object list, a maintenance window). A hook can only raise a decision. `check-adapter` reports a missing file.
-- `grants.ttl_minutes`: how many minutes the owner's Yes for one rule and object, or for a scope they pick in the dialog, is remembered; 0 (the default) is off. Ask the owner before setting it above 0. A rule may add `"scope_grant": true` (`ask` or `judge` only) so the owner can approve it for a scope.
+- `grants.ttl_minutes`: how many minutes the owner's Yes for one rule and object is remembered; 0 (the default) is off. Ask the owner before setting it above 0.
 
 - `owner_dialog.timeout_minutes`: how long the owner's dialog waits (1 to 1440, default 60). No answer in that time blocks the call as pending, never as a refusal, and queues it.
 - `owner_dialog.language`: the language the owner reads, a BCP 47 tag (default `en`). Fixed labels exist for `en` and `zh-TW` (others get English labels). Any other value than `en` turns the model explanation on. Display only; what the agent is told stays English. After upgrading the pinned skill, copy the extension again and regenerate the judge rule.

@@ -25,8 +25,6 @@
  "ai_unavailable": "（無法取得 AI 說明。）",
  "defer": "暫緩，等我回來",
  "yes": "執行這一次",
- "yes_scope": "執行，{minutes} 分鐘內同類不再問",
- "scope_row": "同類範圍：{scope}",
  "no": "拒絕",
  "approve_all": "全部核可",
  "choose": "逐一決定",

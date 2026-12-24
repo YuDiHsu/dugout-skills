@@ -87,8 +87,7 @@ class ExtensionTests(unittest.TestCase):
         The owner's answers: "yes" (true or false), "answer" ("defer", "none" = Esc, "hang" = nobody answers,
         "throw" = the dialog fails), "batch" for the batch dialog ("all", "choose", "defer", "esc", "hang") and
         "each" (a list of "approve"|"reject"|"defer") for choosing one by one. "ui": false is a session without
-        dialogs; "child": true runs the case in a second session of the same extension (its own factory call), "sub": true
-        in the main one as a subagent. "scope": true picks the answer after Yes (the wider one, when it is offered).
+        dialogs; "child": true runs the case in a second session of the same extension (its own factory call).
         {"event": "context", "messages": [...]} is what omp hands the extension before a model request. The answers
         are picked by their place in the dialog, so they work in every language. "model" is what the explanation's
         fake model does when this case asks it: an object or a string is its answer, "hang" never answers, anything
@@ -113,7 +112,7 @@ class ExtensionTests(unittest.TestCase):
             "  if (starts(options, ...choose1)) return c.batch === 'all' ? starts(options, 'Approve all', '\u5168\u90e8\u6838\u53ef') : c.batch === 'choose' ? starts(options, ...choose1) : c.batch === 'esc' ? undefined : options[0];"
             "  if (['Approve this call', '\u6838\u53ef'].includes(options[1])) return options[{ approve: 1, reject: 2 }[(c.each || []).shift()] || 0];"
             "  if (c.answer === 'defer') return options[0]; if (c.answer === 'none') return undefined;"
-            "  if (c.scope) return options[2]; return c.yes ? options[1] : options[options.length - 1]; };"
+            "  return c.yes ? options[1] : options[2]; };"
             "for (const c of JSON.parse(readFileSync(0, 'utf8'))) {"
             "  const root = process.env.DR_ROOT; cur = c;"
             "  if (c.write) { mkdirSync(dirname(join(root, c.write.file)), { recursive: true }); writeFileSync(join(root, c.write.file), c.write.text); out.push(null); continue; }"
@@ -125,7 +124,7 @@ class ExtensionTests(unittest.TestCase):
             "      if (c.answer === 'throw' && !batch) return Promise.reject(new Error('no terminal'));"
             "      if ((c.answer === 'hang' && !batch) || (c.batch === 'hang' && batch)) return new Promise((resolve) => opts.signal.addEventListener('abort', () => { dismissed.push(c.id); resolve(undefined); }));"  # nobody answers
             "      return Promise.resolve(answer(c, options)); }, notify: (m) => notices.push(m) },"
-            "    agent: { kind: c.child || c.sub ? 'sub' : 'main', name: 'test' }, sessionManager: { getSessionId: () => (c.child ? 's2' : 's1') } };"
+            "    agent: { kind: c.child ? 'sub' : 'main', name: 'test' }, sessionManager: { getSessionId: () => (c.child ? 's2' : 's1') } };"
             "  const h = c.child ? child : main;"
             "  if (c.event) { await h[c.event]({ source: 'interactive', text: 'go on', messages: c.messages }, ctx); out.push(null); continue; }"
             "  out.push((await h.tool_call({ toolName: c.tool, toolCallId: c.id, input: c.input }, ctx)) ?? null);"
@@ -983,44 +982,6 @@ class ExtensionTests(unittest.TestCase):
         self.assertTrue(out[2]["block"])
         stored = json.loads((self.tmp / dc.GRANTS_REL).read_text(encoding="utf-8"))["grants"]
         self.assertEqual([(g["rule"], g["obj"], g["session"]) for g in stored], [("vec-drop-ask", "job_submit.py jobs/indexer.yaml -- vec-drop", "s1")])
-
-    def test_the_owner_can_widen_a_yes_to_its_scope_until_a_no(self) -> None:
-        self.use({"grants": {"ttl_minutes": 120}})
-        write = "aws s3 cp r.csv s3://elsewhere/in/{}.csv".format
-        remove = "aws s3 rm s3://elsewhere/in/{}.csv".format
-        out = self.run_ext([
-            {"id": "1", "tool": "bash", "input": {"command": write("a")}, "scope": True},
-            {"id": "2", "tool": "bash", "input": {"command": write("b")}},  # covered: no dialog
-            {"id": "3", "tool": "bash", "input": {"command": remove("a")}, "yes": True},  # another action: asked, this once
-            {"id": "4", "tool": "bash", "input": {"command": remove("b")}, "yes": True},  # "once" left no scope
-            {"id": "5", "tool": "bash", "input": {"command": f"{write('c')} && {remove('c')}"}, "yes": False},  # No ends the write scope
-            {"id": "6", "tool": "bash", "input": {"command": write("d")}, "yes": False},
-        ])
-        self.assertEqual(out[0], {"input": {"command": f"# {dc.APPROVED}\n{write('a')}"}})
-        self.assertEqual(out[1], {"input": {"command": f"# {dc.APPROVED}\n{write('b')}"}})
-        self.assertIn("input", out[2])
-        self.assertTrue(out[4]["block"] and out[5]["block"])
-        asked = [d for d in self.dialogs if not d["batch"]]
-        self.assertEqual([d["id"] for d in asked], ["1", "3", "4", "5", "6"])
-        self.assertEqual(asked[0]["options"], ["Defer, wait for me", "Yes, run it this once", "Yes, and do not ask about this scope for 120 minutes", "No, refuse it"])
-        self.assertIn("Same scope: write in bucket elsewhere", asked[0]["message"])
-        log = (self.tmp / dc.LOG_REL).read_text(encoding="utf-8")
-        self.assertIn('"event": "grant-revoked"', log)
-        self.assertIn("scope storage-foreign-write: write in bucket elsewhere", log)
-
-    def test_the_wider_answer_is_for_the_main_session_and_in_its_language(self) -> None:
-        self.use({"grants": {"ttl_minutes": 30}, "owner_dialog": {"language": "zh-TW", "explain": False}})
-        cmd = "aws s3 rm s3://elsewhere/in/a.csv"
-        out = self.run_ext([
-            {"id": "1", "tool": "bash", "input": {"command": cmd}, "sub": True, "answer": "defer"},
-            {"id": "2", "tool": "bash", "input": {"command": cmd}, "answer": "defer"},
-            {"id": "3", "tool": "bash", "input": {"command": "git push --mirror"}, "answer": "defer"},
-        ])
-        self.assertTrue(all(r["block"] for r in out))
-        options = {d["id"]: d["options"] for d in self.dialogs if not d["batch"]}
-        self.assertEqual(options["2"], ["暫緩，等我回來", "執行這一次", "執行，30 分鐘內同類不再問", "拒絕"])
-        self.assertEqual([len(options[i]) for i in ("1", "3")], [3, 3])
-        self.assertIn("同類範圍：delete in bucket elsewhere", next(d["message"] for d in self.dialogs if d["id"] == "2"))
 
     def test_without_a_grant_ttl_the_yes_is_not_remembered(self) -> None:
         out = self.run_ext([

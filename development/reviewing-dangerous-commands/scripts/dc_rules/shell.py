@@ -235,35 +235,9 @@ def without_redirects(raws: list[str]) -> list[str]:
     return out
 
 
-# a redirection written against the word before it (`x>log`, `x>>log`, `x<in`)
-ATTACHED_REDIRECT_RE = re.compile(r"([^<>\"']+?)&?[<>]+[&|]?(.*)", re.S)
-
-
-def target_words(s: str) -> list[str | None]:
-    """For each word of `tokenize(s)`, what it is as a target: None for a redirection or what it points to, the part
-    in front of a redirection written against it, else the word. One that runs a substitution stays a word."""
-    out: list[str | None] = []
-    skip = False
-    for m in TOK_RE.finditer(s):
-        raw = m.group()
-        found = tokenize(raw)
-        if not found:
-            continue
-        word: str | None = found[0]
-        runs = "$(" in raw or "`" in raw
-        if skip:
-            skip = False
-            word = word if runs else None
-        elif not _quoted(raw) and not runs:
-            whole = REDIRECT_WORD_RE.fullmatch(raw)
-            if whole:
-                word, skip = None, not whole.group(1)
-            else:
-                attached = ATTACHED_REDIRECT_RE.fullmatch(raw)
-                if attached:
-                    word, skip = attached.group(1), not attached.group(2)
-        out.append(word)
-    return out
+# The redirections that only silence a command, as the last words of a segment: each unquoted and after a blank that is
+# not escaped. Nothing else is taken from a delete's targets.
+QUIET_TAIL_RE = re.compile(r"(?:(?<!\\)[ \t]+(?:[12]?>/dev/null|&>/dev/null|2>&1))+[ \t]*\Z")
 
 
 def tokenize(s: str, argv: bool = False, keep_empty: bool = False) -> list[str]:

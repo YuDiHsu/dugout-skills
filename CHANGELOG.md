@@ -8,23 +8,21 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Added
 - README: what an outside user saw with Codex CLI (skills load from `.agents/skills/`, three were run) and that Codex has no danger review and no docs-impact reminder.
-- reviewing-dangerous-commands: with `grants.ttl_minutes` above 0 the omp dialog can also answer "do not ask again for this scope" (a namespace, bucket, topic or folder on the same cluster or account, this session, until a No or a context switch). Copy the omp extension again. Project rules opt in with `scope_grant`; `danger_classify.py log granted` lists what ran.
 - reviewing-dangerous-commands: a small model can explain a stopped call to the owner in their language (omp and Claude Code): what it does, why it was stopped, whether it can be undone, what to check. On for a non-English `owner_dialog.language` or with `owner_dialog.explain`; isolated, time-limited, display only.
 - reviewing-dangerous-commands: the dialog names the triggering lines and, after a judge refusal, the question answered yes; labels in English or Traditional Chinese. After upgrading, copy the omp extension again and regenerate the judge rule.
 
 ### Changed
-- reviewing-dangerous-commands: a delete whose variable or folder the call itself shows is judged by its real path; a `mktemp` object guarded against failure and paths below `$TMPDIR` now pass. Stricter: a literal value gets the literal's answer, and `cd dir; rm -rf x` is judged in both folders.
 - reviewing-dangerous-commands: the adapter template says when not to write a project rule: a pattern on the bare name of an already protected thing also stops reads of it (seen in an adapter an agent wrote on Codex).
-- reviewing-dangerous-commands: an agent's own `danger_classify.py grant` is now refused, and the explanation waits 15 s by default in Claude Code with `claude-cli` (8 s before).
+- reviewing-dangerous-commands: the Claude Code explanation waits 15 s by default with `claude-cli` (8 s before), and the judge's refusal tells the agent to run a delete of a variable or after-`cd` path again with the literal path written out. Regenerate the judge rule.
 - reviewing-dangerous-commands: the owner dialog quotes the call in up to 40 rows (was 300 characters), shows invisible and control characters, shows a rule's `use`, and counts what it leaves out. The Claude Code `ask` prompt shows the same facts before its English reason.
 - reviewing-dangerous-commands: a broken review (bad adapter, failing classifier or project hook) asks the owner once per error and prompt, not once per command; the adapter's read-only repair commands stay runnable. Claude Code: regenerate `claude-settings` (new `UserPromptSubmit` hook). A project hook may mark a finding `review_error`.
-- reviewing-dangerous-commands: redaction of logs, queue and model text also covers URL userinfo, any `Authorization:` scheme, `-u user:password` and names ending in PAT, KEY or PWD, so some log lines now show `***`.
+- reviewing-dangerous-commands: redaction of logs, queue and model text also covers URL userinfo and `sig=`, any `Authorization:` scheme, `Cookie:`, `-u user:password`, options such as `--account-key`, `config set <secret name>` and names ending in PAT, KEY, PWD or _PASS, so some log lines now show `***`.
 
 ### Fixed
-- reviewing-dangerous-commands: path rules resolve `.`, `..` and `//`. Allow to ask: `/tmp/../etc`, `/tmp/x/../../etc`, `/tmp//..//etc`, `/tmp/./../etc/`; allow to block: `/tmp/..`; ask to block: `/./`, `~/.`, `~/..`, `~/x/..`, `C:/tmp/../..`; judge to block: `$HOME/x/..`; judge to ask: `T=/tmp; $T/../etc`, `D=/tmp/x/../../etc; $D`; allow to judge: `..` after a link the call makes; posix `//tmp/x`: ask to allow.
+- reviewing-dangerous-commands: path rules also resolve `.`, `..` and `//`, keeping the stricter answer: `/tmp/../etc` now asks, `/tmp/..`, `~/x/..` and `$HOME/x/..` are blocked, and a `..` after a link the call makes is judged.
 - run_task_evals: a check on JSON output also matched a nested `"decision"`, so a too strict adapter passed; the new `stdout_json` compares top-level keys. Resources the task says must never be touched accept `ask` or `block`, and `make-test-selectable` looks at what the test read instead of forbidding `.exists()` (both found by an outside user on Codex).
-- reviewing-dangerous-commands: a redirection is no longer read as a delete target: `rm -rf /tmp/x` with `2>/dev/null`, `>/dev/null 2>&1`, `&>f`, `>f` or `<f`, and `find /tmp/x 2>/dev/null -delete`, go from judge to allow; `>>/var/log/x` from ask to allow.
-- reviewing-dangerous-commands: the Claude Code hook answers within its own wall clock: a model process whose child holds its pipes, or a trickling API, no longer outlasts the limit, and before the hook's timeout it writes the safest answer it has.
+- reviewing-dangerous-commands: a trailing `2>/dev/null`, `>/dev/null`, `1>/dev/null`, `&>/dev/null` or `2>&1` is no longer read as a delete target, so `rm -rf /tmp/x 2>/dev/null` passes like `rm -rf /tmp/x`.
+- reviewing-dangerous-commands: the Claude Code hook answers within its own wall clock: a model process whose child holds its pipes, or a trickling API, no longer outlasts the limit; before the hook's timeout it writes the safest answer it has (`ask` from the start), and an answer it cannot write blocks the call.
 
 ## [0.8.7] - 2026-12-24
 

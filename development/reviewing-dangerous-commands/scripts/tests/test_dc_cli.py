@@ -101,6 +101,16 @@ class CliTests(unittest.TestCase):
             ("DBPWD=Zx9pw make", "Zx9pw"),
             ("az storage x --connection-string AccountKey=Zx9key==;", "Zx9key"),
             ('echo \'{"private_key": "Zx9key"}\'', "Zx9key"),
+            ("az storage blob list --account-key Zx9key", "Zx9key"),
+            ("az ad sp create --client-secret 'Zx9 secret'", "Zx9 secret"),
+            ("os.environ['OPENAI_API_KEY'] = 'Zx9key'", "Zx9key"),
+            ('process.env["SERVICE_KEY"] = "Zx9key"', "Zx9key"),
+            ("aws configure set aws_secret_access_key Zx9sec", "Zx9sec"),
+            ("aws configure set profile.x.aws_session_token Zx9tok", "Zx9tok"),
+            ("DB_PASS=Zx9pw make", "Zx9pw"),
+            ("curl 'https://h/c/b?sv=1&sig=Zx9sig&se=2'", "Zx9sig"),
+            ("curl -H 'Cookie: session=Zx9ses; theme=Zx9two' u", "Zx9ses"),
+            ('curl -H "Set-Cookie: id=Zx9two" u', "Zx9two"),
         ):
             self.assertNotIn(secret, redact(text), text)
             self.assertIn("***", redact(text), text)
@@ -109,6 +119,7 @@ class CliTests(unittest.TestCase):
             "git push -u origin HEAD:refs/heads/x", "git clone ssh://git@github.com/o/r", "pip install git+https://github.com/o/r@v1.0",
             'curl -H "Authorization: Bearer $TOKEN" u', "PATH=/usr/bin:$PATH make", "compat=true monkey=banana", "ssh -o StrictHostKeyChecking=no h",
             "ssh --key=/etc/ssl/k.pem h", "KEY=$OTHER make", "oc get secret my-key -n ns", "cat ./keys/pat.txt",
+            "tool --account-key $KEY", "tool --ssh-key ~/.ssh/k", "aws configure set region eu-west-1", "BYPASS=1 make", "curl 'https://h/x?design=1'",
         ):
             self.assertEqual(redact(text), text)
         began = time.monotonic()

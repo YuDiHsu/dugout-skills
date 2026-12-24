@@ -109,13 +109,9 @@ def _rules(value: Any, errors: list[str]) -> list[dict[str, Any]]:
         if not isinstance(item, dict) or not all(isinstance(item.get(k), str) and item[k] for k in ("id", "pattern", "decision", "why")):
             errors.append(f"{where} needs string fields id, pattern, decision, why (use is optional)")
             continue
-        extra = sorted(set(item) - {"id", "pattern", "decision", "why", "use", "scope_grant"})
+        extra = sorted(set(item) - {"id", "pattern", "decision", "why", "use"})
         if extra:
             errors.append(f"{where}: unknown key(s) {', '.join(extra)}")
-        if "scope_grant" in item and not isinstance(item["scope_grant"], bool):
-            errors.append(f"{where}: scope_grant must be true or false")
-        elif item.get("scope_grant") and item["decision"] in ("allow", "block"):
-            errors.append(f"{where}: scope_grant is for an ask or judge rule, not {item['decision']!r}")
         if item["decision"] not in DECISIONS:
             errors.append(f"{where}: decision {item['decision']!r} is not one of {', '.join(DECISIONS)}")
         if item["id"] in seen:

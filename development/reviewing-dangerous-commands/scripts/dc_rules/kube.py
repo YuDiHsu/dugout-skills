@@ -5,7 +5,7 @@ from __future__ import annotations
 import fnmatch
 import re
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from .core import Finding, glob_any, verb_obj
 
@@ -166,34 +166,6 @@ def _manifest_scan(files: list[str], cwd: str | None) -> tuple[set[str], set[str
     return kinds, namespaces, True
 
 
-# what may be approved for one namespace for a while: verbs that change workloads there, never kinds that hold
-# credentials, data or access rights (which cluster and identity the call selects is part of the scope, grants.py)
-SCOPE_VERBS = frozenset(("apply", "create", "delete", "patch", "replace", "scale", "label", "annotate", "rollout", "set"))
-UNSCOPED_KINDS = frozenset(("secret", "persistentvolumeclaim", "persistentvolume", "serviceaccount", "role", "rolebinding", "cluster"))
-NAMESPACE_RE = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?")
-
-
-def _plain_namespace(ns: str | None) -> bool:
-    """One namespace that is not the cluster's own."""
-    return bool(ns) and NAMESPACE_RE.fullmatch(str(ns)) is not None and not str(ns).startswith(("kube-", "openshift"))
-
-
-def _namespace_scope(a: KubeArgs, args: list[str], vlabel: str, verb: str, kinds: set[str], targets: list[tuple[str | None, str | None]],
-                     protected: Callable[[str | None, str | None, str | None], dict[str, str] | None], cwd: str | None) -> tuple[str, str, bool] | None:
-    if a.all_ns or not _plain_namespace(a.ns) or verb not in SCOPE_VERBS:
-        return None
-    if a.files:
-        if any(x.split("=")[0] in ("-k", "--kustomize") for x in args):
-            return None
-        fkinds, fns, readable = _manifest_scan(a.files, cwd)
-        if not readable or fns - {a.ns}:
-            return None
-        kinds = kinds | fkinds
-    if any(k in UNSCOPED_KINDS or k in CLUSTER_KINDS for k in kinds) or any(protected(k, n, a.ns) for k, n in targets):
-        return None
-    return (vlabel, f"namespace {a.ns}", False)
-
-
 def kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None) -> list[Finding]:
     k8s = ad["kubernetes"]
     a = parse_kube(args)
@@ -266,8 +238,7 @@ def kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None) -> list
     if verb in KUBE_CLUSTER_VERBS or any(is_cluster(k) for k in kinds):
         return [Finding("ask", "k8s-cluster-write", f"{label} changes cluster-wide objects", ",".join(sorted(kinds)) or verb)]
     if not owned:
-        scope = _namespace_scope(a, args, vlabel, verb, kinds, targets, protected, cwd)
-        return [Finding("ask", "k8s-foreign-write", f"{label} in {where}, which this project does not own", where, scope=scope)]
+        return [Finding("ask", "k8s-foreign-write", f"{label} in {where}, which this project does not own", where)]
     for k, n in targets:
         p = protected(k, n, a.ns)
         if p:
@@ -326,7 +297,5 @@ def helm(args: list[str], ad: dict[str, Any]) -> list[Finding]:
     owned = ns is not None and not all_ns and glob_any(ad["kubernetes"]["owned_namespaces"], ns)
     where = f"namespace {ns}" if ns else "the current namespace (no -n)"
     if not owned:
-        runs_code = any(x.split("=")[0] == "--post-renderer" for x in args)
-        scoped = not all_ns and _plain_namespace(ns) and not runs_code and pos[0] in ("install", "upgrade", "rollback", "uninstall", "test")
-        return [Finding("ask", "helm-foreign-write", f"helm {pos[0]} in {where}, which this project does not own", where, scope=(f"helm {pos[0]}", where, False) if scoped else None)]
+        return [Finding("ask", "helm-foreign-write", f"helm {pos[0]} in {where}, which this project does not own", where)]
     return [Finding("judge", "helm-owned-write", f"helm {pos[0]} in owned {where}", where)]

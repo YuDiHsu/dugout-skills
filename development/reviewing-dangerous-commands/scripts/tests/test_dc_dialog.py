@@ -285,6 +285,12 @@ class ExplanationTests(unittest.TestCase):
                     self.assertLessEqual(spent + seconds + 15, limit - 5, (judge_seconds, spent))  # room to end a hung model and answer
 
 
+    def test_the_claude_hook_gives_the_cli_backend_longer_by_default(self) -> None:
+        for judge, wanted in (({"backend": "claude-cli"}, 15), ({"backend": "api", "model": "m"}, 8), ({"backend": "off"}, 8)):
+            self.assertEqual(cc.explain_seconds(adapter_with(owner_dialog=ZH["owner_dialog"], judge=judge), 0.0), wanted, judge)
+        self.assertEqual(cc.explain_seconds(adapter_with(owner_dialog={"explain": {"timeout_seconds": 4}}), 0.0), 4)
+
+
 class ClaudePromptTests(HookCase):
     adapter = {**DEMO, **ZH, "judge": {"backend": "api", "model": "claude-judge"}}
     ENV = {"ANTHROPIC_API_KEY": "k"}

@@ -29,8 +29,6 @@ PREFILTER = (
     r"|6333|qdrant|delete_collection|recreate_collection|collection_aliases|create_alias|delete_alias|collection_name\s*="
     r"|danger-review-grants"
     r"|^\s*%load\b"
-    # what changes the cluster or account of later calls, which ends the owner's scope grants
-    r"|KUBECONFIG|(?:AWS|CLOUDSDK|BOTO|HELM|KAFKA)_[A-Z_]+=|\bunset\s+(?:AWS|CLOUDSDK|BOTO|HELM|KAFKA)_|\bkubectx\b|\bkubens\b|update-kubeconfig|get-credentials"
 )
 JUDGE = (
     r"\b(?:kubectl|oc)\b" + DRY_RUN + r"[^\n]*?\s(?:delete|apply|create|replace|patch|edit|scale|set|rollout\s+(?:restart|undo|pause|resume)|label|annotate|expose|run"
@@ -158,6 +156,8 @@ def judge_rule(ad: dict[str, Any]) -> str:
         message = (
             f"danger-review (judge: {qid}): the judge model refused this call. Stop. If a supported command or a reversible way exists "
             f"(the reason or the adapter rule names it), use it; otherwise state the command, what it destroys and how it would be restored, and ask {ad['owner']}. "
+            "If the refused call deletes a path given by a variable or after `cd`, run the delete again on its own with the literal path written out (a literal path inside a temp or scratch folder passes): "
+            "that is not a way around the review, which then reads the real path and decides on it. Never do this with a path you cannot name. "
             "If the owner has authorised it, or it is needed, run the identical command once more unchanged: the reviewer then asks the owner in a dialog. "
             "Never add a danger-review line."
         )

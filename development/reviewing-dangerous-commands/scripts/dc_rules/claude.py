@@ -235,8 +235,8 @@ def broken_answer(owner: str, error: str) -> Outcome:
 class Watch:
     """The hook's own wall clock (claude_hook.py starts it). Whatever still runs `MARGIN` seconds before Claude Code would
     give up on the hook, it writes the most severe answer known by then and ends the process: a hang cannot turn into no
-    answer. One answer only is ever written. A regular expression that never returns holds the interpreter and with it
-    this clock; `onFailure: block` covers that."""
+    answer. One answer only is ever written, and one that cannot be written ends the process with exit 2, which blocks.
+    A regular expression that never returns holds the interpreter and with it this clock; `onFailure: block` covers that."""
 
     MARGIN = 5
 
@@ -251,17 +251,25 @@ class Watch:
     def limit(self, timeout: float) -> None:
         self.deadline = self._started + timeout - self.MARGIN
 
+    def _emit(self, outcome: Outcome) -> bool:
+        self._written = True
+        try:
+            self._write(outcome)
+        except BaseException:  # noqa: BLE001 - whatever failed, the answer did not get out
+            self._quit(2)
+            return False
+        return True
+
     def answer(self, outcome: Outcome) -> None:
         with self._lock:
             if not self._written:
-                self._written, self.known = True, outcome
-                self._write(outcome)
+                self.known = outcome
+                self._emit(outcome)
 
     def expire(self) -> None:
         with self._lock:
-            if not self._written:
-                self._written = True
-                self._write(self.known)
+            if not self._written and not self._emit(self.known):
+                return
             self._quit(self.known.code)
 
     def start(self) -> None:
@@ -726,7 +734,7 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
     if adapter_error is None and not extra and re.search(prefilter_pattern(ad), text, re.I) is None:
         return NOOP
     if adapter_error is None:
-        res = classify("bash", text, ad, root, "powershell" if key == "powershell" else None)
+        res = classify("bash", text, ad, root)
     elif (
         not extra
         and set(tool_input) <= {"command", "description", "timeout"}
@@ -874,6 +882,10 @@ def run(event: str, payload: dict[str, Any], env: dict[str, str], root: Path, ad
             pass
         return NOOP
     error: AdapterError | None = None
+    reviewed = event == "pre" and payload.get("tool_name") in SHELL_TOOLS + FILE_TOOLS
+    if reviewed:  # until the adapter and the classifier have answered, running out of time asks
+        unread = _copy_defaults()
+        known(unfinished(dialog_mode(payload, env, unread), unread["owner"], "the review did not finish in time, so what this call does is not known"))
     try:
         ad = load_adapter(adapter_path)
     except AdapterError as exc:
@@ -882,7 +894,7 @@ def run(event: str, payload: dict[str, Any], env: dict[str, str], root: Path, ad
         if watch:
             watch.limit(hook_timeout(ad) if event == "pre" else POST_TIMEOUT)
         if event == "pre":
-            if payload.get("tool_name") in SHELL_TOOLS + FILE_TOOLS:
+            if reviewed:
                 known(unfinished(dialog_mode(payload, env, ad), ad["owner"], "the review did not finish in time, so what this call does is not known"))
             return pre(payload, env, root, ad, error, adapter_path, skill_dir, log_path, started, known)
         return post(payload, env, root, ad, log_path)
