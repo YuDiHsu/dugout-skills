@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.8.6] - 2026-12-24
+
+### Changed
+- The repository is now `dugout-skills` (was `package-skills`); skill names and commands stay the same. Point an existing clone at the new address and update a pinned project with `install.py project <PROJECT> --force`: the lock names the old source, so the install is refused without it (INSTALL.md, section 1).
+- CONTRIBUTING.md records which task evaluations are kept, why, and when to run them.
+
+### Removed
+- Six of the nine task evaluations: those the baseline also passes, one the classifier's tests already cover and one whose checks refused a working setup. `make-test-selectable`, `write-adapter` and `write-adapter-pipeline` stay. No skill changes.
+- run_task_evals: a solution's `copy-from-skill.json`, which no remaining task uses.
+
 ## [0.8.5] - 2026-12-24
 
 ### Added
@@ -249,18 +259,19 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/package-skills/compare/v0.8.5...HEAD
-[0.8.5]: https://github.com/YuDiHsu/package-skills/compare/v0.8.4...v0.8.5
-[0.8.4]: https://github.com/YuDiHsu/package-skills/compare/v0.8.3...v0.8.4
-[0.8.3]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.8.3
-[0.8.2]: https://github.com/YuDiHsu/package-skills/compare/v0.8.1...v0.8.2
-[0.8.1]: https://github.com/YuDiHsu/package-skills/compare/v0.8.0...v0.8.1
-[0.8.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.8.0
-[0.7.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.7.0
-[0.6.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.6.0
-[0.5.1]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.5.1
-[0.5.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.5.0
-[0.4.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.4.0
-[0.3.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.3.0
-[0.2.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.2.0
-[0.1.0]: https://github.com/YuDiHsu/package-skills/releases/tag/v0.1.0
+[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.6...HEAD
+[0.8.6]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.5...v0.8.6
+[0.8.5]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.4...v0.8.5
+[0.8.4]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.3...v0.8.4
+[0.8.3]: https://github.com/YuDiHsu/dugout-skills/releases/tag/v0.8.3
+[0.8.2]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.1...v0.8.2
+[0.8.1]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.0...v0.8.1
+[0.8.0]: https://github.com/YuDiHsu/dugout-skills/releases/tag/v0.8.0
+[0.7.0]: https://github.com/YuDiHsu/dugout-skills/releases/tag/v0.7.0
+[0.6.0]: https://github.com/YuDiHsu/dugout-skills/releases/tag/v0.6.0
+[0.5.1]: https://github.com/YuDiHsu/dugout-skills/releases/tag/v0.5.1
+[0.5.0]: https://github.com/YuDiHsu/dugout-skills/releases/tag/v0.5.0
+[0.4.0]: https://github.com/YuDiHsu/dugout-skills/releases/tag/v0.4.0
+[0.3.0]: https://github.com/YuDiHsu/dugout-skills/releases/tag/v0.3.0
+[0.2.0]: https://github.com/YuDiHsu/dugout-skills/releases/tag/v0.2.0
+[0.1.0]: https://github.com/YuDiHsu/dugout-skills/releases/tag/v0.1.0

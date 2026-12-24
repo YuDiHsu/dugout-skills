@@ -25,14 +25,16 @@ The installer `scripts/install.py` (Python 3.9+, standard library) does every st
 If a check fails, see "Failure handling".
 
 ## 1. Get the repository
-Choose `<REPO>`: Windows `%USERPROFILE%\src\package-skills`, macOS and Linux `~/src/package-skills`.
+Choose `<REPO>`: Windows `%USERPROFILE%\src\dugout-skills`, macOS and Linux `~/src/dugout-skills`.
 ```sh
-git clone https://github.com/YuDiHsu/package-skills.git <REPO>      # first time
+git clone https://github.com/YuDiHsu/dugout-skills.git <REPO>      # first time
 git -C <REPO> pull --ff-only                                         # when it already exists
 ```
 Success: `git -C <REPO> rev-parse HEAD` prints a 40-character hash, and `<REPO>/PRINCIPLES.md` and `<REPO>/INSTALL.md` exist.
 
-To install a released version instead of the newest `main`, check out its tag first: `git -C <REPO> checkout --detach vX.Y.Z` (releases and their notes: https://github.com/YuDiHsu/package-skills/releases; what changed in each: `CHANGELOG.md`). A project pin records the commit either way.
+To install a released version instead of the newest `main`, check out its tag first: `git -C <REPO> checkout --detach vX.Y.Z` (releases and their notes: https://github.com/YuDiHsu/dugout-skills/releases; what changed in each: `CHANGELOG.md`). A project pin records the commit either way.
+
+The repository was called `package-skills` before v0.8.6. GitHub redirects the old address; in a clone made before, run `git -C <REPO> remote set-url origin https://github.com/YuDiHsu/dugout-skills.git`. A project pinned under the old name is taken over with `project <PROJECT> --force`, the same command as any update.
 
 Optional integrity check: `python <REPO>/scripts/validate.py` exits 0 and prints `validation passed: N skill(s)`, N being the number of skills in the repository.
 
@@ -63,7 +65,7 @@ python <REPO>/scripts/install.py user --select writing-game-copy recording-decis
 
 Manual, PowerShell (Windows):
 ```powershell
-$Repo = "$HOME\src\package-skills"; $Dest = Join-Path $HOME ".agents\skills"; $Force = $false
+$Repo = "$HOME\src\dugout-skills"; $Dest = Join-Path $HOME ".agents\skills"; $Force = $false
 $Groups = @("design", "design\game", "development")      # keep one entry to install only that group
 New-Item -ItemType Directory -Force $Dest | Out-Null
 foreach ($g in $Groups) {
@@ -78,7 +80,7 @@ foreach ($g in $Groups) {
 ```
 Manual, POSIX shell (macOS, Linux):
 ```sh
-REPO="$HOME/src/package-skills"; DEST="$HOME/.agents/skills"; FORCE=0
+REPO="$HOME/src/dugout-skills"; DEST="$HOME/.agents/skills"; FORCE=0
 mkdir -p "$DEST"
 for f in "$REPO"/design/*/SKILL.md "$REPO"/design/game/*/SKILL.md "$REPO"/development/*/SKILL.md; do   # drop one glob to install one group only
   [ -e "$f" ] || continue
@@ -277,7 +279,7 @@ The hook needs the project's map (the skill's "Docs impact" section). Success: `
 | `verify`: skill missing | Partial install | Repeat step 2 or 3 for it. |
 | Install fails with `exists but the lock does not list it` | A file at the vendor folder that this tool did not put there | Read the difference; `--adopt` takes over the files named in `vendor.json`, or choose another folder with `--vendor-dest`. |
 | `verify`: a vendored file `differs from the pinned version`, is `missing`, or is an `extra managed file` | The copy was edited or deleted, or the lock is behind the pinned skill | Restore it with `project <PROJECT> --force`; never edit a copy, fix the skill upstream. |
-| Windows path too long or access denied on `.git` | Deep clone path | Clone closer to the drive root (for example `C:\src\package-skills`). |
+| Windows path too long or access denied on `.git` | Deep clone path | Clone closer to the drive root (for example `C:\src\dugout-skills`). |
 | Agent does not list the skills | The tool scans another folder or needs a restart | Check the tool's skills folder setting; restart the session. The folder layout here is the common `~/.agents/skills/<name>/SKILL.md`; a tool that scans another folder is a harness of `scripts/harnesses.json` (Claude Code scans `.claude/skills` only): install with `--agent <ID>` or `all`, or add the harness to the registry (section 7). |
 
 ## Success criteria in one place
