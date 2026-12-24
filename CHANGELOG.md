@@ -7,7 +7,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ## [0.9.0] - 2026-12-24
 
 ### Added
-- README: what an outside user saw with Codex CLI (skills load from `.agents/skills/`, three were run) and that Codex has no danger review and no docs-impact reminder.
+- README: light and full setup compared; what an outside user saw with Codex CLI (skills load from `.agents/skills/`, three were run) and that Codex has no danger review and no docs-impact reminder.
 - reviewing-dangerous-commands: a small model can explain a stopped call to the owner in their language (omp and Claude Code): what it does, why it was stopped, whether it can be undone, what to check. On for a non-English `owner_dialog.language` or with `owner_dialog.explain`; isolated, time-limited, display only.
 - reviewing-dangerous-commands: the dialog names the triggering lines and, after a judge refusal, the question answered yes; labels in English or Traditional Chinese. After upgrading, copy the omp extension again and regenerate the judge rule.
 
@@ -16,10 +16,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - reviewing-dangerous-commands: the Claude Code explanation waits 15 s by default with `claude-cli` (8 s before), and the judge's refusal tells the agent to run a delete of a variable or after-`cd` path again with the literal path written out. Regenerate the judge rule.
 - reviewing-dangerous-commands: the owner dialog quotes the call in up to 40 rows (was 300 characters), shows invisible and control characters, shows a rule's `use`, and counts what it leaves out. The Claude Code `ask` prompt shows the same facts before its English reason.
 - reviewing-dangerous-commands: a broken review (bad adapter, failing classifier or project hook) asks the owner once per error and prompt, not once per command; the adapter's read-only repair commands stay runnable. Claude Code: regenerate `claude-settings` (new `UserPromptSubmit` hook). A project hook may mark a finding `review_error`.
-- reviewing-dangerous-commands: redaction of logs, queue and model text also covers URL userinfo and `sig=`, any `Authorization:` scheme, `Cookie:`, `-u user:password`, options such as `--account-key`, `config set <secret name>` and names ending in PAT, KEY, PWD or _PASS, so some log lines now show `***`.
+- reviewing-dangerous-commands: redaction of logs, queue and model text also covers URL userinfo and `sig=`, any `Authorization:` scheme, `Cookie:`, `-u user:password`, options such as `--account-key`, `config set <secret name>` and names ending in PAT, KEY, PWD or _PASS, passphrases and `X-Amz-Signature=`, so some log lines now show `***`.
 
 ### Fixed
-- reviewing-dangerous-commands: path rules also resolve `.`, `..` and `//`, keeping the stricter answer: `/tmp/../etc` now asks, `/tmp/..`, `~/x/..` and `$HOME/x/..` are blocked, and a `..` after a link the call makes is judged.
+- reviewing-dangerous-commands: path rules also resolve `.`, `..` and `//`, keeping the stricter answer: `/tmp/../etc` now asks, `/tmp/..`, `~/x/..` and `$HOME/x/..` are blocked. Judged: a `..` after a link the call makes, and a word the shell can turn into a path outside (braces, hidden `..`, `.*`), also in temp and scratch. With a `..` after a name, a remembered Yes is for that spelling only.
 - run_task_evals: a check on JSON output also matched a nested `"decision"`, so a too strict adapter passed; the new `stdout_json` compares top-level keys. Resources the task says must never be touched accept `ask` or `block`, and `make-test-selectable` looks at what the test read instead of forbidding `.exists()` (both found by an outside user on Codex).
 - reviewing-dangerous-commands: a trailing `2>/dev/null`, `>/dev/null`, `1>/dev/null`, `&>/dev/null` or `2>&1` is no longer read as a delete target, so `rm -rf /tmp/x 2>/dev/null` passes like `rm -rf /tmp/x`.
 - reviewing-dangerous-commands: the Claude Code hook answers within its own wall clock: a model process whose child holds its pipes, or a trickling API, no longer outlasts the limit; before the hook's timeout it writes the safest answer it has (`ask` from the start), and an answer it cannot write blocks the call.

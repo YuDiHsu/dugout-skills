@@ -18,7 +18,7 @@ from .core import CONTEXT, DECISIONS, Finding, MARKER_GUARD_RE, QUEUE_GIT_READER
 from .data import INLINE_CODE_RE, kafka, qdrant, sql, storage
 from .dialog import compose, items_of, load_labels, locate, search_until
 from .explain import request
-from .fs import LINK_RE, code_rmtree, fs
+from .fs import LINK_RE, code_rmtree, fs, hides_dots
 from .git import GIT_VALUE_FLAGS, git
 from .grants import GRANTS_NAME, grantable, live_grants
 from .judge import JUDGE_IDS, judge_pattern, judge_questions, prefilter_pattern
@@ -136,7 +136,9 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
                         if tool_word(gtoks, i) == "git":
                             seg_findings += git(until_operator(gtoks[i + 1 :]), ad, repo, moved)
                 words = tokenize(QUIET_TAIL_RE.sub("", seg)) if tool == "bash" and s == seg else toks
-                seg_findings += fs(words, ad, root, cwd, links)
+                written = [s[a:b] for a, b, operator in _shell_words(s) if not operator]
+                hidden = next((w for w in written if not w.startswith("-") and hides_dots(w)), None)
+                seg_findings += fs(words, ad, root, cwd, links, hidden)
                 seg_findings += sql(s, code, ad)
                 seg_findings += storage(s, toks, ad)
                 seg_findings += kafka(s, ad)

@@ -24,6 +24,20 @@ python <REPO>/scripts/install.py project <專案路徑>
 ```
 對代理說：新專案「用 starting-agent-ready-project 幫這個新專案設定好，讓代理能安全工作」；既有專案「用 starting-agent-ready-project 稽核這個專案，只列落差，先不要改」。完整的步驟、問卷與範例：[GETTING-STARTED.md](GETTING-STARTED.md)。
 
+#### 輕量版與完整版
+設定專案時，代理會問你要哪一種，並依專案大小給建議；直接說「用輕量版設定」也可以。
+
+| | 輕量版 | 完整版 |
+|---|---|---|
+| 適合 | 還沒有測試，或整套測試約 5 分鐘內跑完的小專案 | 整套測試要 5 分鐘以上，或較大的專案 |
+| 單一檢查命令、提交前的快速檢查、AGENTS.md | ✓ | ✓ |
+| 測試價值檢查、危險指令審查 | ✓ | ✓ |
+| 推送前 | 跑整套測試 | 只跑受影響的測試，另外安排完整測試 |
+| 測試選擇（`writing-selectable-tests`） | 不裝 | ✓ |
+| 文件影響地圖（改了什麼就提醒更新哪份文件） | 不裝，仍檢查連結與用詞 | ✓ |
+
+兩者用的是同一套技能，差別只在裝多少；之後隨時可以從輕量版補成完整版。只想用一兩個技能時不必做這些設定，用上面的 `npx` 指令即可。
+
 ### 可攜性的現況
 技能格式（Agent Skills 規格）是可攜的，自動化以 omp 與 Claude Code 為目標：`install.py --agent <id>|all`（可用的代理環境 id 來自登錄檔 `scripts/harnesses.json`，目前是 omp 與 claude；Claude Code 的技能資料夾是 `.claude/skills`）、專案宣告後才由 AGENTS.md 產生的 import-only `CLAUDE.md`、`.claude/rules/` 規則，以及文件影響提醒的 Stop hook。`reviewing-dangerous-commands` 的 danger review 兩邊都有（omp 擴充、Claude Code hook）；例外是由 AGENTS.md 編譯出 `.omp/RULES.md` 的流程，以及用模型驗證觸發的 `scripts/check_triggers.py --model-cmd`（範例指令為 omp）也以 omp 為準。Claude Code 的做法見 [INSTALL.md](INSTALL.md) 第 7 節；Claude Code 的部分已在真實的 Claude Code 2.1.353（Windows，2026-12-21）上檢查過，尚未驗證的三點列在 [claude-code.md](development/reviewing-dangerous-commands/references/claude-code.md)；新增代理環境只需在登錄檔加一筆（第 7 節）；Gemini CLI、Codex 的項目尚未做，列在 [ROADMAP.md](ROADMAP.md)。
 
@@ -64,6 +78,20 @@ git clone https://github.com/YuDiHsu/dugout-skills.git <REPO>
 python <REPO>/scripts/install.py project <project path>
 ```
 Then tell the agent: for a new project "Use starting-agent-ready-project to set this new project up so agents can work in it safely"; for an existing one "Use starting-agent-ready-project to audit this project; list the gaps and change nothing yet". Steps, questionnaire and an example: [GETTING-STARTED.md](GETTING-STARTED.md).
+
+#### Light and full setup
+During setup the agent asks which one you want and recommends one from the size of the project; you can also just say "set it up light".
+
+| | Light | Full |
+|---|---|---|
+| Fits | no tests yet, or a small project whose whole suite runs in under about 5 minutes | a suite of 5 minutes or more, or a larger project |
+| One check command, fast pre-commit checks, AGENTS.md | yes | yes |
+| Test-value check, danger review | yes | yes |
+| Before a push | the whole suite | only the affected tests, with a full run elsewhere |
+| Test selection (`writing-selectable-tests`) | no | yes |
+| Docs-impact map (which documents a change must update) | no; links and terms are still checked | yes |
+
+Both use the same skills; only how much is applied differs, and a light project can become full later. To use only one or two skills you need neither: the `npx` command above is enough.
 
 ### How portable it is today
 The skill format (the Agent Skills specification) is portable, and the automation targets omp and Claude Code: `install.py --agent <id>|all` (the ids are the entries of the harness registry `scripts/harnesses.json`, today omp and claude; Claude Code's skills folder is `.claude/skills`), import-only `CLAUDE.md` files generated from AGENTS.md only when the project declares Claude Code, `.claude/rules/` rules, and a Stop hook for the docs-impact reminder. The danger review of `reviewing-dangerous-commands` exists for both (an omp extension and a Claude Code hook); the compile step from AGENTS.md to `.omp/RULES.md` and the model trigger evals (`scripts/check_triggers.py --model-cmd`, whose documented command is omp) stay omp. How to use Claude Code is in [INSTALL.md](INSTALL.md), section 7; a new harness is a registry entry (section 7); Gemini CLI and Codex entries are not built yet and are in [ROADMAP.md](ROADMAP.md). The Claude Code parts were checked on a live Claude Code 2.1.353 (Windows, 2026-12-21); the three points still unverified are listed in [claude-code.md](development/reviewing-dangerous-commands/references/claude-code.md).

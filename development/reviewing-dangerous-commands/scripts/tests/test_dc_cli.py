@@ -111,6 +111,9 @@ class CliTests(unittest.TestCase):
             ("curl 'https://h/c/b?sv=1&sig=Zx9sig&se=2'", "Zx9sig"),
             ("curl -H 'Cookie: session=Zx9ses; theme=Zx9two' u", "Zx9ses"),
             ('curl -H "Set-Cookie: id=Zx9two" u', "Zx9two"),
+            ("curl 'https://h/c?X-Amz-Date=1&X-Amz-Signature=Zx9amz'", "Zx9amz"),
+            ("GPG_PASSPHRASE=Zx9phr gpg -c f", "Zx9phr"),
+            ("gpg --passphrase Zx9phr -c f", "Zx9phr"),
         ):
             self.assertNotIn(secret, redact(text), text)
             self.assertIn("***", redact(text), text)
@@ -119,11 +122,11 @@ class CliTests(unittest.TestCase):
             "git push -u origin HEAD:refs/heads/x", "git clone ssh://git@github.com/o/r", "pip install git+https://github.com/o/r@v1.0",
             'curl -H "Authorization: Bearer $TOKEN" u', "PATH=/usr/bin:$PATH make", "compat=true monkey=banana", "ssh -o StrictHostKeyChecking=no h",
             "ssh --key=/etc/ssl/k.pem h", "KEY=$OTHER make", "oc get secret my-key -n ns", "cat ./keys/pat.txt",
-            "tool --account-key $KEY", "tool --ssh-key ~/.ssh/k", "aws configure set region eu-west-1", "BYPASS=1 make", "curl 'https://h/x?design=1'",
+            "tool --account-key $KEY", "tool --ssh-key ~/.ssh/k", "sort --sort-key name", "tool --partition-key id --primary-key=id", "aws configure set region eu-west-1", "BYPASS=1 make", "curl 'https://h/x?design=1'",
         ):
             self.assertEqual(redact(text), text)
         began = time.monotonic()
-        for long in ("a-" * 100_000, "x://" * 50_000, "-u " * 50_000, "authorization: " * 20_000):
+        for long in ("a-" * 100_000, "x://" * 50_000, "-u " * 50_000, "authorization: " * 20_000, "config set " + "secret" * 20_000):
             redact(long)
         self.assertLess(time.monotonic() - began, 5)  # no start per character that scans to the end
 

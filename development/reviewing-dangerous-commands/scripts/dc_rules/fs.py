@@ -80,6 +80,41 @@ def _past_a_name(p: str) -> bool:
     return False
 
 
+def hides_dots(word: str) -> bool:
+    """The shell can read this word, as written, as a path that leaves the folder its text starts in, which the path
+    rules do not see: quotes or backslashes hiding a `.` or `..` part, a glob that matches them, or braces."""
+    value: list[str] = []
+    shape: list[str] = []  # the value with quoted glob and brace characters blanked
+    quote = ""
+    i = 0
+    while i < len(word):
+        c, quoted = word[i], bool(quote)
+        if c == quote:
+            quote = ""
+            i += 1
+            continue
+        if not quote and c in "\"'":
+            quote = c
+            i += 1
+            continue
+        if c == "\\" and quote != "'" and (not quote or word[i + 1 : i + 2] in ('"', "\\", "$", "`")):
+            i += 1
+            c, quoted = word[i : i + 1], True
+            if not c:
+                return True  # a trailing backslash: the word goes on
+        value.append(c)
+        shape.append("_" if quoted and c in "*?[]{}" else c)
+        i += 1
+    text, seen = "".join(value), "".join(shape)
+    written = word[1:-1] if len(word) > 1 and word[0] == word[-1] and word[0] in "\"'" and word[0] not in word[1:-1] else word
+    if sum(x in (".", "..") for x in text.split("/")) > sum(x in (".", "..") for x in written.split("/")):
+        return True
+    for part in seen.split("/"):
+        if part not in (".", "..") and (part.startswith(".") or re.match(r"\[[^\]]*\.", part)) and re.search(r"[*?\[]", part):
+            return True
+    return "{" in seen and "}" in seen and ("." in text or re.search(r"\{[^}]*/", seen) is not None)
+
+
 def path_finding(p: str, ad: dict[str, Any], root: Path, cwd: str | None, label: str, links: bool = False) -> Finding | None:
     """The rules for deleting p, read as written and with `.`, `..` and doubled slashes resolved; the stricter answer
     holds, so resolving never lowers one. `cwd` is the folder relative paths are read from (the project root until a cd
@@ -90,11 +125,16 @@ def path_finding(p: str, ad: dict[str, Any], root: Path, cwd: str | None, label:
     norm, above_home = normalised(p)
     if above_home or norm != as_written:
         # `..` names another path than the text does: the finding and its object say which
-        climbs = ".." in as_written.split("/")
-        read = _rules_of(norm, above_home, norm if climbs else p, f"{p}, that is {norm}" if climbs else p, ad, root, cwd, label)
+        shown = f"{p}, that is {norm}" if ".." in as_written.split("/") else p
+        read = _rules_of(norm, above_home, p, shown, ad, root, cwd, label)
         if read and (found is None or RANK[read.decision] >= RANK[found.decision]):
             found = read
-    if links and (found is None or found.decision == "judge") and _past_a_name(p):
+    past = _past_a_name(p)
+    if past and found and found.decision == "ask":
+        # a link before the `..` leads elsewhere than the text: a remembered Yes is for this spelling, in this folder
+        moved = cwd and not ABS_RE.match(as_written) and not as_written.startswith("~") and os.path.normpath(cwd) != os.path.normpath(str(root))
+        found.obj = verb_obj("delete", f"{Path(cwd).as_posix()}/{p}" if moved else p)
+    if links and (found is None or found.decision == "judge") and past:
         return Finding("judge", "fs-link", f"{label} of {p}: the call creates a link, so `..` may lead elsewhere", p)
     return found
 
@@ -139,7 +179,8 @@ def _rules_of(norm: str, above_home: bool, name: str, shown: str, ad: dict[str, 
     return Finding("judge", "fs-project-delete", f"{label} inside the project folder ({shown}); recoverable only if git or a rebuild has it", rel)
 
 
-def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None, links: bool = False) -> list[Finding]:
+def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None, links: bool = False, hidden: str | None = None) -> list[Finding]:
+    """`hidden` is a word of the command that hides_dots says the path rules cannot read: such a delete is judged at least."""
     out: list[Finding] = []
     for i, t in enumerate(toks):
         b = base(t)
@@ -176,6 +217,8 @@ def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None, links: 
             f = path_finding(p, ad, root, cwd, label, links)
             if f:
                 out.append(f)
+        if hidden and targets and not any(RANK[f.decision] >= RANK["judge"] for f in out):
+            out.append(Finding("judge", "fs-hidden-path", f"{label} of {hidden}: the shell can read this as a path outside the folder it starts in", hidden))
         break
     return out
 

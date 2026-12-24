@@ -11,9 +11,10 @@ from typing import Any
 
 
 SECRET_RE = re.compile(
-    r"""(?i)((?:password|passwd|pwd|secret|token|credential|api[-_]?key|access[-_]?key)\w*["']?\]?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&)]+)"""
+    # bounded: each keyword of a long run would otherwise scan to its end
+    r"""(?i)((?:password|passwd|passphrase|pwd|secret|token|credential|api[-_]?key|access[-_]?key)\w{0,80}["']?\]?\s{0,80}[:=]\s{0,80})("[^"]*"|'[^']*'|[^\s,;&)]+)"""
 )
-FLAG_SECRET_RE = re.compile(r"(?i)(--?(?:password|passwd|token|secret|api[-_]?key|access-key|secret-key)[ =]+)\S+")
+FLAG_SECRET_RE = re.compile(r"(?i)(--?(?:password|passwd|passphrase|token|secret|api[-_]?key|access-key|secret-key)[ =]+)\S+")
 BEARER_RE = re.compile(r"(?i)(bearer\s+)[\w.\-~+/=]+")
 # scheme://userinfo@ : the userinfo ends at the last @ before the path
 URL_CRED_RE = re.compile(r"""(?i)((?<![a-z0-9+.-])[a-z0-9+.-]+://)([^/\s:@"'?#]*)(:[^/\s"']*)?@""")  # one start per word: not quadratic
@@ -26,10 +27,11 @@ USER_FLAG_RE = re.compile(r"""(?<![\w-])(-u[ \t]*|--(?:proxy-)?user(?:[ \t]+|=))
 # an option that names a key or another secret in two words or more (`--account-key X`, `--client-secret X`)
 OPTION_SECRET_RE = re.compile(r"""(?i)((?<![\w-])--(?:[a-z0-9]+-)+(?:key|secret|token|password|passwd|credential)(?:[ \t]+|=))("[^"\r\n]*"|'[^'\r\n]*'|[^\s;&|<>()]+)""")
 # `aws configure set aws_secret_access_key X` and other `config set <secret name> <value>`
-CONFIG_SET_RE = re.compile(
-    r"""(?i)(\bconfig(?:ure)?[ \t]+set[ \t]+\S*?(?:secret|token|password|passwd|credential|access[-_]?key|api[-_]?key|account[-_]?key)\S*[ \t]+)("[^"\r\n]*"|'[^'\r\n]*'|[^\s;&|<>()]+)"""
-)
-SIGNATURE_RE = re.compile(r"(?i)([?&]sig=)[^&\s\"'#]+")  # a signed URL's signature
+CONFIG_SET_RE = re.compile(r"""(?i)(\bconfig(?:ure)?[ \t]+set[ \t]+(\S{1,200})[ \t]+)("[^"\r\n]*"|'[^'\r\n]*'|[^\s;&|<>()]+)""")
+SECRET_NAME_RE = re.compile(r"(?i)secret|token|password|passwd|passphrase|credential|access[-_]?key|api[-_]?key|account[-_]?key")
+# options that name a key of a table, not a secret
+PLAIN_OPTION_RE = re.compile(r"(?i)--(?:sort|partition|primary)-key(?![\w-])")
+SIGNATURE_RE = re.compile(r"(?i)([?&]sig=|X-Amz-Signature=)[^&\s\"'#]+")  # a signed URL's signature
 COOKIE_RE = re.compile(r"""(?i)(\b(?:set-)?cookie["']?[ \t]*:[ \t]*["']?)([^\s"';,]+(?:;[ \t]*[\w.-]+=[^\s"';,]*)*)""")
 # NAME=value where the name ends in PAT, KEY, PWD or _PASS as a word of its own (GH_PAT, ssh-key, AccountKey): `compat=`,
 # `monkey=` and PATH are other words. TOKEN, SECRET, PASSWORD, PASSWD and CREDENTIAL(S) are SECRET_RE's.
@@ -70,8 +72,9 @@ def _user_flag(m: re.Match[str]) -> str:
 
 
 def _unless_plain(m: re.Match[str]) -> str:
-    """The match with its value (the last group) replaced, unless that is a path, a variable or redacted already."""
-    return m.group(0) if PLAIN_VALUE_RE.match(m.group(2)) else m.group(1) + "***"
+    """The match with its value (the second group) replaced, unless that is a path, a variable or redacted already, or
+    the name is a key of a table."""
+    return m.group(0) if PLAIN_VALUE_RE.match(m.group(2)) or PLAIN_OPTION_RE.match(m.group(1)) else m.group(1) + "***"
 
 
 def redact(text: str) -> str:
@@ -81,7 +84,7 @@ def redact(text: str) -> str:
     text = AUTH_RE.sub(_authorization, text)
     text = USER_FLAG_RE.sub(_user_flag, text)
     text = OPTION_SECRET_RE.sub(_unless_plain, text)
-    text = CONFIG_SET_RE.sub(_unless_plain, text)
+    text = CONFIG_SET_RE.sub(lambda m: m.group(1) + "***" if SECRET_NAME_RE.search(m.group(2)) and not PLAIN_VALUE_RE.match(m.group(3)) else m.group(0), text)
     text = SIGNATURE_RE.sub(lambda m: m.group(1) + "***", text)
     text = COOKIE_RE.sub(_unless_plain, text)
     text = ASSIGN_RE.sub(_unless_plain, text)

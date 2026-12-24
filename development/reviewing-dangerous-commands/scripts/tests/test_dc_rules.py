@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from dc_cases import EVAL_TABLE, READ_ONLY, RELAXED, TABLE, UNKNOWN_REQUIRED
-from dc_testlib import DEMO, classify, dc, heredoc
+from dc_testlib import DEMO, adapter_with, classify, dc, heredoc
 
 
 # commands of known tools that carry delete words: their own rules decide, the keyword rule adds nothing
@@ -260,10 +260,41 @@ class ClassifierTests(unittest.TestCase):
             with self.subTest(cmd):
                 res = classify(cmd, adapter=self.ad, root=self.root)
                 self.assertEqual(res["decision"], want, res["reasons"])
-        self.assertEqual(classify("rm -rf /tmp/../etc", adapter=self.ad, root=self.root)["objects"], ["delete /etc"])
         for tool, text in (("eval", "shutil.rmtree('/tmp/../etc')"), ("bash", heredoc("import shutil\nshutil.rmtree('/tmp/x/../..')"))):
             with self.subTest(text):
                 self.assertIn(classify(text, tool=tool, adapter=self.ad, root=self.root)["decision"], ("ask", "block"))
+
+    def test_a_remembered_yes_is_for_the_spelling_when_dots_follow_a_name(self) -> None:
+        ad = adapter_with(grants={"ttl_minutes": 5})
+        for plain, linked in (("rm -rf ~/work/x", "rm -rf ~/work/link/../x"), ("rm -rf /srv/b", "ln -s /home /srv/a; rm -rf /srv/a/../b")):
+            with self.subTest(linked):
+                dc.store_grants(self.root, classify(plain, adapter=ad, root=self.root)["findings"], 5, {})
+                self.assertEqual(classify(plain, adapter=ad, root=self.root)["decision"], "allow")
+                res = classify(linked, adapter=ad, root=self.root)
+                self.assertEqual((res["decision"], res["objects"]), ("ask", ["delete " + linked.split()[-1]]), res)
+
+    def test_a_path_the_shell_reads_differently_is_judged_before_it_passes(self) -> None:
+        ad = adapter_with(filesystem={"protected_paths": ["data/raw"], "scratch_paths": ["scratch"]})
+        hidden = (
+            "/tmp/a/{.,../..}/etc", "/tmp/{a,../etc}", "/tmp/x/.{.,}/../etc", "scratch/{a,../src}", "__pycache__/{a,../src}",
+            '/tmp/x/".."/".."/etc', "/tmp/x/'..'/'..'/etc", '/tmp/x/.""./.""./etc', "/tmp/x/.\\./.\\./etc", 'scratch/".."/src',
+            "/tmp/.*/etc", "/tmp/x/.?/.?/etc", "scratch/.*/src", "/tmp/x/[.][.]/etc",
+        )
+        harmless = ('"/tmp/a b"', "/tmp/x/*", "/tmp/x/*.log", "/tmp/.cache", "/tmp/{a,b}", "scratch/x", "__pycache__")
+        for tail in ("", " 2>/dev/null", " >/dev/null 2>&1"):
+            for path in hidden:
+                with self.subTest(path=path, tail=tail):
+                    res = classify(f"rm -rf {path}{tail}", adapter=ad, root=self.root)
+                    self.assertIn(res["decision"], ("judge", "ask", "block"), res)
+            for path in harmless:
+                with self.subTest(path=path, tail=tail):
+                    res = classify(f"rm -rf {path}{tail}", adapter=ad, root=self.root)
+                    self.assertEqual(res["decision"], "allow", res)
+        self.assertEqual(classify("find /tmp/x -name '*.pyc' -delete", adapter=ad, root=self.root)["decision"], "allow")
+        for cmd in ("bash -c 'rm -rf /tmp/{a,../etc}'", '"/tmp/x/."./etc'):
+            with self.subTest(cmd):
+                cmd = cmd if cmd.startswith("bash") else f"rm -rf {cmd}"
+                self.assertNotEqual(classify(cmd, adapter=ad, root=self.root)["decision"], "allow")
 
     def test_resolving_never_lowers_what_the_path_as_written_gets(self) -> None:
         self.assertNotEqual(classify("rm -rf //tmp/x", adapter=self.ad, root=self.root)["decision"], "allow")
