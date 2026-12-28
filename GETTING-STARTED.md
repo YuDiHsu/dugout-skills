@@ -72,6 +72,14 @@ flowchart LR
 #### Q9 設定要多完整：輕量或完整
 問：輕量是單一檢查命令、快速的提交前檢查、AGENTS.md，以及推送前跑整套測試；完整再加測試選擇與文件影響地圖。建議值看測試跑得多久與專案多大：小而快就輕量，慢或大才完整，因為選擇機制只在整套測試很慢時划算。之後隨時可以從輕量補成完整。選「還沒決定」：用建議值。選輕量時 Q6、Q7 會自動變成「推送前跑整套」與「CI 再跑一次的位置」。
 
+| | 輕量 | 完整 |
+|---|---|---|
+| 適合 | 還沒有測試，或整套測試約 5 分鐘內跑完的小專案 | 整套測試要 5 分鐘以上，或較大的專案 |
+| 單一檢查命令、提交前的快速檢查、AGENTS.md | ✓ | ✓ |
+| 測試價值檢查、危險指令審查 | ✓ | ✓ |
+| 推送前 | 跑整套測試 | 只跑受影響的測試，另外安排完整測試 |
+| 文件影響地圖（改了什麼就提醒更新哪份文件） | 不裝，仍檢查連結與用詞 | ✓ |
+
 #### Q10 要開啟代理工具內建的沙箱嗎
 問：是否為這個專案開啟代理工具自己的沙箱，限制它執行的命令能寫到哪裡、能連到哪裡；這是命令審查之外的第二層，不取代審查，也不是安全邊界。只在用得到時才問：macOS、Linux 或 WSL 2 上的 Claude Code，以及 Codex。建議值：完整設定是「開啟，寫在專案檔」；輕量是「不動，維持工具現狀」，不增加任何工作。也可以改成只在各開發者自己的機器上開。選開啟：提案列出要改的設定檔與該裝的套件，可能有些命令之後要經你同意。選「還沒決定」：用建議值，路線圖記一筆。沙箱擋不到什麼見 [sandbox.md](development/starting-agent-ready-project/references/sandbox.md)。
 
@@ -102,7 +110,7 @@ flowchart LR
 - 改了多份文件共有的規則或數字：→ `keeping-docs-consistent`。
 - hook 擋下提交或推送：→ `guarding-repository`。
 - 要新增一個 skill：→ `writing-skills`。
-各 skill 的完整列表見 [README.md](README.md) 的技能導覽。
+各 skill 的完整列表見 [README.md](README.md) 的技能一覽。
 
 ### 範例對話
 > 你：用 starting-agent-ready-project 幫這個新專案設定好，讓代理能安全工作。
@@ -184,6 +192,14 @@ Asks whether several agents will edit the same working folder at once; if so, co
 #### Q9 How much setup: light or full
 Light is one check command, fast pre-commit checks, AGENTS.md and a whole-suite run before a push; full adds test selection and the docs-impact map. The default depends on how long the suite takes and how big the project is: small and fast is light, slow or large is full, because selection only pays when the suite is slow. A light project can become full later. Undecided: the default. With light, Q6 and Q7 become "the whole suite before a push" and "where it runs again (CI)".
 
+| | Light | Full |
+|---|---|---|
+| Fits | no tests yet, or a small project whose whole suite runs in under about 5 minutes | a suite of 5 minutes or more, or a larger project |
+| One check command, fast pre-commit checks, AGENTS.md | yes | yes |
+| Test-value check, danger review | yes | yes |
+| Before a push | the whole suite | only the affected tests, with a full run elsewhere |
+| Docs-impact map (which documents a change must update) | no; links and terms are still checked | yes |
+
 #### Q10 The agent tool's built-in sandbox
 Asks whether to turn on the agent tool's own sandbox for this project, which limits where the commands it runs can write and connect. It is a second layer beside command review, not a replacement, and not a security boundary. It is asked only where it exists: Claude Code on macOS, Linux or WSL 2, and Codex. The default for a full setup is yes, set in the project file; for a light one it is to leave the tool as it is, which adds no work. You can also choose each developer's own machine only. Yes: the proposal lists the settings file and any packages to install, and some commands may then need your approval. Undecided: the default is used and the roadmap notes it. What the sandbox does not cover: [sandbox.md](development/starting-agent-ready-project/references/sandbox.md).
 
@@ -214,7 +230,7 @@ In daily work the skills trigger by their descriptions; say what you want in pla
 - A rule or number written in several documents changed -> `keeping-docs-consistent`.
 - A hook refused a commit or a push -> `guarding-repository`.
 - A new skill is needed -> `writing-skills`.
-The full list is the skill guide in [README.md](README.md).
+The full list is under Skills in [README.md](README.md).
 
 ### An example exchange
 > You: Use starting-agent-ready-project to set this new project up so agents can work in it safely.

@@ -23,23 +23,56 @@ TEST_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)\s*\(")
 LOCAL_PATH = r"(?i)\b[a-z]:[\\/]+users[\\/]|(?<![\w.-])/Users/[A-Za-z]|(?<![\w.-])/home/[a-z]"
 
 
+# The staged diff in one fixed form, whatever the user's git configuration and the attributes say (diff.mnemonicPrefix,
+# diff.noprefix, an external diff or `*.py -diff` all change what a parser sees).
+DIFF = ("diff", "--cached", "-U0", "-M", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short",
+        "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=ACMRT")
+C_ESCAPES = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+
+
 def git(*args: str) -> str:
-    return subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    out = subprocess.run(["git", "-c", "core.quotepath=false", "-c", "diff.relative=false", *args], capture_output=True, check=True).stdout
+    return out.decode("utf-8", "replace")  # one file in another encoding must not stop the check of the others
+
+
+def header_path(line: str) -> str:
+    """The path of a `+++ b/<path>` header. git ends a name with spaces with a tab and quotes one with special characters."""
+    name = line[4:].split("\t", 1)[0]
+    if name.startswith('"'):
+        name = re.sub(r"\\([0-7]{3}|.)", lambda m: chr(int(m[1], 8)) if len(m[1]) == 3 else C_ESCAPES.get(m[1], m[1]), name[1:-1])
+    return name[2:] if name.startswith("b/") else ""  # /dev/null: the old half of a changed file type
+
+
+def gone(prefix: str) -> list[str]:
+    """Python files deleted from the folder, or renamed to something that is not a Python file in it."""
+    def inside(path: str) -> bool:
+        return path.startswith(prefix) and path.endswith(".py")
+
+    fields = iter(git("diff", "--cached", "-M", "--name-status", "-z", "--diff-filter=DR").split("\0"))
+    out = []
+    for status in fields:
+        if status:
+            old = next(fields)
+            new = next(fields) if status.startswith("R") else ""
+            if inside(old) and not inside(new):
+                out.append(old)
+    return out
 
 
 def files(diff: str):
-    """Yield (path, added lines, removed lines) per file of a unified diff."""
-    path, added, removed = None, [], []
-    for line in diff.splitlines():
+    """Yield (path, added lines, removed lines) per file of a unified diff. `+++` and `---` are headers only between
+    `diff --git` and the first `@@`; after that they are changed lines that start with `++` or `--`."""
+    path, added, removed, header = None, [], [], False
+    for line in diff.split("\n"):  # not splitlines: a form feed inside a line does not end it
         if line.startswith("diff --git "):
             if path is not None:
                 yield path, added, removed
-            path, added, removed = None, [], []
-        elif line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else path
-        elif line.startswith("--- "):
-            if path is None and line.startswith("--- a/"):
-                path = line[6:]
+            path, added, removed, header = None, [], [], True
+        elif header:
+            if line.startswith("@@"):
+                header = False
+            elif line.startswith("+++ "):
+                path = header_path(line)
         elif line.startswith("+"):
             added.append(line[1:])
         elif line.startswith("-"):
@@ -56,6 +89,8 @@ def check(diff: str, deleted: list[str], opts: argparse.Namespace) -> list[str]:
     for path, added, removed in files(diff):
         if any(path.startswith(s) for s in opts.skip):
             continue
+        if any("\0" in text for text in added):
+            continue  # a binary file
         for text in added:
             if path.endswith(".py") and suppress.search(text):
                 hits.append(f"{path}: new suppression: {text.strip()}")
@@ -67,7 +102,7 @@ def check(diff: str, deleted: list[str], opts: argparse.Namespace) -> list[str]:
                 m = TEST_DEF.match(text)
                 if m and m[1] not in kept:
                     hits.append(f"{path}: removed test {m[1]}")
-    hits += [f"{p}: deleted test file" for p in deleted if p.startswith(opts.tests_dir) and p.endswith(".py")]
+    hits += [f"{p}: deleted test file" for p in deleted]
     return hits
 
 
@@ -85,9 +120,8 @@ def main() -> int:
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
-    diff = git("diff", "--cached", "-U0", "--no-color", "--diff-filter=ACMR")
-    deleted = git("diff", "--cached", "--name-only", "--diff-filter=D").splitlines()
-    hits = check(diff, deleted, opts)
+    diff = git(*DIFF)
+    hits = check(diff, gone(opts.tests_dir), opts)
     for h in hits:
         print(f"blocked: {h}", file=sys.stderr)
     if hits:

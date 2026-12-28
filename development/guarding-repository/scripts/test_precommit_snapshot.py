@@ -192,9 +192,11 @@ class SnapshotCase(unittest.TestCase):
             self.assertIn("git apply", text)
             self.assertIn("pre-commit run fmt --files a.txt", text)
             self.assertEqual(self.state(), before)
-        patch = self.root / ".git" / "precommit-snapshot" / "last-fixes.patch"
-        self.assertTrue(patch.exists())
-        git(self.root, "apply", str(patch))
+        # one patch per failed commit, so an agent never applies the fixes of another one's commit
+        patches = sorted((self.root / ".git" / "precommit-snapshot").glob("fixes-*.patch"))
+        self.assertEqual(len(patches), 2)
+        self.assertEqual(sum(p.name in text for p in patches), 1)  # the message names its own patch
+        git(self.root, "apply", str(patches[0]))
         self.assertEqual((self.root / "a.txt").read_bytes(), b"a-staged\nformatted\n")
 
     def test_temporary_index_is_honoured(self) -> None:
@@ -277,6 +279,137 @@ class SnapshotCase(unittest.TestCase):
         self.assertIn("bad-message", r.stdout + r.stderr)
         self.assertEqual(self.state(), before)
 
+    def test_every_hook_of_a_merge_leaves_the_shared_tree_alone(self) -> None:
+        git(self.root, "checkout", "-q", "-b", "side")
+        write(self.root, "a.txt", "a-side\n")
+        git(self.root, "commit", "-q", "-am", "feat: side")
+        git(self.root, "checkout", "-q", "main")
+        for name in ("pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg"):
+            self.legacy_hook(name)
+        self.install()
+        write(self.root, "b.txt", "b-user-edit\n")
+        env = self.env(**self.snippet(
+            "import pathlib, subprocess\n"
+            "gitdir = pathlib.Path(subprocess.check_output(['git', 'rev-parse', '--absolute-git-dir'], encoding='utf-8').strip())\n"
+            "with open(pathlib.Path(os.environ['OUT'], 'stages'), 'a', encoding='utf-8') as f:\n"
+            "    f.write('%s %s %s\\n' % (sys.argv[3], (gitdir / 'MERGE_HEAD').exists(), pathlib.Path('a.txt').read_text(encoding='utf-8').strip()))\n"
+            "with open(pathlib.Path(os.environ['SHARED'], 'b.txt'), 'ab') as f: f.write(b'late\\n')\n"))
+
+        def merge(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["git", *args], cwd=str(self.root), env=env, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace")
+
+        r = merge("merge", "--no-ff", "-m", "feat: merge", "side")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        git(self.root, "reset", "-q", "--soft", "HEAD~1")  # and again, stopped by a conflict and finished by hand
+        write(self.root, "a.txt", "a-main\n")
+        git(self.root, "add", "a.txt")
+        git(self.root, "commit", "-q", "--no-verify", "-m", "feat: main", env=env)
+        (self.out / "stages2").write_text((self.out / "stages").read_text(encoding="utf-8"), encoding="utf-8")
+        (self.out / "stages").unlink()
+        self.assertNotEqual(merge("merge", "side").returncode, 0)
+        write(self.root, "a.txt", "a-resolved\n")
+        git(self.root, "add", "a.txt")
+        r = merge("commit", "-q", "-m", "feat: resolved")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((self.out / "stages2").read_text(encoding="utf-8").splitlines()[:3],
+                         ["pre-merge-commit False a-side", "prepare-commit-msg True a-side", "commit-msg True a-side"])
+        self.assertEqual((self.out / "stages").read_text(encoding="utf-8").splitlines(),
+                         [s + " True a-resolved" for s in ("pre-commit", "prepare-commit-msg", "commit-msg")])
+        self.assertFalse(self.marker.exists())  # none of pre-commit's own hooks, the ones that stash, ran
+        self.assertTrue((self.root / "b.txt").read_bytes().startswith(b"b-user-edit\nlate\n"))
+        self.assertEqual(len(git(self.root, "show", "-s", "--format=%P", "HEAD").split()), 2)
+
+    def test_prepare_commit_msg_passes_every_argument_of_git(self) -> None:
+        self.legacy_hook("prepare-commit-msg")
+        self.install()
+        self.dirty()
+        r = subprocess.run(["git", "commit", "-q", "--amend", "--no-edit"], cwd=str(self.root), env=self.env(),
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        call = [c for c in self.calls_list() if "prepare-commit-msg" in c][0]
+        self.assertRegex(call, r"--commit-msg-filename \S.*COMMIT_EDITMSG --prepare-commit-message-source commit --commit-object-name HEAD")
+
+    def test_an_unstaged_config_file_is_refused_only_when_something_would_be_stashed(self) -> None:
+        git(self.root, "rm", "-q", "--cached", ".pre-commit-config.yaml")
+        git(self.root, "commit", "-q", "-m", "chore: untrack the config")
+        self.install()
+        self.dirty()
+        before = self.state()
+        r = self.commit()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("git add .pre-commit-config.yaml", r.stderr)
+        self.assertEqual((self.calls_list(), self.state()), ([], before))
+        git(self.root, "checkout", "--", "a.txt", "b.txt")
+        self.assertEqual(self.commit().returncode, 0)
+
+    # -- pre-push guard --------------------------------------------------------------------------------------
+
+    def push(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "push", "-q", *args], cwd=str(self.root), env=self.env(), capture_output=True,
+                              text=True, encoding="utf-8", errors="replace")
+
+    def test_guarded_push_is_refused_only_when_pre_commit_would_stash(self) -> None:
+        remote = self.base / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], env=BASE_ENV, check=True)
+        git(self.root, "remote", "add", "origin", str(remote))
+        hook = self.legacy_hook("pre-push")
+        hook.write_text(LEGACY.replace("echo legacy-ran", 'echo "$1 $(cat)"'), encoding="utf-8")
+        self.install("--guard-push")
+        head = git(self.root, "rev-parse", "HEAD")
+        write(self.root, "u.txt", "untracked\n")  # pre-commit does not stash untracked files
+        r = self.push("origin", "HEAD:refs/heads/one")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(self.marker.read_text(encoding="utf-8"), "^origin HEAD %s refs/heads/one 0+$" % head)
+        write(self.root, "c.txt", "c2\n")
+        git(self.root, "commit", "-q", "--no-verify", "-m", "feat: more", "--", "c.txt")
+        head = git(self.root, "rev-parse", "HEAD")
+        write(self.root, "b.txt", "b-user-edit\n")
+        before = self.state()
+        r = self.push("origin", "HEAD:refs/heads/two")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("git worktree add --detach", r.stderr)
+        self.assertIn("push origin %s:refs/heads/two" % head, r.stderr)
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.marker.read_text(encoding="utf-8").count("refs/heads"), 1)
+        self.assertEqual(git(remote, "branch", "--format=%(refname:short)"), "one")
+        git(self.root, "tag", "v1", "HEAD~1")
+        for args in (("v1",), ("HEAD~1:refs/heads/copy",), ("--delete", "one")):  # nothing to check, so nothing is stashed
+            r = self.push("origin", *args)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        lines = [ln.strip()[4:] for ln in self.push("origin", "HEAD:refs/heads/two").stderr.splitlines() if ln.startswith("  git ")]
+        for line in lines:  # the printed way out works as printed
+            r = subprocess.run("git " + line, shell=True, cwd=str(self.root), env=self.env(), capture_output=True,
+                               text=True, encoding="utf-8", errors="replace")
+            self.assertEqual(r.returncode, 0, line + r.stderr)
+        self.assertEqual(git(remote, "rev-parse", "refs/heads/two"), head)
+        self.assertEqual(self.state(), before)
+
+    def test_guarded_push_to_a_url_does_not_print_it(self) -> None:
+        self.legacy_hook("pre-push")
+        self.install("--guard-push")
+        write(self.root, "b.txt", "b-user-edit\n")
+        url = "https://me:hunter2@example.invalid/x.git"
+        ref = "refs/heads/main %s refs/heads/main %s\n" % (git(self.root, "rev-parse", "HEAD"), "0" * 40)
+        r = subprocess.run([sys.executable, str(SCRIPT), "run", "--hook", "pre-push", url, url], cwd=str(self.root),
+                           env=self.env(), input=ref, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("push refused", r.stderr)
+        self.assertNotIn("hunter2", r.stderr)
+
+    def test_the_push_guard_is_asked_for_once_and_removed_by_uninstall(self) -> None:
+        push = self.legacy_hook("pre-push")
+        self.install()
+        self.assertEqual(push.read_text(encoding="utf-8"), LEGACY)
+        self.install("--guard-push")
+        self.legacy_hook("pre-push")  # what `pre-commit install -f` does
+        self.install()  # an update: the guard is put back
+        self.assertIn("--hook pre-push", push.read_text(encoding="utf-8"))
+        self.assertEqual(self.snapshot("uninstall").returncode, 0)
+        self.assertEqual(push.read_text(encoding="utf-8"), LEGACY)
+        self.install()
+        self.assertEqual(push.read_text(encoding="utf-8"), LEGACY)
+
     def test_clean_tree_runs_the_backed_up_commit_msg_hook_with_the_message_file(self) -> None:
         hook = self.legacy_hook("commit-msg")
         hook.write_text(LEGACY.replace("legacy-ran", "legacy-ran $(cat \"$1\")"), encoding="utf-8")
@@ -349,7 +482,20 @@ class SnapshotCase(unittest.TestCase):
         self.assertEqual(Path(cwd).resolve(), self.root)
         self.assertEqual(args, "run --hook-stage pre-commit")
 
-    def test_unborn_branch_runs_pre_commit_in_the_shared_tree(self) -> None:
+    def test_an_edit_that_the_users_diff_settings_hide_still_gets_a_snapshot(self) -> None:
+        write(self.root, ".gitattributes", "*.dat diff=meta\n")
+        write(self.root, "x.dat", "1\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "chore: data")
+        git(self.root, "config", "diff.meta.textconv", "echo same;:")
+        self.install()
+        write(self.root, "x.dat", "2\n")
+        write(self.root, "a.txt", "a2\n")
+        git(self.root, "add", "a.txt")
+        self.assertEqual(self.commit().returncode, 0)
+        self.assertNotEqual(Path(self.calls_list()[0].split("|")[0]).resolve(), self.root)
+
+    def test_unborn_branch_is_refused_only_with_unstaged_changes(self) -> None:
         fresh = init_repo(self.base / "fresh")
         write(fresh, ".pre-commit-config.yaml", "repos: []\n")
         write(fresh, "a.txt", "a\n")
@@ -357,6 +503,11 @@ class SnapshotCase(unittest.TestCase):
         write(fresh, "a.txt", "a-edit\n")
         r = self.snapshot("install", cwd=fresh)
         self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.commit(cwd=fresh)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no commit yet", r.stderr)
+        self.assertEqual((self.calls_list(), (fresh / "a.txt").read_bytes()), ([], b"a-edit\n"))
+        git(fresh, "add", "-A")
         r = self.commit(cwd=fresh)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(Path(self.calls_list()[0].split("|")[0]).resolve(), fresh)

@@ -1,0 +1,6 @@
+{
+  "files": [
+    "scripts/precommit_snapshot.py",
+    "scripts/prepush_tests.py"
+  ]
+}

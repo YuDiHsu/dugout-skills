@@ -32,8 +32,16 @@ AWS_KEY = re.compile(r"AKIA[0-9A-Z]{16}")
 PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 UNVERIFIED_SSL = re.compile(r"verify\s*=\s*False|verify[\"']\s*:\s*False|_create_unverified_context|CERT_NONE|check_hostname\s*=\s*False")
 
+# The staged diff in one fixed form, whatever the user's git configuration and the attributes say (diff.mnemonicPrefix,
+# diff.noprefix, an external diff or `*.py -diff` all change what a parser sees).
+DIFF = ("diff", "--cached", "-U0", "-M", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--submodule=short",
+        "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=ACMRT")
+C_ESCAPES = {"a": "\a", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v"}
+
+
 def git(*args: str) -> str:
-    return subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    out = subprocess.run(["git", "-c", "core.quotepath=false", "-c", "diff.relative=false", *args], capture_output=True, check=True).stdout
+    return out.decode("utf-8", "replace")  # one file in another encoding must not stop the check of the others
 
 
 def utf8_streams() -> None:
@@ -42,14 +50,30 @@ def utf8_streams() -> None:
             stream.reconfigure(encoding="utf-8")
 
 
+def header_path(line: str) -> str:
+    """The path of a `+++ b/<path>` header. git ends a name with spaces with a tab and quotes one with special characters."""
+    name = line[4:].split("\t", 1)[0]
+    if name.startswith('"'):
+        name = re.sub(r"\\([0-7]{3}|.)", lambda m: chr(int(m[1], 8)) if len(m[1]) == 3 else C_ESCAPES.get(m[1], m[1]), name[1:-1])
+    return name[2:] if name.startswith("b/") else ""  # /dev/null: the old half of a changed file type
+
+
 def added_lines(diff: str):
-    """Yield (path, added line) from a unified diff."""
-    path = ""
-    for line in diff.splitlines():
-        if line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else ""
-        elif line.startswith("+") and path:
-            yield path, line[1:]
+    """Yield (path, added line) from a unified diff. `+++` is a header only between `diff --git` and the first `@@`;
+    after that it is an added line that starts with `++`. A file with a NUL byte is binary and is left out."""
+    path, header, lines = "", False, []
+    for line in [*diff.split("\n"), "diff --git "]:  # not splitlines: a form feed inside a line does not end it
+        if line.startswith("diff --git "):
+            if not any("\0" in t for t in lines):
+                yield from ((path, t) for t in lines)
+            path, header, lines = "", True, []
+        elif header:
+            if line.startswith("@@"):
+                header = False
+            elif line.startswith("+++ "):
+                path = header_path(line)
+        elif line.startswith("+"):
+            lines.append(line[1:])
 
 
 def is_env_file(path: str) -> bool:
@@ -88,9 +112,9 @@ def main() -> int:
     p.add_argument("--exclude", action="append", default=[], metavar="GLOB", help="path glob not scanned (repeatable), e.g. the hook folder")
     a = p.parse_args()
     utf8_streams()
-    staged = git("diff", "--cached", "--name-only", "--diff-filter=ACMR").splitlines()
+    staged = [f for f in git("diff", "--cached", "--name-only", "-z", "--diff-filter=ACMRT").split("\0") if f]
     hits = [f"{f}: environment file" for f in staged if is_env_file(f)]
-    hits += scan(git("diff", "--cached", "-U0", "--no-color", "--diff-filter=ACMR"), a.exclude)
+    hits += scan(git(*DIFF), a.exclude)
     for h in hits:
         print(f"blocked: {h}", file=sys.stderr)
     if hits:

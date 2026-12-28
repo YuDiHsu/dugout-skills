@@ -96,6 +96,41 @@ class GuardrailsTest(unittest.TestCase):
         self.stage()
         self.assertBlocked(self.run_hook(), "tests/test_a.py: deleted test file")
 
+    def test_no_file_name_or_neighbour_hides_a_finding(self) -> None:
+        for name in ("tests/test_設定.py", "tests/test_b c.py"):
+            with self.subTest(name=name):
+                self.write(name, "def test_one():\n    pass\n\ndef test_two():\n    pass\n")
+                self.git("add", "-A")
+                self.git("commit", "-q", "-m", "add")
+                self.write(name, "def test_one():\n    pass\n")
+                self.stage()
+                self.assertBlocked(self.run_hook(), f"{name}: removed test test_two")
+                os.remove(self.root / name)
+                self.stage()
+                self.assertBlocked(self.run_hook(), f"{name}: deleted test file")
+                self.git("reset", "-q", "--hard")
+                self.write("src/" + name, "import os  # no" + "qa\n")
+                self.stage()
+                self.assertBlocked(self.run_hook(), f"src/{name}: new suppression")
+                self.git("reset", "-q", "--hard")
+        self.git("config", "diff.mnemonicPrefix", "true")
+        (self.root / "a.txt").write_bytes(b"caf\xe9\n")  # not UTF-8, and first in the diff
+        self.write("app.py", "++ x\np = '/home/me/x'\n")
+        self.stage()
+        self.assertBlocked(self.run_hook(), "app.py: workstation path")
+
+    def test_a_test_file_moved_out_of_the_tests_is_a_deleted_one_whatever_the_settings(self) -> None:
+        for renames in ("true", "false"):
+            with self.subTest(renames=renames):
+                self.git("config", "diff.renames", renames)
+                (self.root / "attic").mkdir(exist_ok=True)
+                self.git("mv", "tests/test_a.py", "attic/test_a.py.txt")
+                self.assertBlocked(self.run_hook(), "tests/test_a.py: deleted test file")
+                self.git("reset", "-q", "--hard")
+                self.git("mv", "tests/test_a.py", "tests/test_renamed.py")
+                self.assertEqual(self.run_hook().returncode, 0)
+                self.git("reset", "-q", "--hard")
+
     def test_custom_tests_dir(self) -> None:
         self.write("spec/test_b.py", "def test_b():\n    pass\n")
         self.git("add", "-A")
