@@ -23,8 +23,10 @@ Decisions; the most severe one found anywhere in the text wins:
          across every namespace, removing the file-system root or the home folder), a call that reaches
          this script with a first line that already starts with `danger-review:` (only the omp extension
          may add it, and it strips such lines from the agent's calls before it asks), a
-         text that names the grants file, and a command that may write the queue file (reading it
-         passes) or runs a queue command other than `queue list`
+         text that names the grants file, a command that may write the queue file (reading it
+         passes) or runs a queue command other than `queue list`, and a command that starts one of the
+         review's hook scripts or runs this script with anything but a read command (only a harness does: the
+         omp extension as its own child process, Claude Code and Codex as their hooks)
 
 Code cells (language not js) and heredoc bodies fed to a Python interpreter are read as a Python syntax
 tree (`python_view`): only command sinks (subprocess, os.system, ...) and calls that carry string
@@ -43,7 +45,8 @@ Commands (options go before the command):
                  -> {"section", "brief", "ok"}: the dialog rows of that answer (or the line that says there is
                  none) and a log line `explain` with the outcome, the model and the time, not the text
   grant          stdin JSON {"findings": [...], "session", "agent", "tool_call_id"}: store the owner's
-                 Yes for each grantable `ask` finding for the adapter's grants.ttl_minutes (0 = off)
+                 Yes for each grantable `ask` finding for the adapter's grants.ttl_minutes (0 = off). The omp
+                 extension runs it after the owner's Yes; a call from an agent that runs it is refused
   log            stdin JSON {"event": ..., ...} -> appends one redacted line to the log
   explain TEXT   classify TEXT (--tool eval for a code cell) and print the decision; no log
   queue list     show the calls that wait for the owner (read-only; `--json` for a machine). The file is a
@@ -63,6 +66,15 @@ Commands (options go before the command):
                  hook then runs that copy with that adapter and the block sets allowManagedHooksOnly and
                  requiredMinimumVersion. With --check FILE exit 1 when the settings file lacks a handler or deny rule of
                  the block, or switches the review off (disableAllHooks, a DANGER_REVIEW_ variable in `env`)
+  codex-settings   print what registers codex_hook.py in Codex (checked on Codex CLI 0.180.0): the hooks block to merge into
+                 `.codex/hooks.json` (other hooks stay next to it) and the whole rule file `.codex/rules/danger-review.rules`,
+                 which makes Codex prompt the owner for the approval gate. --part hooks or --part rules prints one of them
+                 alone (default: both, each under a `#` line that names its file). --skill-path is the skill folder
+                 relative to the project (default: the destination the project's skills lock records for the `codex`
+                 harness, else .agents/skills/reviewing-dangerous-commands). With --check DIR (the project's `.codex`
+                 folder) exit 1 when a handler of the block is missing or differs, the rule file is missing or changed, or
+                 the project's or the user's config.toml turns hooks off or lets a model answer approvals (auto-review).
+                 Whether Codex trusts the hooks cannot be read from files: the check says so every time
 
 Exit status: 0 done (the decision is in the output), 1 adapter or config problems found, 2 usage error.
 """
@@ -147,6 +159,10 @@ try:
     )
     from dc_rules.claude import (  # noqa: F401
         claude_skill_folder, settings_block as claude_settings_block, settings_missing as claude_settings_missing, settings_text as claude_settings_text,
+    )
+    from dc_rules.codex import (  # noqa: F401
+        HOOKS_REL as CODEX_HOOKS_REL, RULES_REL as CODEX_RULES_REL, codex_home, codex_skill_folder, rules_text as codex_rules_text,
+        settings_block as codex_settings_block, settings_problems as codex_settings_problems, settings_text as codex_settings_text,
     )
     from dc_rules import explain as explanations
     from dc_rules.dialog import label_language, load_labels
@@ -245,12 +261,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-log", action="store_true", help="do not write the log")
     ap.add_argument("--tool", default="bash", choices=("bash", "eval"), help="explain: what the text is (default bash)")
     ap.add_argument("--language", choices=("py", "js"), help="explain: the language of an eval cell (js is not read as Python)")
-    ap.add_argument("--check", type=Path, metavar="FILE", help="judge-rule: exit 1 unless FILE contains the block verbatim; claude-settings: exit 1 unless the settings file holds the block")
+    ap.add_argument("--check", type=Path, metavar="FILE", help="judge-rule: exit 1 unless FILE contains the block verbatim; claude-settings: exit 1 unless the settings file holds the block; codex-settings: the project's .codex folder, exit 1 unless its hooks.json and rule file hold what is generated")
     ap.add_argument("--platform", choices=("windows", "posix"), default="windows" if os.name == "nt" else "posix", help="claude-settings: the launcher to write (py -3 or python3)")
-    ap.add_argument("--skill-path", help="claude-settings: the skill folder relative to the project (default: where the project's skills lock puts the copy for Claude Code)")
+    ap.add_argument("--skill-path", help="claude-settings, codex-settings: the skill folder relative to the project (default: where the project's skills lock puts the copy for that harness)")
+    ap.add_argument("--part", choices=("hooks", "rules"), help="codex-settings: print only the hooks block or only the rule file (default: both)")
     ap.add_argument("--managed-skill-dir", help="claude-settings: absolute skill folder for a managed-settings file")
     ap.add_argument("--managed-adapter", help="claude-settings: absolute adapter file for a managed-settings file")
-    ap.add_argument("command", choices=("classify", "explanation", "grant", "log", "explain", "queue", "check-adapter", "patterns", "judge-rule", "claude-settings"))
+    ap.add_argument("command", choices=("classify", "explanation", "grant", "log", "explain", "queue", "check-adapter", "patterns", "judge-rule", "claude-settings", "codex-settings"))
     ap.add_argument("text", nargs=argparse.REMAINDER, help="explain: the command to classify (everything after the command word); queue: the queue command and its flags")
     a = ap.parse_args(argv)
 
@@ -260,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
     adapter_path = a.adapter or root / ADAPTER_REL
     log_path = a.log or root / LOG_REL
 
-    if a.command in ("check-adapter", "patterns", "judge-rule", "claude-settings"):
+    if a.command in ("check-adapter", "patterns", "judge-rule", "claude-settings", "codex-settings"):
         try:
             ad = load_adapter(adapter_path)
         except AdapterError as exc:
@@ -299,6 +316,29 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"{a.check}: stale or missing; regenerate with `claude-settings`:\n  " + "\n  ".join(problems))
                     return 1
                 print(f"{a.check}: Claude Code hook settings are current")
+        elif a.command == "codex-settings":
+            skill_rel = (a.skill_path or codex_skill_folder(root)).replace("\\", "/").strip("/")
+            try:
+                block = codex_settings_text(codex_settings_block(ad, skill_rel))
+            except ValueError as exc:
+                ap.error(str(exc))
+            if a.check:
+                folder = a.check.parent if a.check.is_file() else a.check
+                problems, notes = codex_settings_problems(ad, skill_rel, folder, codex_home(dict(os.environ)), dict(os.environ))
+                if problems:
+                    print(f"{folder.as_posix()}: stale or missing; regenerate with `codex-settings`:\n  " + "\n  ".join(problems))
+                else:
+                    print(f"{folder.as_posix()}: the Codex hooks block and the rule file are current")
+                for note in notes:
+                    print(f"note: {note}")
+                return 1 if problems else 0
+            if a.part == "hooks":
+                sys.stdout.write(block)
+            elif a.part == "rules":
+                sys.stdout.write(codex_rules_text(ad))
+            else:
+                sys.stdout.write(f"# {CODEX_HOOKS_REL}: merge these entries into the file's `hooks` (keep the hooks of other tools)\n{block}"
+                                 f"# {CODEX_RULES_REL}: the whole file\n{codex_rules_text(ad)}")
         elif a.command == "judge-rule":
             block = judge_rule(ad)
             if not a.check:

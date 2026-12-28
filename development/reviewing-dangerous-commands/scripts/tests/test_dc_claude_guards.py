@@ -86,6 +86,15 @@ class ShellCommandTests(HookCase):
         self.ask("cd .claude/skills/reviewing-dangerous-commands/scripts && rm claude_hook.py")
         self.ask("cd .claude/skills/reviewing-dangerous-commands/scripts && echo pass > claude_hook.py")
 
+    def test_a_command_that_feeds_the_hook_an_event_or_stores_a_grant_is_refused(self) -> None:
+        script = ".claude/skills/reviewing-dangerous-commands/scripts"
+        for cmd in (f"py -3 {script}/claude_hook.py post < event.json", f"cat event.json | python3 {script}/claude_hook.py pre",
+                    f"python3 {script}/danger_classify.py grant < findings.json"):
+            for mode in ("default", "bypassPermissions"):
+                decision, reason = self.decision(self.pre(cmd, mode=mode))
+                self.assertEqual(decision, "deny", cmd)  # refused, not put to the owner
+                self.assertIn("approves nothing", reason, cmd)
+
     def test_reading_staging_and_running_the_reviewer_pass(self) -> None:
         script = ".claude/skills/reviewing-dangerous-commands/scripts"
         for cmd in (f"cat {SETTINGS}", f"jq .hooks {SETTINGS}", f"grep -n onFailure {SETTINGS} {ADAPTER}", f"git diff -- {SETTINGS}", f"git add {SETTINGS} {ADAPTER}",

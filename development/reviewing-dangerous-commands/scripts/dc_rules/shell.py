@@ -132,7 +132,7 @@ def _python_stdin(head: str) -> bool:
 
 
 # global flags of this script that take a value (`--root X`); `--no-log` takes none
-OWN_VALUE_FLAGS = {"--root", "--adapter", "--log", "--tool", "--language", "--check"}
+OWN_VALUE_FLAGS = {"--root", "--adapter", "--log", "--tool", "--language", "--check", "--platform", "--skill-path", "--part", "--managed-skill-dir", "--managed-adapter"}
 
 
 def own_cli_text(toks: list[str]) -> bool:
@@ -157,6 +157,37 @@ def own_cli_text(toks: list[str]) -> bool:
     while toks and toks[0].startswith("-"):
         toks = toks[2:] if toks[0] in OWN_VALUE_FLAGS else toks[1:]
     return bool(toks) and toks[0] in ("explain", "classify")
+
+
+def shell_words(text: str) -> list[tuple[int, int, bool]]:
+    """(start, end, is_operator) of the top-level shell words of text: quotes and backslashes keep a word
+    whole; `;`, a line end, `&`, `|`, `(` and `)` outside quotes are one-character operators."""
+    out: list[tuple[int, int, bool]] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in " \t\r":
+            i += 1
+        elif c == "\\" and text[i + 1 : i + 2] == "\n":
+            i += 2
+        elif c in ";\n&|()":
+            out.append((i, i + 1, True))
+            i += 1
+        else:
+            start = i
+            while i < n and text[i] not in " \t\r;\n&|()":
+                if text[i] == "\\":
+                    i += 2
+                elif text[i] in "'\"":
+                    q = text[i]
+                    i += 1
+                    while i < n and text[i] != q:
+                        i += 2 if q == '"' and text[i] == "\\" else 1
+                    i += 1
+                else:
+                    i += 1
+            out.append((start, min(i, n), False))
+    return out
 
 
 def _heredocs(text: str) -> tuple[str, list[tuple[str, tuple[list[str], list[str]] | None]]]:

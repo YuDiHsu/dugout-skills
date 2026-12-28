@@ -226,11 +226,11 @@ def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None, links: 
 RMTREE_RE = re.compile(r"\brmtree\s*\(\s*(?:[rRfF]?([\"'])(.*?)\1|([^)]*))")
 
 
-def code_rmtree(s: str, ad: dict[str, Any], root: Path, links: bool = False) -> list[Finding]:
+def code_rmtree(s: str, ad: dict[str, Any], root: Path, links: bool = False, start: str | None = None) -> list[Finding]:
     out = []
     for m in RMTREE_RE.finditer(s):
         if m.group(2) is not None:
-            f = path_finding(m.group(2), ad, root, str(root), "rmtree", links)
+            f = path_finding(m.group(2), ad, root, start or str(root), "rmtree", links)
         else:
             expr = m.group(3).strip()
             f = Finding("judge", "fs-variable", f"rmtree of a path the reviewer cannot read ({expr})", expr)

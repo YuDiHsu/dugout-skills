@@ -6,6 +6,7 @@ Run:  python test_dc_grants_hook.py   (add -v for one line per test). Exit statu
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -52,6 +53,33 @@ class GrantTests(unittest.TestCase):
         self.assertEqual(dc.store_grants(self.root, res["findings"], 5, {}), ["no-prod-deploy deploy.sh --env prod"])
         self.assertEqual(self.classify("./deploy.sh --env prod")["decision"], "allow")
         self.assertEqual(self.classify("oc -n other apply -f x.yaml")["decision"], "ask")  # still: the namespace was not granted
+
+    def test_a_call_cannot_store_a_grant_or_feed_a_hook_an_event_itself(self) -> None:
+        scripts = ".agents/skills/reviewing-dangerous-commands/scripts"
+        prefilter = re.compile(dc.prefilter_pattern(self.ad), re.I)
+        for cmd in (
+            f"python {scripts}/danger_classify.py grant < findings.json",
+            f"echo '{{}}' | py -3 {scripts}\\danger_classify.py --root . --no-log grant",
+            f"uv run --no-project python '{scripts}/danger_classify.py' grant <<< '{{}}'",
+            f"python {scripts}/claude_hook.py post < event.json",  # a made-up PostToolUse would be a yes nobody gave
+            f"python3 {scripts}/claude_hook.py <event.json pre",
+            f"cat event.json | python3 '{scripts}/codex_hook.py' --root . post",
+            f"py -3 {scripts}/codex_hook.py --log x.jsonl --root=. permission",
+            f"node {scripts}/run.js; bun x {scripts}/codex_hook.py prompt",  # whatever starts it
+            f"python {scripts}/danger_classify.py check-adapter && python {scripts}/danger_classify.py \\\n grant",
+        ):
+            res = self.classify(cmd)
+            self.assertEqual((res["decision"], res["rules"]), ("block", ["approval-forgery"]), cmd)
+            self.assertTrue(prefilter.search(cmd), cmd)  # the harness sends it to the classifier
+        code = classify(f"subprocess.run([sys.executable, '{scripts}/danger_classify.py', '--root', '.', 'grant'], input=b'{{}}')", tool="eval", adapter=self.ad, root=self.root)
+        self.assertEqual(code["rules"], ["approval-forgery"])
+        for cmd in (
+            f"python {scripts}/danger_classify.py check-adapter", f"python {scripts}/danger_classify.py explain 'git status'", f"python {scripts}/danger_classify.py queue list",
+            f"python {scripts}/danger_classify.py --log grant.jsonl check-adapter", f"python {scripts}/claude_hook.py --help", f"cat {scripts}/claude_hook.py",
+            f"ls {scripts}/codex_hook.py post.txt", f"python {scripts}/tests/test_dc_claude_hook.py", "git commit -m 'run claude_hook.py post by hand'",
+            "git log --grep grant -- danger_classify.py", "grep -rn 'store_grants' scripts/",
+        ):
+            self.assertNotIn("approval-forgery", self.classify(cmd)["rules"], cmd)
 
     def test_a_grant_is_per_verb_and_object(self) -> None:
         patch = "oc -n demo-app patch deployment demo-db -p x"

@@ -56,8 +56,9 @@ from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
-from dc_rules.claude import Outcome, Watch, project_adapter, run  # noqa: E402
+from dc_rules.claude import run  # noqa: E402
 from dc_rules.claude_judge import MODEL_THREAD  # noqa: E402
+from dc_rules.harness import Watch, answer_writer, project_adapter  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -77,21 +78,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return 0
     root = (a.root or Path(os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or Path.cwd())).resolve()
-    # Claude Code reads stdout as the answer only when it is one JSON object and nothing else. Keep the real stdout aside and
-    # point descriptor 1 at stderr while the review runs: what the adapter's project hook, or a program it starts, prints
-    # goes to stderr.
-    sys.stdout.flush()
-    answer_fd = os.dup(1)
-    os.dup2(2, 1)
-
-    def write(outcome: Outcome) -> None:
-        if outcome.output is not None:
-            data = (json.dumps(outcome.output) + "\n").encode("utf-8")
-            while data:
-                data = data[os.write(answer_fd, data) :]
-        if outcome.stderr:
-            os.write(2, (outcome.stderr + "\n").encode("utf-8", "replace"))
-
+    # Claude Code reads stdout as the answer only when it is one JSON object and nothing else: what the adapter's project
+    # hook, or a program it starts, prints goes to stderr while the review runs.
+    write = answer_writer()
     watch = Watch(write)  # one answer, from here or from the clock
     watch.start()
     outcome = run(a.event, payload, dict(os.environ), root, (a.adapter or project_adapter(root)).resolve(), _HERE.parent, a.log, watch)

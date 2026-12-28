@@ -45,5 +45,8 @@
  "judged_answered": "它回答「是」的題目：{question}",
  "judge_off": "未設定 judge 模型（judge.backend 為 off）",
  "judge_nested": "在 judge 模型自己的 session 裡不再詢問 judge 模型",
- "no_reason": "未提供理由"
+ "no_reason": "未提供理由",
+ "codex_rule": "danger-review：由 {owner} 決定。引號內的文字說明規則、原因與實際指令。選「是」只核可該指令一次，代理重新送出後才會執行；選「否」則拒絕。",
+ "codex_not_asked": "danger-review：有一個需要 {owner} 核可的呼叫，Codex 沒有顯示核可提示，因此沒有核可任何東西，該呼叫也沒有執行。規則檔 .codex/rules/danger-review.rules 沒有載入或沒有符合。請檢查（danger_classify.py --check .codex codex-settings）、確認專案已被信任，然後重新啟動 Codex。",
+ "judge_missing": "找不到 judge 程式 `claude`（judge.backend 為 claude-cli），因此沒有詢問 judge"
 }

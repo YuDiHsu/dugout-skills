@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shlex
 import sys
@@ -15,6 +16,7 @@ from typing import Any
 
 from .adapter import AdapterError, DEFAULTS, _copy_defaults
 from .core import CONTEXT, DECISIONS, Finding, MARKER_GUARD_RE, QUEUE_GIT_READERS, QUEUE_READERS, QUEUE_REL, QUEUE_WRITE_COMMAND_RE, RANK, base
+from .commands import forges_approval
 from .data import INLINE_CODE_RE, kafka, qdrant, sql, storage
 from .dialog import compose, items_of, load_labels, locate, search_until
 from .explain import request
@@ -24,7 +26,7 @@ from .grants import GRANTS_NAME, grantable, live_grants
 from .judge import JUDGE_IDS, judge_pattern, judge_questions, prefilter_pattern
 from .kube import helm, kube
 from .pyview import python_view
-from .shell import ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _cd_folder, _cd_target, _heredocs, own_cli_text, split_segments, texts_of, tokenize, tool_word, until_operator
+from .shell import ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _cd_folder, _cd_target, _heredocs, own_cli_text, shell_words, split_segments, texts_of, tokenize, tool_word, until_operator
 from .unknown import unknown_tool
 
 
@@ -84,12 +86,14 @@ GIT_ENV_RE = re.compile(r"\bGIT_(?:DIR|WORK_TREE)=", re.I)
 LOAD_RE = re.compile(r"\s*%load\s+(.+?)\s*")
 
 
-def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = True, links: bool = False) -> list[Finding]:
+def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = True, links: bool = False, start: str | None = None) -> list[Finding]:
     """The generic findings of one text: `bash` is read as commands, `eval` as a code cell. With split=False
-    the whole text is one segment (a call's source from python_view, which may span lines)."""
+    the whole text is one segment (a call's source from python_view, which may span lines). `start` is the folder the
+    call starts in (the project root unless given)."""
     findings: list[Finding] = []
     allow_rules = [r for r in ad["rules"] if r["decision"] == "allow"]
-    cwd: str | None = str(root)  # the folder relative paths mean now; None once a cd leads somewhere unknown
+    start = start or str(root)
+    cwd: str | None = start  # the folder relative paths mean now; None once a cd leads somewhere unknown
     pushed: list[str | None] = []
     cd_unseen = False  # a cd the tracking missed (`{ cd x; ...}`, `bash -c "cd x && ..."`): git then runs in an unknown folder
     git_env = False  # GIT_DIR or GIT_WORK_TREE was set on this line: git then works on a repository we cannot name
@@ -136,7 +140,7 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
                         if tool_word(gtoks, i) == "git":
                             seg_findings += git(until_operator(gtoks[i + 1 :]), ad, repo, moved)
                 words = tokenize(QUIET_TAIL_RE.sub("", seg)) if tool == "bash" and s == seg else toks
-                written = [s[a:b] for a, b, operator in _shell_words(s) if not operator]
+                written = [s[a:b] for a, b, operator in shell_words(s) if not operator]
                 hidden = next((w for w in written if not w.startswith("-") and hides_dots(w)), None)
                 seg_findings += fs(words, ad, root, cwd, links, hidden)
                 seg_findings += sql(s, code, ad)
@@ -144,7 +148,7 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
                 seg_findings += kafka(s, ad)
                 seg_findings += qdrant(s, ad)
                 if code:
-                    seg_findings += code_rmtree(s, ad, root, links)
+                    seg_findings += code_rmtree(s, ad, root, links, start)
         if tool == "bash":
             seg_findings += unknown_tool(seg, ad)
         if allow_rules and any(r["rx"].search(seg) for r in allow_rules):
@@ -153,16 +157,16 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
     return findings
 
 
-def _scan_view(view: tuple[list[str], list[str]], ad: dict[str, Any], root: Path, links: bool) -> list[Finding]:
+def _scan_view(view: tuple[list[str], list[str]], ad: dict[str, Any], root: Path, links: bool, start: str | None) -> list[Finding]:
     """Review a python_view: its commands like bash text, its code calls like a code cell."""
     commands, code = view
-    findings = _scan("bash", "\n".join(commands), ad, root, links=links) if commands else []
+    findings = _scan("bash", "\n".join(commands), ad, root, links=links, start=start) if commands else []
     for c in code:
-        findings += _scan("eval", c, ad, root, split=False, links=links)
+        findings += _scan("eval", c, ad, root, split=False, links=links, start=start)
     return findings
 
 
-def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None) -> tuple[list[Finding], str]:
+def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None, start: str | None) -> tuple[list[Finding], str]:
     """(findings, reviewed): the generic findings of text, and the text the adapter's ask and judge rules run
     over: for bash the text without data heredoc bodies and without parsed Python bodies, plus each parsed
     body's view; for an eval cell with a view, the view."""
@@ -170,16 +174,16 @@ def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str 
     if tool == "eval":
         view = None if language == "js" else python_view(text)
         if view is None:
-            return _scan("eval", text, ad, root, links=links), text
-        return _scan_view(view, ad, root, links), "\n".join([*view[0], *view[1]])
+            return _scan("eval", text, ad, root, links=links, start=start), text
+        return _scan_view(view, ad, root, links, start), "\n".join([*view[0], *view[1]])
     kept, bodies = _heredocs(text)
-    findings = _scan("bash", kept, ad, root, links=links)
+    findings = _scan("bash", kept, ad, root, links=links, start=start)
     reviewed = [kept]
     for body, view in bodies:  # `python - <<EOF`, `psql <<EOF`: the body is code
         if view is None:
-            findings += _scan("eval", body, ad, root, links=links)
+            findings += _scan("eval", body, ad, root, links=links, start=start)
         else:
-            findings += _scan_view(view, ad, root, links)
+            findings += _scan_view(view, ad, root, links, start)
             reviewed += [*view[0], *view[1]]
     return findings, "\n".join(reviewed)
 
@@ -189,37 +193,6 @@ GIT_MESSAGE_ALONE_RE = re.compile(r"-[A-Za-z]*m|--message")
 GIT_MESSAGE_ATTACHED_RE = re.compile(r"(?:-[A-Za-z]*m|--message=)([\"'].*)", re.S)
 GH_MESSAGE_ALONE_RE = re.compile(r"--(?:title|body)")
 GH_MESSAGE_ATTACHED_RE = re.compile(r"--(?:title|body)=([\"'].*)", re.S)
-
-
-def _shell_words(text: str) -> list[tuple[int, int, bool]]:
-    """(start, end, is_operator) of the top-level shell words of text: quotes and backslashes keep a word
-    whole; `;`, a line end, `&`, `|`, `(` and `)` outside quotes are one-character operators."""
-    out: list[tuple[int, int, bool]] = []
-    i, n = 0, len(text)
-    while i < n:
-        c = text[i]
-        if c in " \t\r":
-            i += 1
-        elif c == "\\" and text[i + 1 : i + 2] == "\n":
-            i += 2
-        elif c in ";\n&|()":
-            out.append((i, i + 1, True))
-            i += 1
-        else:
-            start = i
-            while i < n and text[i] not in " \t\r;\n&|()":
-                if text[i] == "\\":
-                    i += 2
-                elif text[i] in "'\"":
-                    q = text[i]
-                    i += 1
-                    while i < n and text[i] != q:
-                        i += 2 if q == '"' and text[i] == "\\" else 1
-                    i += 1
-                else:
-                    i += 1
-            out.append((start, min(i, n), False))
-    return out
 
 
 def _plain_quoted(word: str) -> bool:
@@ -252,7 +225,7 @@ def strip_message_values(text: str) -> str:
     `--title`/`--body` (VALUE or `=VALUE`), up to the next `;`, `&&`, `||`, `|` or line end. A value is removed
     only when it is one quoted string the shell does not expand (see `_plain_quoted`): `"$(cat .env)"` runs, so
     it stays; `-F file` reads a file and stays; a heredoc body is not touched."""
-    words = _shell_words(text)
+    words = shell_words(text)
     spans: list[tuple[int, int]] = []
 
     def raw(k: int) -> str:
@@ -302,13 +275,25 @@ def strip_message_values(text: str) -> str:
     return "".join(out) + text[pos:]
 
 
+def _command_words(text: str) -> str:
+    """text with quotes, commas, brackets and line continuations removed, so `["python", "x.py", "queue", "add"]` in
+    code reads like the command line it starts."""
+    return re.sub(r"[\"',\[\]()]", " ", re.sub(r"\\\r?\n", " ", text))
+
+
+FORGERY_BLOCK = Finding(
+    "block", "approval-forgery",
+    "only the harness starts the review's hook scripts and only the review stores a grant; a call may start a hook script only with `--help`, and danger_classify.py only with a read command written out (check-adapter, explain, queue list, claude-settings, codex-settings, ...). An event or a grant made by a call approves nothing. Remove it from the call",
+    "",
+)
+
+
 def _queue_write(tool: str, text: str, ad: dict[str, Any]) -> bool:
     """True for a text that may write the queue file (the adapter's `queue.file`): a `danger_classify.py queue`
     command other than `queue list`, a code cell or code heredoc that names the file, or a shell command that names
     it and is not a plain reader (`cat`, `grep`, `jq`, `git add|diff|commit` ..., with no redirection into it).
     Reading, staging and searching pass: the file is a report of what waits, it approves nothing."""
-    words = re.sub(r"[\"',\[\]()]", " ", re.sub(r"\\\r?\n", " ", text))
-    if QUEUE_WRITE_COMMAND_RE.search(words):
+    if QUEUE_WRITE_COMMAND_RE.search(_command_words(text)):
         return True
     queue = ad.get("queue") if isinstance(ad, dict) else None
     name = (queue["file"] if isinstance(queue, dict) and isinstance(queue.get("file"), str) else QUEUE_REL).rsplit("/", 1)[-1].lower()
@@ -348,11 +333,49 @@ QUEUE_BLOCK = Finding(
 )
 
 
-def analyse(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None) -> list[Finding]:
+def start_folders(root: Path, cwd: Path | None) -> list[str]:
+    """The folders a relative path may be read from when a call starts in cwd: the real folder (written below `root` when
+    it is inside the project, however either was spelled), and for a link inside the project the folder it is written as."""
+    if cwd is None:
+        return [str(root)]
+    full = os.path.abspath(cwd)
+    real, real_root = os.path.realpath(cwd), os.path.realpath(root)
+    below = _below(real, real_root)
+    out = [real if below is None else os.path.normpath(os.path.join(root, below))]
+    written = _below(full, os.path.abspath(root))
+    if written is not None:
+        out.append(os.path.normpath(os.path.join(root, written)))
+    return list({os.path.normcase(f): f for f in out}.values())
+
+
+def _below(folder: str, root: str) -> str | None:
+    f, r = os.path.normcase(folder), os.path.normcase(root)
+    return "." if f == r else folder[len(r.rstrip("\\/")) + 1 :] if f.startswith(r.rstrip("\\/") + os.sep) else None
+
+
+def from_folder(text: str, root: Path, cwd: Path | None) -> str:
+    """text behind a `cd` to the folder the call starts in, when that is not the project root: what the adapter's rules,
+    the project hook and the prefilter read, so a rule about a folder sees a call made there. The generic rules get the
+    folder itself (`start_folders`) and depend on no quoting."""
+    if cwd is None:
+        return text
+    folder = Path(start_folders(root, cwd)[0])
+    if os.path.normcase(folder) == os.path.normcase(os.path.normpath(root)):
+        return text
+    try:
+        shown = folder.relative_to(os.path.normpath(root)).as_posix()
+    except ValueError:
+        shown = folder.as_posix()
+    return f"cd {shlex.quote(shown)}\n{text}"
+
+
+def analyse(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, cwd: Path | None = None) -> list[Finding]:
     if MARKER_GUARD_RE.match(text):
         return [Finding("block", "approval-marker", "a first line that starts with `danger-review:` (owner-approved, reviewed, context) is added by the danger-review extension; a call may not carry it. Remove that line and run the command again", "")]
     names_grants = GRANTS_NAME in text.lower()
     writes_queue = _queue_write(tool, text, ad)
+    folders = start_folders(root, cwd)
+    forges = forges_approval(tool, text, Path(folders[0]), language)
     if tool == "eval":
         m = LOAD_RE.fullmatch(text)
         if m:  # `%load file` runs the file: review its code
@@ -364,16 +387,21 @@ def analyse(tool: str, text: str, ad: dict[str, Any], root: Path, language: str 
                 text = full.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
                 return [Finding("ask", "eval-load-unreadable", f"%load of {p.as_posix()}, which the reviewer cannot read ({type(exc).__name__})", p.as_posix())]
+    if forges or (tool == "eval" and forges_approval(tool, text, Path(folders[0]), language)):  # also in the file a `%load` runs
+        return [FORGERY_BLOCK]
     if writes_queue or _queue_write(tool, text, ad):
         return [QUEUE_BLOCK]
     if names_grants or GRANTS_NAME in text.lower():
         return [Finding("block", "grants-file", "the owner's grants file is written by the danger-review extension only; a command or code may not name, read or change it. Remove it from the call", "")]
-    findings, reviewed = _review(tool, text, ad, root, language)
+    findings, reviewed = _review(tool, text, ad, root, language, folders[0])
+    for other in folders[1:]:
+        findings += _review(tool, text, ad, root, language, other)[0]
     blocked = strip_message_values(text) if any(r["decision"] == "block" for r in ad["rules"]) else text
     for r in ad["rules"]:
         if r["decision"] == "allow":
             continue
-        m = r["rx"].search(blocked if r["decision"] == "block" else reviewed)  # a block rule reads everything, data included, except the message of a commit
+        read = blocked if r["decision"] == "block" else reviewed
+        m = r["rx"].search(read) or (r["rx"].search(from_folder(read, root, cwd)) if cwd else None)  # a block rule reads everything, data included, except the message of a commit
         if m:
             findings.append(Finding(r["decision"], r["id"], r["why"] + (f". Use: {r['use']}" if r.get("use") else ""), m.group(0).strip()[:200], use=str(r.get("use") or "")))
     return findings
@@ -454,7 +482,7 @@ def _context_line(result: dict[str, Any]) -> str:
     return line if len(line) <= 400 else line[:397] + "..."
 
 
-def owner_dialog(findings: list[Finding], tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, until: float | None = None, broken: bool = False) -> dict[str, Any] | None:
+def owner_dialog(findings: list[Finding], tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, until: float | None = None, broken: bool = False, cwd: Path | None = None) -> dict[str, Any] | None:
     """What the owner is shown about these findings (dialog.py), with the request for a model's explanation of them
     (explain.py) when the adapter asks for one, or None when it cannot be built: the plain English reasons are shown
     then. Display only, so no failure here may reach the decision. The triggering lines of a multi-line call are
@@ -466,7 +494,7 @@ def owner_dialog(findings: list[Finding], tool: str, text: str, ad: dict[str, An
         lines: dict[tuple[str, str, str, str], list[int]] = {}
         if until is not None and "\n" in text:
             try:
-                lines = locate(tool, text, shown, lambda source: analyse(tool, source, ad, root, language), re.compile(prefilter_pattern(ad), re.I), until)
+                lines = locate(tool, text, shown, lambda source: analyse(tool, source, ad, root, language, cwd), re.compile(prefilter_pattern(ad), re.I), until)
             except Exception:  # noqa: BLE001 - no line is named
                 lines = {}
         dialog = compose(items_of(shown, lines), labels, ad["owner"], tool, text, broken)
@@ -479,7 +507,7 @@ def owner_dialog(findings: list[Finding], tool: str, text: str, ad: dict[str, An
         return None
 
 
-def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, hook_context: dict[str, Any] | None = None) -> dict[str, Any]:
+def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, hook_context: dict[str, Any] | None = None, cwd: Path | None = None) -> dict[str, Any]:
     """Classify one bash command or code cell. language is the code cell's language (`js` is not read as Python).
     The result holds decision, reasons, rules, objects, owner and
       findings  every finding as {decision, rule, why, obj}
@@ -488,11 +516,13 @@ def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str
       context   for a judge decision, the line that tells the judge model how the classifier read the call
       granted   the "rule obj" grants that applied
       dialog    only for ask and judge: what the owner dialog shows (dialog.py); absent when it cannot be built
-    A project hook (adapter key `hook`) adds findings; it can raise a decision, never lower it."""
+    A project hook (adapter key `hook`) adds findings; it can raise a decision, never lower it.
+    `cwd` is the folder the call starts in when the harness says it (relative paths are read from there); a project hook
+    then gets the text behind a `cd` to it."""
     owner = ad.get("owner", DEFAULTS["owner"]) if isinstance(ad, dict) else DEFAULTS["owner"]
     started = time.monotonic()
     try:
-        findings = analyse(tool, text, ad, root, language)
+        findings = analyse(tool, text, ad, root, language, cwd)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, re.error) as exc:
         # fail closed: a text the reviewer cannot read goes to the owner
         failed = [Finding("ask", "classifier-error", f"classifier error, the owner decides: {type(exc).__name__}: {exc}", review_error=True)]
@@ -503,7 +533,7 @@ def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str
         return result
     fast = time.monotonic() - started < 1.0  # a slow reading (git probes) is not repeated to find lines
     if ad.get("hook") and not any(f.decision == "block" for f in findings):
-        findings += hook_findings(ad, root, tool, text, hook_context)
+        findings += hook_findings(ad, root, tool, from_folder(text, root, cwd) if tool == "bash" else text, hook_context)
     result = _result(findings, owner)
     decision = result["decision"]
     ttl = ad.get("grants", {}).get("ttl_minutes", 0)
@@ -517,7 +547,7 @@ def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str
     elif decision == "allow" and re.search(judge_pattern(ad), text, re.I):
         result["mark"] = "reviewed"
     if decision in ("ask", "judge"):
-        dialog = owner_dialog(findings, tool, text, ad, root, language, search_until(started) if fast else None, "review_error" in result)
+        dialog = owner_dialog(findings, tool, text, ad, root, language, search_until(started) if fast else None, "review_error" in result, cwd)
         if dialog:
             result["dialog"] = dialog
     return result

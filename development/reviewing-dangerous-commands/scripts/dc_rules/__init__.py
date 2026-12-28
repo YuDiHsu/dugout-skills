@@ -2,5 +2,5 @@
 
 Projects import the public names from danger_classify.py, never from here. Layers, lowest first: core and pyview
 (no imports from the package), adapter, shell, the rule modules (kube, git, fs, data, unknown, grants, log),
-judge, classify.
+commands (which program a call starts), judge, classify; then the harness hooks (harness, which claude and codex share).
 """

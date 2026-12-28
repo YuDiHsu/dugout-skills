@@ -7,7 +7,8 @@ Run:  python test_danger_classify.py            (all tests)
 One file alone:  python tests/test_dc_git.py
 Each file runs in its own interpreter, with this one's -X and -W options and environment, several at once; a file's
 output is printed in one piece when it ends. The default number of files at once is TEST_JOBS from the environment,
-else the CPU count. test_dc_wallclock.py measures elapsed time, so it runs alone after the others.
+else the CPU count. test_dc_wallclock.py measures elapsed time, so it runs alone after the others; so does
+test_dc_codex_live.py, which runs the real Codex CLI when there is one (CODEX_BIN, or `codex` on PATH) and is skipped else.
 The tests use an inline demo adapter and the shipped example adapter; they read and write nothing outside a
 temporary folder. Exit status 0 all passed, 1 a file failed, crashed or ran no test, 2 usage error.
 """
@@ -26,7 +27,8 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 TESTS = Path(__file__).resolve().parent / "tests"
-ALONE = {"test_dc_wallclock.py"}  # asserts on elapsed time: a loaded machine would fail it
+# test_dc_wallclock.py asserts on elapsed time, test_dc_codex_live.py waits for the real Codex: a loaded machine would fail them
+ALONE = {"test_dc_wallclock.py", "test_dc_codex_live.py"}
 RAN = re.compile(r"^Ran (\d+) tests? in ", re.M)
 
 

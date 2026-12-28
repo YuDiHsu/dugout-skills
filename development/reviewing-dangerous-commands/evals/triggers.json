@@ -10,7 +10,8 @@
     "Is it safe to let the agent run commands that change the cluster without asking me?",
     "Before the agent runs kubectl delete namespace, who decides whether it may run?",
     "Add a PreToolUse hook to Claude Code so risky Bash commands are blocked or ask me first.",
-    "Which judge model should Claude Code ask before a borderline command runs, and what happens when it cannot answer?"
+    "Which judge model should Claude Code ask before a borderline command runs, and what happens when it cannot answer?",
+    "Register the danger review hook in Codex so a risky shell command asks the owner before it runs."
   ],
   "should_not_trigger": [
     "Install pre-commit hooks that stop force-push.",

@@ -34,6 +34,27 @@
     "node": [
       "development/reviewing-dangerous-commands/**"
     ],
+    "pwsh": [
+      "development/reviewing-dangerous-commands/**",
+      "design/keeping-docs-consistent/**"
+    ],
+    "powershell": [
+      "development/reviewing-dangerous-commands/**",
+      "design/keeping-docs-consistent/**"
+    ],
+    "bash": [
+      "development/reviewing-dangerous-commands/**"
+    ],
+    "cmd": [
+      "development/reviewing-dangerous-commands/**"
+    ],
+    "py": [
+      "development/reviewing-dangerous-commands/**",
+      "design/keeping-docs-consistent/**"
+    ],
+    "codex": [
+      "development/reviewing-dangerous-commands/**"
+    ],
     "taskkill": [],
     "no-such-recorder-xyz": [],
     "no-such-selector-xyz": [],
