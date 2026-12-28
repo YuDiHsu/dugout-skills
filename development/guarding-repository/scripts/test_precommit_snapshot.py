@@ -233,6 +233,82 @@ class SnapshotCase(unittest.TestCase):
         self.assertNotIn("run-old", listing)
         self.assertIn("run-fresh", listing)
 
+    # -- commit-msg stage ------------------------------------------------------------------------------------
+
+    def legacy_hook(self, name: str) -> Path:
+        hook = self.root / ".git" / "hooks" / name
+        hook.write_text(LEGACY, encoding="utf-8")
+        hook.chmod(0o755)
+        return hook
+
+    def test_commit_msg_hook_keeps_a_concurrent_edit_and_sees_the_staged_content_and_the_message(self) -> None:
+        self.legacy_hook("commit-msg")
+        self.install()
+        self.dirty()
+        env = self.env(**self.snippet(
+            "import pathlib\n"
+            "if 'commit-msg' in sys.argv:\n"
+            "    out, shared = pathlib.Path(os.environ['OUT']), pathlib.Path(os.environ['SHARED'])\n"
+            "    msg = pathlib.Path(sys.argv[sys.argv.index('--commit-msg-filename') + 1])\n"
+            "    (out / 'seen').write_text(pathlib.Path('a.txt').read_text(encoding='utf-8')\n"
+            "                              + pathlib.Path('b.txt').read_text(encoding='utf-8')\n"
+            "                              + msg.read_text(encoding='utf-8'), encoding='utf-8')\n"
+            "    msg.write_text('feat: edited by the hook\\n', encoding='utf-8')\n"
+            "    with open(shared / 'b.txt', 'ab') as f: f.write(b'late\\n')\n"))
+        write(self.root, "c.txt", "c-named\n")
+        r = subprocess.run(["git", "commit", "-q", "-m", "feat: typed", "--", "c.txt"], cwd=str(self.root), env=env,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(self.marker.exists())  # pre-commit's own hook, the one that stashes, did not run
+        # a commit of named paths has its own index: a.txt is staged for later, so the check sees its old content
+        self.assertEqual((self.out / "seen").read_text(encoding="utf-8"), "a1\nb1\nfeat: typed\n")
+        self.assertEqual((self.root / "b.txt").read_bytes(), b"b-user-edit\nlate\n")
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"a-worktree\n")
+        self.assertEqual(git(self.root, "show", "--name-only", "--format=%s", "HEAD").split("\n\n"), ["feat: edited by the hook", "c.txt"])
+        self.assertFalse((self.root / ".git" / "precommit-snapshot").exists())
+
+    def test_failing_commit_msg_hook_fails_the_commit_and_leaves_the_shared_tree_alone(self) -> None:
+        self.legacy_hook("commit-msg")
+        self.install()
+        self.dirty()
+        before = self.state()
+        r = self.commit(env=self.env(**self.snippet("if 'commit-msg' in sys.argv: print('bad-message'); sys.exit(3)")))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("bad-message", r.stdout + r.stderr)
+        self.assertEqual(self.state(), before)
+
+    def test_clean_tree_runs_the_backed_up_commit_msg_hook_with_the_message_file(self) -> None:
+        hook = self.legacy_hook("commit-msg")
+        hook.write_text(LEGACY.replace("legacy-ran", "legacy-ran $(cat \"$1\")"), encoding="utf-8")
+        self.install()
+        write(self.root, "a.txt", "a2\n")
+        git(self.root, "add", "a.txt")
+        r = self.commit("feat: clean")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.marker.read_text(encoding="utf-8"), "legacy-ran feat: clean\n")
+        write(self.root, "a.txt", "a3\n")
+        git(self.root, "add", "a.txt")
+        self.assertNotEqual(self.commit("feat: no", env=self.env(LEGACY_RC="1")).returncode, 0)
+
+    def test_commit_msg_install_uninstall_and_the_hooks_that_still_stash(self) -> None:
+        hook, push = self.legacy_hook("commit-msg"), self.legacy_hook("pre-push")
+        for _ in range(2):  # the second install must keep the original hook as the backup
+            r = self.snapshot("install")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("stashes unstaged changes: pre-push.", r.stderr)
+        self.assertEqual((hook.parent / "commit-msg.snapshot-backup").read_text(encoding="utf-8"), LEGACY)
+        self.assertEqual(self.snapshot("uninstall").returncode, 0)
+        self.assertEqual(hook.read_text(encoding="utf-8"), LEGACY)
+        self.assertEqual(push.read_text(encoding="utf-8"), LEGACY)
+
+    def test_a_commit_msg_hook_not_made_by_pre_commit_is_left_alone(self) -> None:
+        hook = self.root / ".git" / "hooks" / "commit-msg"
+        hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        r = self.snapshot("install")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(self.snapshot("uninstall").returncode, 0)
+        self.assertEqual(hook.read_text(encoding="utf-8"), "#!/bin/sh\nexit 0\n")
+
     # -- fast path -------------------------------------------------------------------------------------------
 
     def test_clean_tree_runs_the_backed_up_hook_and_dirty_tree_does_not(self) -> None:

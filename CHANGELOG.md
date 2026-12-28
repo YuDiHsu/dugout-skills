@@ -4,6 +4,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-28
+
+### Fixed
+- guarding-repository: `precommit_snapshot.py` also covers the `commit-msg` hook. pre-commit stashes unstaged changes in every stage, so a commit in a shared working tree could still discard an edit another agent made while the message was checked. Copy the script again and run its `install` once more; it names the hooks that still stash (pre-push: push from a separate clean worktree).
+
 ## [0.9.1] - 2026-12-28
 
 ### Added
@@ -306,7 +311,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.7...v0.9.0
 [0.8.7]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.6...v0.8.7
