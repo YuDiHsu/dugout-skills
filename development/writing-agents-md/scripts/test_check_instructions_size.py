@@ -215,6 +215,17 @@ class SizeCheckTest(unittest.TestCase):
         self.record(claude=good)
         self.assertEqual(self.run_check()[0], 1)
 
+    def test_a_null_import_is_accepted_only_where_nothing_is_generated(self) -> None:
+        self.put("AGENTS.md", lines(5))
+        for generate, expected in (("none", 0), ("import-only", 2)):
+            record = self.facts(generate)
+            record["instructions"]["import"] = None
+            self.record(codex=record)
+            code, out, err = self.run_check()
+            self.assertEqual(code, expected, f"{generate}: {out}{err}")
+            if expected:
+                self.assertIn("instructions.import", err)
+
     def test_a_lock_without_harness_facts_and_no_lock_use_the_built_in_figures_and_say_so(self) -> None:
         self.put("AGENTS.md", lines(201))
         code, out, _ = self.run_check()

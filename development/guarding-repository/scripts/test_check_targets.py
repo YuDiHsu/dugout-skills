@@ -115,6 +115,29 @@ class TargetsTest(unittest.TestCase):
         self.assertIn("targets ok: 1 skill(s), 2 harness(es), 2 instruction file(s)", out)
         self.assertIn("registry not compared", out)
 
+    def test_a_cap_on_a_chain_of_instruction_files_is_the_sum_along_each_folder_path(self) -> None:
+        codex = copy.deepcopy(OMP)
+        codex["name"], codex["rules"] = "Codex CLI", None
+        codex["instructions"].update(override="AGENTS.override.md")
+        codex["instructions"]["import"] = None
+        codex["always_loaded"] = {"file": "AGENTS.md", "max_lines": None, "max_bytes": 100, "chain": True, "setting": "project_doc_max_bytes"}
+        self.pin(harnesses={"codex": codex, "claude": CLAUDE})
+        self.put("AGENTS.md", "r" * 60)
+        self.put("CLAUDE.md", GENERATED)
+        for name in ("api", "web"):
+            self.put(f"{name}/CLAUDE.md", GENERATED)
+        self.put("web/AGENTS.md", "w" * 40)  # a sibling path: not added to api's
+        for size in (39, 40):
+            self.put("api/AGENTS.md", "a" * size)
+            self.ok()
+        self.put("api/AGENTS.md", "a" * 41)
+        out = self.fails()
+        self.assertIn("AGENTS.md + api/AGENTS.md: 101 bytes together, over the 100 codex", out)
+        self.assertIn("project_doc_max_bytes", out)
+        self.assertNotIn("web/AGENTS.md", out)
+        self.put("api/AGENTS.override.md", "o" * 10)  # read instead of api/AGENTS.md
+        self.ok()
+
     def test_no_lock_is_a_usage_error(self) -> None:
         r = self.run_check()
         self.assertEqual(r.returncode, 2)

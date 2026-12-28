@@ -4,6 +4,21 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-28
+
+### Added
+- install.py: `--agent codex` (Codex CLI 0.95.0 or later, also part of `all`). Codex and omp share `.agents/skills`: one copy, a lock record for each, and uninstalling one keeps the files the other uses. `check_targets.py` fails when the AGENTS.md files along one folder path exceed Codex's 32 KiB budget. No live Codex session was run for this version.
+- keeping-docs-consistent: with the new optional `documents` key in the docs-impact map, a new document that names code files and has no rule raises one question (add a rule, or acknowledge it with a reason). Record folders are left out, and it never blocks a commit.
+- keeping-docs-consistent: `docs_impact.py audit` (read-only) lists map entries that match nothing, documents that cite code and have no rule, any-of rules with a document that stayed unchanged, rules often waived and, as a hint, files often committed together.
+- starting-agent-ready-project: question 10 offers the coding agent's own sandbox (Claude Code, Codex) as a second layer beside command review, with what it does not protect; the light setup is unchanged by default. The audit reports slow suites that do not run in parallel.
+- working-on-windows: `references/slow-tests.md`, what to do about a slow suite and in which order (measure, fix the slowest file, parallel, WSL 2, Dev Drive, affected tests only, CI). The agent says once, unasked, when a suite takes more than about 5 minutes on Windows and does not run in parallel.
+
+### Changed
+- writing-selectable-tests: tests are written to be safe in parallel by default; a new project that is not tiny runs them in parallel from the start, an existing suite after repeated parallel runs in random order.
+- README and INSTALL: since 0.176.0 Codex shows the model only skill names and locations by default, so a skill is less likely to be picked unless it is named; how to turn descriptions on again.
+- CI: a push to `main` runs one Linux job instead of repeating the pull request's three, and a pull request that changes only Markdown skips the Windows run. The three required checks are still reported.
+- run_checks: `--jobs N` starts the slow steps first. The danger reviewer's test files run at once, and a file that crashes or runs no test fails the run. The two slowest test files (the recorder's and the omp extension's) are split by topic, no test removed, because no run ends before its longest file.
+
 ## [0.9.0] - 2026-12-24
 
 ### Added
@@ -291,7 +306,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.7...v0.9.0
 [0.8.7]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.6...v0.8.7
 [0.8.6]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.5...v0.8.6

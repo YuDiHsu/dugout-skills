@@ -122,12 +122,12 @@ class FakeHarness(Tools):
 
     def test_the_agent_option_and_the_user_level_folder_option_come_from_the_registry(self) -> None:
         r = self.install("project", "--help")
-        self.assertIn("omp, claude, fake", " ".join(r.stdout.split()))
+        self.assertIn("omp, claude, codex, fake", " ".join(r.stdout.split()))
         r = self.install("user", "--help")
         self.assertIn("--fake-target", r.stdout)
         r = self.pin("--agent", "cursor")
         self.assertEqual(r.returncode, 2)
-        self.assertIn("omp, claude, fake", r.stderr)
+        self.assertIn("omp, claude, codex, fake", r.stderr)
         target, fake_target = self.home / "agents-skills", self.home / "fake-skills"
         r = self.install("user", "--agent", "fake", "--target", str(target), "--fake-target", str(fake_target), "--allow-uncommitted")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -153,7 +153,7 @@ class FakeHarness(Tools):
         self.assertEqual(r.returncode, 0, r.stderr)
         check = self.run_tool(TARGETS, "--project", str(self.proj), "--home", str(self.home), "--registry", str(self.repo / "scripts" / "harnesses.json"))
         self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
-        self.assertIn("3 harness(es), 4 instruction file(s)", check.stdout)
+        self.assertIn("4 harness(es), 4 instruction file(s)", check.stdout)
         # the cap of the fake harness is 40 lines, Claude Code's 200: the smaller one is the default of the size check
         write(self.proj / "AGENTS.md", "".join(f"- rule {i}\n" for i in range(41)))
         size = self.run_tool(SIZE, "--root", str(self.proj))

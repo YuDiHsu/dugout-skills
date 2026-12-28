@@ -14,6 +14,8 @@ For each row, the expectation comes from the owning skill and the project's own 
 | Instruction files | over the size cap, restates code or docs, contradicts another file, commands that no longer exist, hard rules not marked or generated file stale, harness files that are copies instead of imports | `writing-agents-md` |
 | Rule placement | a rule in AGENTS.md that belongs to a tool, skill or path rule; a hard boundary in no always-loaded file | `writing-agents-md` (where-a-rule-goes) |
 | Command review | external systems owned by others with no protected list | `reviewing-dangerous-commands` |
+| Test speed | a full run of about 5 minutes or more that does not run in parallel. Use a recorded time (CI log, earlier run) or a measured one; never start a run that long without first saying so and how long it may take. On Windows also the steps of `working-on-windows` (slow-tests) | `writing-selectable-tests` (Parallel runs) |
+| Sandbox | a harness in use has a sandbox on this system, and neither the project file nor the user has it on. Report it as an offer with what it does not cover ([sandbox.md](sandbox.md)), not as a defect of a light setup | this skill, question 10 |
 | Docs | a fact in two places with no check; a document with no rule in the docs-impact map; the AGENTS.md rule triggered by every tool config | `keeping-docs-consistent` |
 | Records | no changelog or roadmap; open owner questions kept in chat or comments; decisions with no record | `maintaining-changelog-roadmap`, `recording-decisions` |
 | Structure | README, CONTRIBUTING and docs mixed in one file; folder names that break the project's convention | `structuring-docs` |

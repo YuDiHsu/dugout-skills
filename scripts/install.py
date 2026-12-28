@@ -18,7 +18,9 @@ folders, instruction file, import syntax, size caps, minimum version, sources); 
 not by changing this script. `--agent ID[,ID...]|all` (install and uninstall; default: the registry's primary harness,
 omp, so nothing changes for existing users) chooses which harness folders receive a copy. A harness's skills folder is
 `<project>/<skills.project>` or, at user level, `<skills.user>` (override with `--target` for the primary harness and
-`--<id>-target` for any other). Every copy of a skill is identical. The one lock (`.agents/skills.lock.json`, next to the
+`--<id>-target` for any other). A harness whose entry says `skills.shared_with` uses that harness's folders and option
+(Codex reads `.agents/skills`, omp's): one copy, a lock record for each, and `uninstall --agent` for one of them keeps
+the files while another's record needs them. Every copy of a skill is identical. The one lock (`.agents/skills.lock.json`, next to the
 primary folder at user level) records each copy under `skills.<name>.targets.<id>` as `dest` and `sha256`; an entry
 installed for the primary harness only has no `targets` key, exactly as before. The lock also records which registry
 it was written from (`registry`: version and sha256) and the facts of every harness it records a copy for
@@ -322,18 +324,21 @@ def check_harness(h: object, where: str) -> list[str]:
     need(_is_text(top["name"]), "name", "expected a non-empty text")
     need("primary" not in top or isinstance(top["primary"], bool), "primary", "expected true or false")
     need(top["min_version"] is None or (isinstance(top["min_version"], str) and VERSION_TEXT.fullmatch(top["min_version"]) is not None), "min_version", "expected null or a version such as 2.1.277")
-    skills = _object(top["skills"], f"{where}.skills", {"project", "user", "link_allowed"}, problems)
+    skills = _object(top["skills"], f"{where}.skills", {"project", "user", "link_allowed"}, problems, frozenset({"shared_with"}))
     if skills is not None:
         need(_rel_ok(skills["project"]), "skills.project", "expected a folder relative to the project, with `/`, no `..`, drive, `:`, control character, or a part that ends in a dot or space")
         need(not (_rel_ok(skills["project"]) and skills["project"].lower() == LOCK_FOLDER), "skills.project", f"`{LOCK_FOLDER}` itself holds the lock and the adapters; name a folder below it")
         need(isinstance(skills["user"], str) and skills["user"].startswith("~/") and _rel_ok(skills["user"][2:]), "skills.user", "expected `~/...` below the home folder")
         need(isinstance(skills["link_allowed"], bool), "skills.link_allowed", "expected true or false")
-    ins = _object(top["instructions"], f"{where}.instructions", {"file", "generate", "import", "agents_md"}, problems)
+        need("shared_with" not in skills or isinstance(skills["shared_with"], str), "skills.shared_with", "expected the id of another harness")
+    ins = _object(top["instructions"], f"{where}.instructions", {"file", "generate", "import", "agents_md"}, problems, frozenset({"override"}))
     if ins is not None:
         need(_plain_name(ins["file"]), "instructions.file", "expected a plain file name")
         need(ins["generate"] in ("none", "import-only"), "instructions.generate", 'expected "none" or "import-only"')
         need(not (ins["generate"] == "import-only" and isinstance(ins["file"], str) and ins["file"].lower() == INSTRUCTION_SOURCE.lower()), "instructions.file", "an import-only file cannot be named AGENTS.md (in any case), the source it imports")
-        imp = _object(ins["import"], f"{where}.instructions.import", {"syntax", "max_depth"}, problems)
+        need("override" not in ins or _plain_name(ins["override"]), "instructions.override", "expected a plain file name")
+        need(not (ins["import"] is None and ins["generate"] != "none"), "instructions.import", "null only with generate: none; an import-only file needs a syntax")
+        imp = None if ins["import"] is None else _object(ins["import"], f"{where}.instructions.import", {"syntax", "max_depth"}, problems)
         if imp is not None:
             need(isinstance(imp["syntax"], str) and IMPORT_SYNTAX.fullmatch(imp["syntax"]) is not None, "instructions.import.syntax", "expected a prefix without spaces, line breaks or braces followed by {path}, such as @{path}")
             need(_whole(imp["max_depth"]), "instructions.import.max_depth", "expected a whole number of at least 1")
@@ -342,10 +347,13 @@ def check_harness(h: object, where: str) -> list[str]:
             need(isinstance(amd["native"], bool), "instructions.agents_md.native", "expected true or false")
             need(amd["since"] is None or (isinstance(amd["since"], str) and VERSION_TEXT.fullmatch(amd["since"]) is not None), "instructions.agents_md.since", "expected null or a version")
             need(amd["since"] is None or amd["native"] is True, "instructions.agents_md.since", "a version needs native: true")
-    loaded = _object(top["always_loaded"], f"{where}.always_loaded", {"file", "max_lines", "max_bytes"}, problems)
+    loaded = _object(top["always_loaded"], f"{where}.always_loaded", {"file", "max_lines", "max_bytes"}, problems, frozenset({"chain", "setting"}))
     if loaded is not None:
         need(_rel_ok(loaded["file"]), "always_loaded.file", "expected a file path relative to the project")
         need(_is_cap(loaded["max_lines"]) and _is_cap(loaded["max_bytes"]), "always_loaded", "max_lines and max_bytes are null or a whole number of at least 1")
+        need(isinstance(loaded.get("chain", False), bool), "always_loaded.chain", "expected true or false")
+        need(not loaded.get("chain") or (loaded["max_bytes"] is not None and loaded["max_lines"] is None), "always_loaded.chain", "a cap on the whole chain of instruction files is a max_bytes, with max_lines null")
+        need("setting" not in loaded or _is_text(loaded["setting"]), "always_loaded.setting", "expected the name of the harness setting that changes the cap")
     if top["rules"] is not None:
         rules = _object(top["rules"], f"{where}.rules", {"folder", "format"}, problems)
         if rules is not None:
@@ -387,9 +395,15 @@ def check_registry(data: object) -> list[str]:
             continue
         if entry.get("primary"):
             primaries.append(hid)
-        for other, earlier in valid.items():  # every harness needs folders and a generated file of its own
+        shared = entry["skills"].get("shared_with")
+        if shared is not None:
+            base = valid.get(shared)
+            if base is None or "shared_with" in base["skills"] or any(base["skills"][k] != entry["skills"][k] for k in ("project", "user", "link_allowed")):
+                problems.append(f"{where}.skills.shared_with: {shared!r} must be an earlier harness with its own folders, and project, user and link_allowed must equal its values exactly")
+        for other, earlier in valid.items():  # every harness needs folders of its own (or says whose it shares) and a generated file of its own
+            sharing = shared is not None and (other == shared or earlier["skills"].get("shared_with") == shared)
             for key, label in (("project", "the same folder as, or nested with,"), ("user", "the same user folder as, or nested with,")):
-                if _overlap(entry["skills"][key], earlier["skills"][key]):
+                if not sharing and _overlap(entry["skills"][key], earlier["skills"][key]):
                     problems.append(f"{where}.skills.{key}: {entry['skills'][key]!r} is {label} {earlier['skills'][key]!r} of {other}; every harness needs its own")
             mine, theirs = entry["instructions"], earlier["instructions"]
             if mine["generate"] == theirs["generate"] == "import-only" and mine["file"].lower() == theirs["file"].lower():
@@ -755,8 +769,15 @@ def project_of(args: argparse.Namespace) -> Path | None:
     return project
 
 
+def folder_owner(agent: str) -> str:
+    """The harness whose skills folders `agent` uses: itself, or the one its `skills.shared_with` names."""
+    return facts(agent)["skills"].get("shared_with", agent)
+
+
 def target_option(agent: str) -> str:
-    """The Namespace attribute of a harness's user-level folder option (`--<id>-target`); the primary one is `target`."""
+    """The Namespace attribute of a harness's user-level folder option (`--<id>-target`); the primary one is `target`,
+    and a harness that shares another's folders takes that one's option."""
+    agent = folder_owner(agent)
     return "target" if agent == primary_id() else f"{agent.replace('-', '_')}_target"
 
 
@@ -903,7 +924,7 @@ class SkillPlan:
     def __init__(self, skill: "Skill", digest: str) -> None:
         self.skill = skill
         self.digest = digest
-        self.acts: list[tuple[str, Path, str]] = []  # (agent, skills folder, install|replace|unchanged|conflict)
+        self.acts: list[tuple[str, Path, str]] = []  # (agent, skills folder, install|replace|unchanged|conflict|shared)
         self.dests: dict[str, str] = {}  # agent -> the destination text the lock will record, known before anything is copied
         self.vendor: VendorPlan | None = None
         self.problems: list[str] = []
@@ -966,6 +987,7 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
             recorded = locked_targets(project, entry, dest_dir, folders, need_digest=False)
         except ValueError as exc:
             fail(f"{s.name}: lock target entry: {exc}")
+        planned: set[str] = set()  # folders already planned: harnesses that share one get one copy
         for agent in harness_ids():  # an agent already recorded for this skill is refreshed whatever --agent says
             if agent not in requested and agent not in recorded:
                 continue
@@ -976,6 +998,10 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
                 folder = recorded[agent][1]
             sp.dests[agent] = recorded[agent][0] if agent in recorded else default_dest(agent, folder, project)
             target = folder / s.name
+            if folder_key(folder) in planned:
+                sp.acts.append((agent, folder, "shared"))
+                continue
+            planned.add(folder_key(folder))
             if target.is_symlink() or target.exists():
                 same = not target.is_symlink() and target.is_dir() and tree_hash(target) == sp.digest
                 act = "unchanged" if same else ("replace" if args.force else "conflict")
@@ -999,7 +1025,7 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
             elif sp.conflict:
                 say(f"{prefix}blocked", f"{shown}  (another copy of this skill is in conflict; nothing changed)")
             else:
-                say(f"{prefix}{act}", shown)
+                say(f"{prefix}{act}", shown + (f"  ({agent} reads this same copy)" if act == "shared" else ""))
         vp = sp.vendor
         if vp is not None and vp.skipped:
             say(f"{prefix}vendor", vp.skipped)
@@ -1168,7 +1194,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
             name = front_matter_name(skill_md)
             status = "ok"
             h = tree_hash(child.resolve()) if child.exists() else "-"
-            record = next((rec for a, rec in copies.get(child.name, {}).items() if folder_key(rec[1]) == key), None)
+            records = [rec for rec in copies.get(child.name, {}).values() if folder_key(rec[1]) == key]
+            record = records[0] if records else None
             if agent != primary and not record:
                 # another harness's folder (Claude Code's, for one) also holds the project's own skills, whose `name` is optional there
                 print(f"{'ok':<14} {child.name:<40} {h[:12]}  unmanaged ({agent})")
@@ -1177,7 +1204,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
                 status = "NAME MISMATCH"
                 errors.append(f"{child}: front-matter name {name!r} does not equal the folder name {child.name!r}")
             if record:
-                if record[2] and record[2] != h and not child.is_symlink():
+                if any(r[2] and r[2] != h for r in records) and not child.is_symlink():
                     status = "MODIFIED"
                     errors.append(f"{child}: content differs from the lock (modified after install); reinstall with --force or restore it")
                 if args.against_source and child.name in repo_skills and source_hash(repo_skills[child.name]) != h:
@@ -1197,7 +1224,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     if not found:
         errors.append(f"no skills found in {', '.join(str(f) for _, f in scan.values())} (expected <name>/SKILL.md folders)")
     for name, recs in copies.items():
-        for _, (_, folder, _) in sorted(recs.items()):
+        for folder in {folder_key(f): f for _, (_, f, _) in sorted(recs.items())}.values():
             if (folder_key(folder), name) not in present:
                 errors.append(f"locked skill {name!r} is missing from {folder}")
     if args.select is not None:
@@ -1258,10 +1285,13 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
             agents = only if only is not None else [primary_id()]
             folders = {a: defaults[a] for a in agents}
             digests = {a: "" for a in agents}
-        present = [a for a in agents if (folders[a] / name).is_symlink() or (folders[a] / name).exists()]
+        # a folder another harness's record still needs keeps its files: only the record of the asked-for harness goes
+        held = {folder_key(rec[1]): a for a, rec in recs.items() if a not in agents} if name in locked else {}
+        released = [a for a in agents if folder_key(folders[a]) in held]
+        present = [a for a in agents if a not in released and ((folders[a] / name).is_symlink() or (folders[a] / name).exists())]
         # a recorded copy that is already gone (deleted by hand) is forgotten with the entry, whichever agents were asked for
         missing = [a for a in recs if name in locked and not ((recs[a][1] / name).is_symlink() or (recs[a][1] / name).exists())]
-        if not present and not missing:
+        if not present and not missing and not released:
             continue
         refuse = False
         for a in present:
@@ -1291,12 +1321,14 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
                 remove_empty(folder)
         for a in missing:
             say("dry-run forget" if args.dry_run else "forget", f"{recs[a][1] / name}  (already gone)")
-        for a in present:
-            target = folders[a] / name
+        for a in released:
+            if a not in missing:
+                say("dry-run release" if args.dry_run else "release", f"{folders[a] / name}  ({a} is no longer recorded; the files stay for {held[folder_key(folders[a])]})")
+        for target in {folder_key(folders[a]): folders[a] / name for a in present}.values():  # a shared folder is removed once
             say("dry-run remove" if args.dry_run else "remove", str(target))
             if not args.dry_run:
                 remove(target)
-        removed[name] = set(present) | set(missing)
+        removed[name] = set(present) | set(missing) | set(released)
     if not args.dry_run and locked and removed:
         for name, gone in removed.items():
             if name not in locked:
@@ -1342,7 +1374,7 @@ def agent_help() -> str:
 def add_target_options(sp: argparse.ArgumentParser, what: str) -> None:
     """One `--<id>-target DIR` option for every harness but the primary one (its folder is `--target`)."""
     for hid in harness_ids():
-        if hid != primary_id():
+        if hid != primary_id() and folder_owner(hid) == hid:
             sp.add_argument(f"--{hid}-target", dest=target_option(hid), metavar="DIR", help=f"{facts(hid)['name']} skills folder {what} (default {facts(hid)['skills']['user']})")
 
 

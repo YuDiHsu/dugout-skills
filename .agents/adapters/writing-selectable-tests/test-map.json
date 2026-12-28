@@ -55,7 +55,10 @@
     },
     {
       "tests": [
-        "development/writing-selectable-tests/scripts/test_select_tests_recorder.py"
+        "development/writing-selectable-tests/scripts/test_select_tests_recorder.py",
+        "development/writing-selectable-tests/scripts/test_select_tests_recorder_processes.py",
+        "development/writing-selectable-tests/scripts/test_select_tests_recorder_runs.py",
+        "development/writing-selectable-tests/scripts/test_select_tests_recorder_shared.py"
       ],
       "sources": [
         "development/writing-selectable-tests/**"

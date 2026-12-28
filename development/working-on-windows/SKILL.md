@@ -24,5 +24,8 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 4. Save non-ASCII PowerShell scripts as UTF-8 with BOM; optionally install `assets/omp-rules/powershell-utf8-bom.md` into the agent's rules folder, or for Claude Code `assets/claude-rules/powershell-utf8-bom.md` into `.claude/rules/` (the same text with a `paths` field; Claude Code loads it when it reads or edits a matching `.ps1`).
 5. When a command fails only on Windows, match the symptom against the table before changing code.
 
+## Slow test runs
+A long suite often goes unreported because it looks normal on Windows. When you run a test suite on Windows that takes more than about 5 minutes and does not run in parallel, tell the user once, without being asked: the measured time and the first step of [references/slow-tests.md](references/slow-tests.md) that fits. Do not change the project for it unless asked. When the user asks for faster tests, follow that file in order.
+
 ## Report back
-Commands or scripts adjusted, which trap applied, and how the fix was verified on Windows.
+Commands or scripts adjusted, which trap applied, and how the fix was verified on Windows; for a slow suite, the time and the step proposed.

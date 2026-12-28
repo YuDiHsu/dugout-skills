@@ -11,3 +11,5 @@
 | Long paths | path too long errors, failed clones | clone close to the drive root or enable long paths with the owner's agreement |
 | CRLF line endings | noisy diffs, failing hashes | a `.gitattributes` with `* text=auto eol=lf` agreed with the team |
 | Path separators in docs and code | broken links on other systems | write repository paths with `/` |
+
+Slow test runs are not a command trap: follow [slow-tests.md](slow-tests.md).

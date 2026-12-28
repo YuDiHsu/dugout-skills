@@ -4,7 +4,7 @@
 Run:  python test_select_tests.py            (all tests)
       python test_select_tests.py -v         (one line per test)
 The selector reads a store of recorded dependencies, so these tests write stores by hand: the recorder itself is tested
-end to end in test_select_tests_recorder.py. Every test builds a throwaway repository in a temporary folder. Git tests skip
+end to end in test_select_tests_recorder*.py. Every test builds a throwaway repository in a temporary folder. Git tests skip
 when git is missing. Exit status 0 all passed, 1 a test failed.
 """
 

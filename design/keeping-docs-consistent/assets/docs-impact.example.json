@@ -1,6 +1,13 @@
 {
   "base_branch": "main",
   "trailer": "Docs-impact",
+  "documents": {
+    "include": ["*.md"],
+    "records": ["docs/decisions/**", "docs/records/**", "docs/handoff/**", "docs/generated/**", "**/archive/**"],
+    "acknowledged": {
+      "docs/evaluation-results.md": "results of one run, a record of its time"
+    }
+  },
   "rules": [
     {
       "id": "changelog",

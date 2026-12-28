@@ -10,7 +10,7 @@ Select the tests a change can affect from what the tests did the last time they 
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §2.7, §3.2, §3.5, §4.3, §4.5.
 
 ## When not to adopt it
-- The whole suite already runs in a few minutes (the DORA target is feedback in under ten minutes): run it all. Recording adds coverage tracing to every test, about 2.2 times the plain run in the worst case measured ([references/model.md](references/model.md)); selection pays back only when a selected run is a small part of the suite.
+- The whole suite already runs in a few minutes (the DORA target is feedback in under ten minutes): run it all, in parallel when it is not tiny (Parallel runs, below). Recording adds coverage tracing to every test, about 2.2 times the plain run in the worst case measured ([references/model.md](references/model.md)); selection pays back only when a selected run is a small part of the suite.
 - The suite is not Python with pytest: the recorder covers Python and pytest only. Other languages can use the selector's contract and a map by hand ([references/pytest-and-other-tools.md](references/pytest-and-other-tools.md)), without recording.
 - A tiny project, or a suite that rarely changes: the map and the store are upkeep without a saving.
 Say so to the user and keep the full run before the push instead.
@@ -40,8 +40,13 @@ Needs from the adapter (template: `assets/adapter-template.md`): the map and sto
 
   Without CI the developer's machine is the only gate: (b) or (c) is required. The release step is the guarantee for tags and releases (it runs the full command): a hook sees only the refs of a push, and a tag on an already pushed commit triggers none.
 
+## Parallel runs
+Parallel runs help with or without selection (pytest-xdist, `-n auto`; details: [references/pytest-and-other-tools.md](references/pytest-and-other-tools.md), Parallel runs).
+- A new project turns them on from the start when the suite is not tiny. On a tiny suite starting the workers costs more than it saves: compare both times.
+- An existing suite is proven first: run it several times in parallel and in random order, check that each run has the same number of tests passed and skipped as the serial run, fix what fails, then turn it on.
+
 ## Rules for a selectable test
-1. Tests are independent, order-free, deterministic and hermetic (temp folders, no network unless marked). A selected subset runs in another order; coupling shows when its partner is dropped.
+1. Tests are safe to run in parallel by default: independent, order-free, deterministic and hermetic. Each uses its own temporary folder and port 0 or a port per worker, shares no file or database, and leaves no environment or process-wide change behind; no network unless marked. A selected subset runs in another order; coupling shows when its partner is dropped.
 2. Start Python with `sys.executable` and the inherited environment. Do not strip the environment, add `-I` or `-S`, or fork: the recorder traces children through the environment and cannot see those; the test then depends on the whole repository, or on the `untraced` rule that declares it.
 3. Every external program a test starts (git, docker, node, a shell script) has an `external_reads` entry: the globs it may read. `[]` is a claim that the program reads nothing from the repository, which nothing checks; verify it (run the program as the tests do and look at which repository files it opens) before writing it, and expect it to be reviewed (`check_test_map.py` baselines it). A program with no entry makes its tests depend on the whole repository (except `docs_only`).
 4. Read a repository file with Python (`open`, `read_text`, `listdir`, `glob`, `shutil.copytree`) so it is recorded. An existence check (`os.path.exists`, `stat`), a native reader (pyarrow, a C or Rust extension that opens the file itself) and a test of line endings are not seen: list the folder or open the file from Python, or declare the test in an `untraced` rule.
@@ -54,7 +59,7 @@ Python 3.9+, standard library only except the recorder (`coverage`, `pytest`). T
 - `scripts/select_tests.py`: the selector, the stamp gate and `--full-run`; exit 0 for every answer, 2 for a usage error.
 - `assets/select_tests_recorder.py`: the pytest plugin (`-p select_tests_recorder --select-map <map>`), also under pytest-xdist.
 - `scripts/check_test_map.py`: validates the map and ratchets what makes selection wide (`--opaque-baseline FILE`, `--update-baseline`).
-- Tests, not vendored: `scripts/test_select_tests.py`, `scripts/test_select_tests_recorder.py` (needs pytest and coverage), `scripts/test_check_test_map.py`.
+- Tests, not vendored: `scripts/test_select_tests.py`, `scripts/test_select_tests_recorder.py`, `scripts/test_select_tests_recorder_runs.py`, `scripts/test_select_tests_recorder_processes.py`, `scripts/test_select_tests_recorder_shared.py` (need pytest and coverage; shared fixtures in `scripts/select_tests_recorder_testlib.py`), `scripts/test_check_test_map.py`.
 - Tests that cannot fail are found by `checking-test-value`, a separate skill.
 
 ## Steps

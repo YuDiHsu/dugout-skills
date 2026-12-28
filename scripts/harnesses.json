@@ -46,6 +46,33 @@
         {"claim": "AGENTS.md is read natively from v2.1.277, only while no CLAUDE.md exists; a CLAUDE.md imports it with @AGENTS.md; imports nest up to four hops; a CLAUDE.md should stay under 200 lines, imported files count with it", "source": "https://code.claude.com/docs/en/memory.md", "checked": "2026-12-19"},
         {"claim": ".claude/rules/*.md may carry a paths list of globs as the only front matter key read", "source": "https://code.claude.com/docs/en/memory.md", "checked": "2026-12-19"}
       ]
+    },
+    "codex": {
+      "name": "Codex CLI",
+      "min_version": "0.95.0",
+      "skills": {
+        "project": ".agents/skills",
+        "user": "~/.agents/skills",
+        "link_allowed": true,
+        "shared_with": "omp"
+      },
+      "instructions": {
+        "file": "AGENTS.md",
+        "override": "AGENTS.override.md",
+        "generate": "none",
+        "import": null,
+        "agents_md": {"native": true, "since": null}
+      },
+      "always_loaded": {"file": "AGENTS.md", "max_lines": null, "max_bytes": 32768, "chain": true, "setting": "project_doc_max_bytes"},
+      "rules": null,
+      "sources": [
+        {"claim": "skills are read from .agents/skills in each folder from the working directory up to the repository root and from ~/.agents/skills; symlinked skill folders are followed", "source": "https://learn.chatgpt.com/docs/build-skills", "checked": "2026-12-28"},
+        {"claim": "project .agents/skills is loaded from release 0.94.0", "source": "https://github.com/openai/codex/releases/tag/rust-v0.94.0", "checked": "2026-12-28"},
+        {"claim": "personal ~/.agents/skills is loaded from release 0.95.0, so that is the minimum for both levels", "source": "https://github.com/openai/codex/releases/tag/rust-v0.95.0", "checked": "2026-12-28"},
+        {"claim": "from release 0.176.0 the initial skill list given to the model holds names and locations without descriptions; omit_skill_descriptions = false under [features] in ~/.codex/config.toml adds them again", "source": "https://developers.openai.com/codex/skills.md", "checked": "2026-12-28"},
+        {"claim": "AGENTS.md is read natively, one file per folder from the project root to the working directory, AGENTS.override.md first; folders outside that path are not read; the combined size is limited by project_doc_max_bytes, 32 KiB by default", "source": "https://learn.chatgpt.com/docs/agent-configuration/agents-md", "checked": "2026-12-28"},
+        {"claim": "the byte budget is shared by the project instruction files on the path, the file that crosses it is truncated and later ones are skipped; the global file in the Codex home is not part of it; no import syntax is processed", "source": "https://github.com/openai/codex/blob/main/codex-rs/core/src/agents_md.rs", "checked": "2026-12-28"}
+      ]
     }
   }
 }

@@ -16,7 +16,9 @@ must be in memory:
   size caps               each recorded harness's always-loaded file within its `max_lines` and `max_bytes`; an
                           instruction file counts with the files it imports, as the harness loads them (the banner
                           and import line of a generated file are not counted, so the figure is the one
-                          check_instructions_size.py gives for the AGENTS.md behind it)
+                          check_instructions_size.py gives for the AGENTS.md behind it); for a harness whose cap
+                          covers a chain (Codex: every AGENTS.md or AGENTS.override.md from the root down to a
+                          folder, together) the sum along each folder path, against the default cap in the lock
   harness facts           --registry CLONE: the facts the lock records equal the registry at the lock's `commit`, read
                           from the clone with git (a hand-edited lock fails; a registry that has since changed is a
                           warning to re-pin). --registry FILE, or a commit the clone cannot show: the facts equal the
@@ -79,6 +81,9 @@ class Harness(NamedTuple):
     max_bytes: Optional[int]
     native: bool  # the harness reads AGENTS.md itself (while no file of its own exists)
     since: Optional[str]  # the first version that does
+    chain: bool = False  # max_bytes covers all instruction files from the root to a folder together
+    override: Optional[str] = None  # a file read instead of `file` in the folder that has it
+    setting: Optional[str] = None  # the harness setting that changes the cap
 
 
 def dig(record: object, *keys: str) -> object:
@@ -116,7 +121,12 @@ def read_harnesses(root: Path, records: Dict[str, dict], problems: List[str]) ->
         max_lines, max_bytes = dig(record, "always_loaded", "max_lines"), dig(record, "always_loaded", "max_bytes")
         user = dig(record, "skills", "user")
         native, since = dig(record, "instructions", "agents_md", "native"), dig(record, "instructions", "agents_md", "since")
+        chain, override, setting = dig(record, "always_loaded", "chain"), dig(record, "instructions", "override"), dig(record, "always_loaded", "setting")
         bad: List[str] = []
+        if chain not in (None, True, False) or (chain and not whole(max_bytes)):
+            bad.append("always_loaded.chain is true or false, and true needs a whole max_bytes")
+        if override is not None and not sl.plain_name(override):
+            bad.append("instructions.override is not a plain file name")
         if generate not in ("none", "import-only"):
             bad.append("instructions.generate is not none or import-only")
         if not sl.plain_name(file):
@@ -139,6 +149,7 @@ def read_harnesses(root: Path, records: Dict[str, dict], problems: List[str]) ->
         out.append(Harness(
             hid, user if isinstance(user, str) else None, str(generate), str(file), syntax if isinstance(syntax, str) else "", depth if whole(depth) else 1,
             str(loaded).replace("\\", "/"), max_lines if whole(max_lines) else None, max_bytes if whole(max_bytes) else None, native is True, since if isinstance(since, str) else None,
+            chain is True, str(override) if override else None, setting if isinstance(setting, str) else None,
         ))
     return out
 
@@ -224,13 +235,15 @@ def imports_agents(h: Harness, text: str) -> bool:
     return False
 
 
-def agents_files(root: Path, skip: Set[str]) -> List[Path]:
-    """Every AGENTS.md below the root, skipping at any depth the folders compile_claude_md.py skips when it builds."""
+def agents_files(root: Path, skip: Set[str], names: Tuple[str, ...] = (AGENTS_NAME,)) -> List[Path]:
+    """Every AGENTS.md below the root, skipping at any depth the folders compile_claude_md.py skips when it builds. With
+    several `names`, the first of them that a folder has."""
     found: List[Path] = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and d not in skip)
-        if AGENTS_NAME in filenames:
-            found.append(Path(dirpath) / AGENTS_NAME)
+        name = next((n for n in names if n in filenames), None)
+        if name:
+            found.append(Path(dirpath) / name)
     return sorted(found, key=lambda f: (len(f.parts), str(f)))
 
 
@@ -308,12 +321,35 @@ def check_caps(root: Path, h: Harness, files: List[Path], problems: List[str]) -
             problems.append(f"{show(root, path)}{names}: {size} bytes, over the {h.max_bytes} {h.id} allows for {h.loaded}; cut it")
 
 
+def check_chain(root: Path, h: Harness, skip: Set[str], problems: List[str]) -> int:
+    """A harness that reads every instruction file from the root down to its working folder shares `max_bytes` between
+    them (an override file replaces the folder's own; a blank file costs nothing). Reported once, at the folder where a
+    chain first passes the cap; a chain exactly at the cap is loaded whole. Returns the number of files measured."""
+    assert h.max_bytes is not None
+    totals: Dict[Path, Tuple[int, List[str]]] = {}  # folder -> (bytes, files) of its chain; agents_files lists parents first
+    files = agents_files(root, skip, (h.override, h.file) if h.override else (h.file,))
+    for path in files:
+        above = next((totals[p] for p in path.parent.parents if p in totals), (0, []))
+        data = path.read_bytes()
+        size, names = above
+        if data.strip():
+            size, names = size + len(data), names + [show(root, path)]
+        totals[path.parent] = (size, names)
+        if size > h.max_bytes >= above[0]:
+            knob = f" (setting {h.setting})" if h.setting else ""
+            problems.append(f"{' + '.join(names)}: {size} bytes together, over the {h.max_bytes} {h.id} reads along one folder path{knob}; the rest is cut off, so shorten them")
+    return len(files)
+
+
 def check_instructions(root: Path, harnesses: List[Harness], skip: Set[str], problems: List[str]) -> Tuple[int, int]:
     """Instruction files and size caps. Returns (the instruction files checked, the always-loaded files measured)."""
     agents = agents_files(root, skip)
     checked = measured = 0
     for h in harnesses:
         loaded: List[Path] = []
+        if h.chain:
+            measured += check_chain(root, h, skip, problems)
+            continue
         if h.generate == "import-only":
             for md in agents:
                 checked += 1
@@ -482,7 +518,7 @@ def main() -> int:
         summary = f", {len(harnesses)} harness(es), {files} instruction file(s), {loaded} always-loaded file(s) measured, registry {'compared' if compared else 'not compared'}"
     for line in warns:
         print(f"WARN {line}")
-    for line in problems:
+    for line in dict.fromkeys(problems):  # harnesses that share a skills folder report its copy once each
         print(f"FAIL {line}")
     if problems:
         return 1

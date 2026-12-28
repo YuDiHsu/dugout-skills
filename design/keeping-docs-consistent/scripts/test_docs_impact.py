@@ -491,6 +491,178 @@ class SnapshotTests(GitCase):
         self.assertEqual(self.run_tool("snapshot", cwd=outside).returncode, 2)
 
 
+DOC_MAP = dict(MAP, documents={"records": ["docs/decisions/**"], "acknowledged": {"docs/ack.md": "a record of its time"}})
+
+
+class NewDocumentTests(GitCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.use_map(DOC_MAP)
+        self.write("src/engine.py", "print('engine')\n" * 3)
+        self.write("tools/a/util.py")
+        self.write("tools/b/util.py")
+        self.base = self.commit("chore: code")
+
+    def session(self) -> subprocess.CompletedProcess:
+        return self.run_tool("session", "--base", self.base)
+
+    def asked(self, rel: str, text: str) -> bool:
+        """Whether a session that adds this document is asked about it."""
+        self.write(rel, text)
+        res = self.session()
+        self.assertIn(res.returncode, (0, 1), res.stderr)
+        (self.repo / rel).unlink()
+        self.assertEqual(res.returncode == 1, f"new document {rel} " in res.stdout, res.stdout)
+        return res.returncode == 1
+
+    def test_each_way_of_naming_code_is_asked(self) -> None:
+        for text in ["see `src/engine.py`", "[the engine](../src/engine.py#main)", "執行engine.py即可", "run ./src/engine.py:12."]:
+            self.assertTrue(self.asked("docs/guide.md", text), text)
+
+    def test_each_condition_alone_silences_the_question(self) -> None:
+        text = "see `src/engine.py`"
+        self.assertTrue(self.asked("docs/guide.md", text))
+        self.assertFalse(self.asked("docs/decisions/0001.md", text), "record folder")
+        self.assertFalse(self.asked("docs/ack.md", text), "acknowledged")
+        self.assertFalse(self.asked("docs/api.md", text), "a rule requires it")
+        self.assertFalse(self.asked("docs/guide.txt", text), "not a document")
+        for text in ["no code here", "see README.md", "see util.py", "see src/gone.py", "see https://example.com/engine.py"]:
+            self.assertFalse(self.asked("docs/guide.md", text), text)
+
+    def test_a_require_all_rule_also_covers(self) -> None:
+        rule = {"id": "g", "when": {"paths": ["src/**"]}, "require_all": ["docs/guide.md"], "why": "because"}
+        self.use_map(dict(DOC_MAP, rules=[rule]))
+        self.assertFalse(self.asked("docs/guide.md", "see src/engine.py"))
+
+    def test_old_documents_and_renames_are_not_new(self) -> None:
+        self.write("docs/old.md", "see src/engine.py\n")
+        self.base = self.commit("docs: old")
+        self.write("docs/old.md", "see src/engine.py again\n")
+        self.assertEqual(self.session().returncode, 0)
+        os.rename(self.repo / "docs/old.md", self.repo / "docs/moved-by-hand.md")
+        self.write("docs/moved-by-hand.md", "see src/engine.py\n")
+        self.assertEqual(self.session().returncode, 0, "a plain move")
+        self.git("add", "-A")
+        self.assertEqual(self.session().returncode, 0, "a staged rename")
+        self.assertNotIn("question", self.message_check("docs: move\n").stderr)
+
+    def test_no_documents_key_means_no_question(self) -> None:
+        self.use_map(MAP)
+        self.write("docs/guide.md", "see src/engine.py\n")
+        self.assertEqual(self.session().returncode, 0)
+        self.stage("docs/guide.md")
+        res = self.message_check("docs: guide\n")
+        self.assertEqual((res.returncode, res.stderr), (0, ""))
+
+    def test_commit_msg_and_range_ask_without_changing_the_status(self) -> None:
+        self.write("docs/guide.md", "see src/engine.py\n")
+        self.stage("docs/guide.md")
+        res = self.message_check("docs: guide\n")
+        self.assertEqual(res.returncode, 0, res.stdout)
+        self.assertIn("docs/guide.md cites src/engine.py", res.stderr)
+        self.write("src/more.py")
+        self.stage("src/more.py")
+        res = self.message_check("feat: more\n")
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("docs/guide.md", res.stderr)
+        self.commit("docs: guide")
+        res = self.run_tool("range", f"{self.base}..HEAD")
+        self.assertEqual(res.returncode, 0, res.stdout)
+        self.assertIn("docs/guide.md cites src/engine.py", res.stderr)
+
+    def test_session_lists_at_most_five_files_and_a_snapshot_hides_old_documents(self) -> None:
+        names = [f"src/f{i}.py" for i in range(7)]
+        for n in names:
+            self.write(n)
+        self.base = self.commit("chore: files")
+        self.write("docs/before.md", "see src/engine.py\n")
+        snap = self.tmp / "snap.json"
+        snap.write_text(self.run_tool("snapshot").stdout, encoding="utf-8")
+        self.write("docs/guide.md", " ".join(names))
+        res = self.run_tool("session", "--base", self.base, "--snapshot", str(snap))
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("src/f4.py (+2 more)", res.stdout)
+        self.assertNotIn("src/f5.py", res.stdout)
+        self.assertNotIn("docs/before.md", res.stdout)
+
+    def test_documents_key_is_validated(self) -> None:
+        for bad, needle in [
+            ([], "documents: must be an object"),
+            ({"record": []}, "unknown key 'record'"),
+            ({"include": []}, "documents.include"),
+            ({"records": ["a**b"]}, "documents.records"),
+            ({"acknowledged": ["a.md"]}, "must be an object"),
+            ({"acknowledged": {"a.md": "short"}}, "at least 10"),
+            ({"acknowledged": {"/a.md": "long enough reason"}}, "from the repository root"),
+        ]:
+            self.use_map(dict(MAP, documents=bad))
+            res = self.run_tool("check-map")
+            self.assertEqual(res.returncode, 2, bad)
+            self.assertIn(needle, res.stderr)
+
+
+class AuditTests(GitCase):
+    RULES = [
+        {"id": "pair", "when": {"paths": ["src/**"]}, "require": ["docs/a.md", "docs/b.md"], "why": "w"},
+        {"id": "dead", "when": {"paths": ["gone/**"]}, "require": ["docs/a.md"], "why": "w"},
+    ]
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.use_map({"rules": self.RULES, "documents": {"records": ["records/**"], "acknowledged": {"docs/no-such.md": "was removed"}}})
+        for rel in ("src/app.py", "lib/core.py", "docs/a.md", "docs/b.md"):
+            self.write(rel)
+        self.write("docs/free.md", "see src/app.py and lib/core.py\n")
+        self.write("docs/loose.md", "see lib/core.py\n")
+        self.write("records/r1.md", "see lib/core.py\n")
+        self.commit("chore: files")
+        for i in range(5):
+            # src changes with only a.md following; lib/core.py and free.md always change together
+            self.write("src/app.py", f"{i}\n")
+            self.write("docs/a.md", f"{i}\n")
+            self.commit(f"chore: app {i}")
+            self.write("lib/core.py", f"{i}\n")
+            self.write("docs/free.md", f"see src/app.py and lib/core.py {i}\n")
+            self.commit(f"chore: core {i}")
+        for i in range(3):
+            self.write("src/app.py", f"w{i}\n")
+            self.commit(f"chore: waived {i}\n\nDocs-impact: pair n/a (nothing to document)")
+        for i in range(60):  # enough other commits that free.md is not a document that changes with everything
+            self.git("commit", "-q", "--allow-empty", "-m", f"chore: filler {i}")
+
+    def audit(self, *args: str) -> dict:
+        res = self.run_tool("audit", "--json", *args)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout)["findings"]
+
+    def test_each_finding(self) -> None:
+        found = self.audit()
+        self.assertEqual({(f["key"], f["glob"]) for f in found["dead_globs"]["items"]},
+                         {("when.paths", "gone/**"), ("documents.acknowledged", "docs/no-such.md")})
+        self.assertEqual([(f["document"], f["citations"]) for f in found["uncovered_documents"]["items"]],
+                         [("docs/free.md", 2), ("docs/loose.md", 1)])
+        self.assertEqual([(f["rule"], f["document"], f["fired"]) for f in found["unchanged_any_of"]["items"]],
+                         [("pair", "docs/b.md", 5)])
+        self.assertEqual(found["often_waived"]["items"], [{"rule": "pair", "waived": 3, "fired": 9}])
+        self.assertEqual([(f["document"], f["file"], f["together"]) for f in found["unlinked_pairs"]["items"]],
+                         [("docs/free.md", "lib/core.py", 6)])
+
+    def test_thresholds_limit_and_commit_count(self) -> None:
+        found = self.audit("--min-count", "7", "--min-waived", "4", "--limit", "1")
+        self.assertEqual(found["unchanged_any_of"]["total"], 0)
+        self.assertEqual(found["often_waived"]["total"], 0)
+        self.assertEqual((found["uncovered_documents"]["total"], found["uncovered_documents"]["omitted"]), (2, 1))
+        self.assertEqual(self.audit("--commits", "10")["often_waived"]["total"], 0)
+
+    def test_text_output_and_errors(self) -> None:
+        res = self.run_tool("audit", "--limit", "1")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("(+1 more", res.stdout)
+        self.assertEqual(self.run_tool("audit", "--commits", "0").returncode, 2)
+        self.use_map({"rules": "x"})
+        self.assertEqual(self.run_tool("audit").returncode, 2)
+
+
 class MapTests(GitCase):
     def bad(self, data: object, *needles: str) -> None:
         self.use_map(data)
@@ -573,7 +745,7 @@ class MapTests(GitCase):
     def test_help_documents_the_modes(self) -> None:
         res = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(res.returncode, 0)
-        for word in ("commit-msg", "range", "session", "check-map", "Docs-impact"):
+        for word in ("commit-msg", "range", "session", "audit", "check-map", "Docs-impact"):
             self.assertIn(word, res.stdout)
 
 
