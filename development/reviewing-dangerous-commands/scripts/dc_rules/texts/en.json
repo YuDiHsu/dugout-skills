@@ -45,5 +45,8 @@
  "judged_answered": "It answered yes to: {question}",
  "judge_off": "no judge model is configured (judge.backend is off)",
  "judge_nested": "no judge is asked inside the judge's own session",
- "no_reason": "no reason given"
+ "no_reason": "no reason given",
+ "codex_rule": "danger-review: {owner} decides. The quoted text names the rule, the reason and the real command. Yes approves that command once; it runs when the agent sends it again. No refuses it.",
+ "codex_not_asked": "danger-review: Codex showed no approval prompt for a call that needs {owner}, so nothing was approved and the call did not run. The rule file .codex/rules/danger-review.rules did not load or did not match. Check it (danger_classify.py --check .codex codex-settings), make sure the project is trusted, then restart Codex.",
+ "judge_missing": "the judge program `claude` is not installed (judge.backend is claude-cli), so no judge was asked"
 }

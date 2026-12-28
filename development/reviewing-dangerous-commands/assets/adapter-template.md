@@ -23,6 +23,7 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
   "queue": {"file": ".omp/state/danger-review-queue.json", "expiry_hours": 24},
   "judge": {"backend": "claude-cli", "model": "haiku", "threshold": 0.7, "timeout_seconds": 60, "max_turns": 1},
   "claude_code": {"ask_in_bypass": false, "ask_nested_print": true},
+  "codex": {"ask_nested_exec": true},
   "hook": "<path of the project hook relative to the project root, optional: delete the key if there is none>",
   "rules": []
 }
@@ -58,7 +59,12 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
 - `claude_code.ask_in_bypass`: leave false until the owner has checked that a hook `ask` still prompts in `bypassPermissions` mode; false treats that mode as having no prompt, so an `ask` there is denied as pending and queued.
 - `claude_code.ask_nested_print`: true asks the owner before a command starts another session with `claude -p`, which may load no hooks. Ask the owner before setting it false.
 
+## Codex (optional, in the json block above; omp and Claude Code ignore the `codex` key)
+- `judge`: the Codex hook reads the same key. `claude-cli` needs the `claude` program; where it is not installed the Codex hook asks the owner about every `judge` verdict, so set `backend` to `api` (with `model`) or `off`.
+- `codex.ask_nested_exec`: true asks the owner before a command starts another Codex session (`codex exec`, `codex review`, ...), which loads the hooks of the folder it starts in, or none. Ask the owner before setting it false.
+
 ## Where things live
 - Extension: `.omp/extensions/danger-review.ts`; judge rule: `.omp/config.yml` (`toolInterceptor`); log: `.omp/logs/danger-review.jsonl`.
 - Claude Code: hook `.claude/skills/reviewing-dangerous-commands/scripts/claude_hook.py` registered in `.claude/settings.json` (`danger_classify.py claude-settings`); the same log and state folder (`.omp/`).
+- Codex: hook `.agents/skills/reviewing-dangerous-commands/scripts/codex_hook.py` registered in `.codex/hooks.json`, with the rule file `.codex/rules/danger-review.rules` (`danger_classify.py codex-settings`); the same log and state folder (`.omp/`). The user trusts the hooks in `/hooks`, again after each change of the block.
 - Who answers an escalation and how: `<owner and channel>`.

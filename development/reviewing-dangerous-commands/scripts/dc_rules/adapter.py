@@ -27,6 +27,7 @@ DEFAULTS: dict[str, Any] = {
     "queue": {"file": QUEUE_REL, "expiry_hours": 24},
     "judge": {"backend": "claude-cli", "model": None, "threshold": 0.7, "timeout_seconds": 60, "max_turns": 1},
     "claude_code": {"ask_in_bypass": False, "ask_nested_print": True},
+    "codex": {"ask_nested_exec": True},
     "hook": None,
     "rules": [],
 }
@@ -284,24 +285,28 @@ def _judge(value: Any, errors: list[str]) -> dict[str, Any]:
     return out
 
 
-def _claude_code(value: Any, errors: list[str]) -> dict[str, Any]:
-    """claude_code.ask_in_bypass: true when the owner's check showed that a hook `ask` still prompts in
+def _switches(value: Any, section: str, errors: list[str]) -> dict[str, Any]:
+    """The true-or-false keys of one harness section.
+    claude_code.ask_in_bypass: true when the owner's check showed that a hook `ask` still prompts in
     `bypassPermissions` mode; false (default) treats that mode as having no dialog, so an `ask` there is pending.
     claude_code.ask_nested_print: true (default) asks the owner before a command starts `claude -p`, because that
-    session may load no hooks (another folder, or bare mode, the announced default of `-p`)."""
-    out = dict(DEFAULTS["claude_code"])
+    session may load no hooks (another folder, or bare mode, the announced default of `-p`).
+    codex.ask_nested_exec: true (default) asks the owner before a command starts another Codex session (`codex exec`,
+    `codex review`, ...), which loads the hooks and rules of the folder it starts in, or none."""
+    out = dict(DEFAULTS[section])
+    example = json.dumps(out)
     if not isinstance(value, dict):
-        errors.append('claude_code must be an object such as {"ask_in_bypass": false, "ask_nested_print": true}')
+        errors.append(f"{section} must be an object such as {example}")
         return out
     extra = sorted(set(value) - set(out))
     if extra:
-        errors.append(f"claude_code: unknown key(s) {', '.join(extra)} (known: {', '.join(out)})")
+        errors.append(f"{section}: unknown key(s) {', '.join(extra)} (known: {', '.join(out)})")
     for key in out:
         if key in value:
             if isinstance(value[key], bool):
                 out[key] = value[key]
             else:
-                errors.append(f"claude_code.{key} must be true or false")
+                errors.append(f"{section}.{key} must be true or false")
     return out
 
 
@@ -368,8 +373,9 @@ def validate_adapter(data: Any, source: str = "adapter") -> dict[str, Any]:
         out["queue"] = _queue(data["queue"], errors)
     if "judge" in data:
         out["judge"] = _judge(data["judge"], errors)
-    if "claude_code" in data:
-        out["claude_code"] = _claude_code(data["claude_code"], errors)
+    for section in ("claude_code", "codex"):
+        if section in data:
+            out[section] = _switches(data[section], section, errors)
     if "hook" in data:
         out["hook"] = _hook(data["hook"], errors)
     if "rules" in data:

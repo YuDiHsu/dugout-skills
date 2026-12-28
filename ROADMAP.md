@@ -24,12 +24,12 @@ What is left to do, in priority order inside each section. No dates. A finished 
 - Depends on: a project that uses Gemini CLI; its facts verified against its documentation.
 - Docs: `PRINCIPLES.md` (§2.3, §2.5).
 
-### Codex hooks: danger review and docs-impact reminder
+### Codex hooks with a real model
 - Status: Not started
-- Goal: a Codex session is stopped before a dangerous command and reminded of documents that are due, as omp and Claude Code are. `--agent codex` installs the skills only.
-- Deliverables: the hook events Codex offers, read from its documentation; a hook for each of the two on the existing classifier and `docs_impact.py`; both tried in a live Codex session.
-- Done when: a live session shows a blocked command, an owner question and one reminder.
-- Depends on: a project that uses Codex, and Codex on a machine where it can be tried.
+- Goal: know how a real model behaves with the Codex hooks. They are tested on the real Codex CLI with a stand-in for the model, which cannot show whether a model sends an approved command again as asked, or tries another way after a refusal.
+- Deliverables: one interactive Codex session per hook with the steps and the result written into `reviewing-dangerous-commands/references/codex.md` and `keeping-docs-consistent/references/docs-impact.md`; the `/hooks` trust screen and the length of the prompt text checked on the way; fixes for what goes wrong.
+- Done when: a real session shows a blocked command, an owner question answered yes and no, and one reminder, and the README note is gone.
+- Depends on: a Codex login with a plan or an API key that may use the CLI.
 - Docs: `INSTALL.md` (section 7).
 
 ### Tools as an installable package

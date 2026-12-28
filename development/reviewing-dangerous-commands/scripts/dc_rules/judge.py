@@ -55,7 +55,10 @@ def prefilter_pattern(ad: dict[str, Any]) -> str:
     # `reviewed` by the extension; the marker guard and the grants file name always reach the classifier too
     queue_file = ad["queue"]["file"] if isinstance(ad.get("queue"), dict) else QUEUE_REL
     queue_name = re.escape(queue_file.rsplit("/", 1)[-1])
-    queue = rf"{queue_name}|danger_classify[\s\S]{{0,300}}?\bqueue\b"  # what rule `queue-file` may refuse always reaches the classifier
+    # what the rules `queue-file` and `approval-forgery` may refuse always reaches the classifier: a call that names one of
+    # the review's scripts, with quotes or escapes inside the name too, or gives an interpreter a glob
+    own = "|".join(r"[\"'`^\\]*".join(name) for name in ("e_hook", "x_hook", "danger_classify"))
+    queue = rf"{queue_name}|{own}|\bpy(?:thon|py)?[\d.]*\b[^\n]*[*?\[]"
     return "|".join([PREFILTER, MARKER_GUARD, JUDGE, queue, unknown_prefilter(ad), *(r["pattern"] for r in ad["rules"] if r["decision"] != "allow")])
 
 

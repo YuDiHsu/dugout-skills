@@ -40,8 +40,10 @@ python dugout-skills/scripts/install.py project <專案路徑> --select design d
 |---|:-:|:-:|:-:|
 | 技能 | ✓ | ✓ | ✓ |
 | 提交與推送前的檢查 | ✓ | ✓ | ✓ |
-| 危險指令審查 | ✓ | ✓ | 尚未支援 |
-| 文件更新提醒 | ✓ | ✓ | 尚未支援 |
+| 危險指令審查 | ✓ | ✓ | ✓ * |
+| 文件更新提醒 | ✓ | ✓ | ✓ * |
+
+\* Codex 要先在 `/hooks` 信任這些 hook 才會生效，每次更新設定後要再信任一次。目前只在 Codex CLI 0.180.0 搭配模擬的模型測過，還沒用真的模型測。
 
 指令審查是輔助，不是沙箱，不能取代權限控管。
 
@@ -85,8 +87,10 @@ The agent asks a few questions, proposes a plan and starts only after you agree.
 |---|:-:|:-:|:-:|
 | Skills | ✓ | ✓ | ✓ |
 | Checks before commit and push | ✓ | ✓ | ✓ |
-| Dangerous-command review | ✓ | ✓ | not yet |
-| Document reminders | ✓ | ✓ | not yet |
+| Dangerous-command review | ✓ | ✓ | ✓ * |
+| Document reminders | ✓ | ✓ | ✓ * |
+
+\* In Codex the hooks work only after you trust them in `/hooks`, again after each change of the settings. Tested so far on Codex CLI 0.180.0 with a simulated model, not yet with a real one.
 
 Command review is an aid, not a sandbox, and does not replace access control.
 

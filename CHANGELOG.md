@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-28
+
+### Added
+- reviewing-dangerous-commands: a hook for the Codex CLI. Codex has no way for a hook to ask, so the hook turns a risky call into a harmless one that a Codex rule asks the owner about; after a yes the same command runs once when it is sent again. Without a proven question nothing is approved, and a hook that fails blocks the command. Set up with `danger_classify.py codex-settings`, then trust the hooks in `/hooks`; limits are in `references/codex.md`. Tested on Codex CLI 0.180.0 with a stand-in for the model, not with a real one.
+- keeping-docs-consistent: the docs-impact reminder for the Codex CLI (`assets/codex-hook/hooks.json`). It lists the documents a turn leaves out of date once and never blocks work.
+- CI runs the danger review against the real Codex CLI on Linux, with a local stand-in for the model and no login.
+
+### Fixed
+- reviewing-dangerous-commands: an agent could approve its own later commands, in omp and Claude Code too, by running `danger_classify.py grant` or by starting a hook script with a made-up event. Such commands are now refused. It mattered only with `grants.ttl_minutes` above 0. Install the skill again to get the fix.
+
 ## [0.9.3] - 2026-12-28
 
 ### Added
@@ -326,7 +336,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.3...HEAD
+[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.3...v0.10.0
 [0.9.3]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.0...v0.9.1

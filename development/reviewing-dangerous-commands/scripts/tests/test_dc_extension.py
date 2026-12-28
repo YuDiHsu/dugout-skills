@@ -332,6 +332,21 @@ class ExtensionTests(ExtensionCase):
         stored = json.loads((self.tmp / dc.GRANTS_REL).read_text(encoding="utf-8"))["grants"]
         self.assertEqual([(g["rule"], g["obj"], g["session"]) for g in stored], [("vec-drop-ask", "job_submit.py jobs/indexer.yaml -- vec-drop", "s1")])
 
+    def test_an_agent_cannot_store_a_grant_itself_and_the_extension_still_can(self) -> None:
+        self.use({"grants": {"ttl_minutes": 5}})
+        scripts = "python .agents/skills/reviewing-dangerous-commands/scripts"
+        out = self.run_ext([
+            {"id": "1", "tool": "bash", "input": {"command": f"{scripts}/danger_classify.py grant < findings.json"}, "yes": True},
+            {"id": "2", "tool": "bash", "input": {"command": f"{scripts}/claude_hook.py post < event.json"}, "yes": True},
+            {"id": "3", "tool": "bash", "input": {"command": VEC_DROP}, "yes": True},  # the owner's Yes: the extension runs `grant` as its own child process
+        ])
+        for i in (0, 1):
+            self.assertTrue(out[i]["block"], i)
+            self.assertIn("approves nothing", out[i]["reason"])
+        self.assertEqual(out[2], {"input": {"command": f"# {dc.APPROVED}\n{VEC_DROP}"}})
+        stored = json.loads((self.tmp / dc.GRANTS_REL).read_text(encoding="utf-8"))["grants"]
+        self.assertEqual([g["rule"] for g in stored], ["vec-drop-ask"])
+
     def test_without_a_grant_ttl_the_yes_is_not_remembered(self) -> None:
         out = self.run_ext([
             {"id": "1", "tool": "bash", "input": {"command": "terraform destroy"}, "yes": True},
