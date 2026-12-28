@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import importlib
+import os
 import subprocess
 import sys
 import tempfile
@@ -11,8 +13,11 @@ from pathlib import Path
 from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent / "run_checks.py"
+DANGER_RUNNER = SCRIPT.parent.parent / "development" / "reviewing-dangerous-commands" / "scripts" / "test_danger_classify.py"
 sys.path.insert(0, str(SCRIPT.parent))
 import run_checks as rc  # noqa: E402
+
+ci_scope = importlib.import_module("ci_scope")
 PASS = "import sys\nsys.exit(0)\n"
 FAIL = "import sys\nprint('boom detail')\nsys.exit(1)\n"
 # open() without encoding: fails only when the runner turns EncodingWarning into an error (Python 3.10+).
@@ -125,6 +130,108 @@ class RunChecks(unittest.TestCase):
     def test_empty_root_is_a_usage_error(self) -> None:
         proc = run(self.root, "--only", "tests")
         self.assertEqual(proc.returncode, 2)
+
+    def test_slow_steps_start_first_and_the_rest_keep_their_order(self) -> None:
+        steps = [("tests", f"test x/scripts/{name}", lambda: (True, "")) for name in ("test_a.py", "test_danger_classify.py", "test_b.py", "test_select_tests_recorder.py")]
+        self.assertEqual(rc.start_order(steps), [3, 1, 0, 2])
+
+
+def test_file(body: str) -> str:
+    return f"import sys, unittest\n\n\nclass T(unittest.TestCase):\n{body}\n\nunittest.main()\n"
+
+
+PASSING = test_file("    def test_one(self):\n        pass\n\n    def test_two(self):\n        pass\n")
+
+
+class DangerRunner(unittest.TestCase):
+    """test_danger_classify.py: one interpreter per test_dc_*.py, several at once."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        write(self.dir, "test_dc_good.py", PASSING)
+
+    def run_runner(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(DANGER_RUNNER), "--dir", str(self.dir), *args],
+            capture_output=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
+        )
+
+    def test_passing_files_are_counted_together(self) -> None:
+        write(self.dir, "test_dc_wallclock.py", PASSING)  # runs alone, counted with the rest
+        proc = self.run_runner()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("Ran 4 tests in 2 file(s)", proc.stdout)
+
+    def test_a_failing_a_crashing_and_an_empty_file_each_fail_the_run(self) -> None:
+        for name, body, why in (
+            ("test_dc_fails.py", test_file("    def test_x(self):\n        self.fail('boom detail')\n"), "exit status 1"),
+            ("test_dc_crashes.py", "import os\nos._exit(3)\n", "exit status 3"),
+            ("test_dc_empty.py", "pass\n", "ran no test"),
+        ):
+            with self.subTest(name):
+                write(self.dir, name, body)
+                proc = self.run_runner()
+                (self.dir / name).unlink()
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn(f"{name}: {why}", proc.stdout)
+                self.assertIn("test_dc_good.py: ok, 2 test(s)", proc.stdout)
+
+    def test_each_files_output_is_kept_together(self) -> None:
+        body = "    def test_x(self):\n        for i in range(3):\n            print(f'{__file__[-4]} line {i}', flush=True)\n            time.sleep(0.3)\n"
+        for name in ("a", "b"):
+            write(self.dir, f"test_dc_{name}.py", "import time\n" + test_file(body))
+        proc = self.run_runner("--jobs", "2")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        for name in ("a", "b"):
+            self.assertIn("".join(f"{name} line {i}\n" for i in range(3)), proc.stdout)
+
+    @unittest.skipIf(sys.version_info < (3, 10), "EncodingWarning exists from Python 3.10")
+    def test_the_interpreters_warning_options_reach_each_file(self) -> None:
+        write(self.dir, "test_dc_locale.py", test_file("    def test_x(self):\n        from pathlib import Path\n        Path(__file__).read_text()\n"))
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONWARNINGS", "PYTHONWARNDEFAULTENCODING")}
+        argv = [sys.executable, "-X", "warn_default_encoding", "-W", "error::EncodingWarning", str(DANGER_RUNNER), "--dir", str(self.dir)]
+        proc = subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace", env=env, stdin=subprocess.DEVNULL)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("EncodingWarning", proc.stdout)
+
+
+class CiScope(unittest.TestCase):
+    def test_a_pull_request_that_changes_only_markdown_skips_windows_alone(self) -> None:
+        changed = ["README.md", "a/b.md"]
+        self.assertFalse(ci_scope.decide("pull_request", "windows-latest", "3.13", changed)[0])
+        self.assertTrue(ci_scope.decide("pull_request", "ubuntu-latest", "3.13", changed)[0])
+        self.assertTrue(ci_scope.decide("pull_request", "ubuntu-24.04", "3.9", changed)[0])
+
+    def test_any_other_file_an_empty_list_or_no_list_runs_windows(self) -> None:
+        for changed in (["README.md", "x.py"], ["notes.md.txt"], [], None):
+            with self.subTest(changed=changed):
+                self.assertTrue(ci_scope.decide("pull_request", "windows-latest", "3.13", changed)[0])
+
+    def test_a_push_runs_only_ubuntu_latest_and_a_manual_run_everything(self) -> None:
+        jobs = [("ubuntu-latest", "3.13"), ("windows-latest", "3.13"), ("ubuntu-24.04", "3.9")]
+        self.assertEqual([ci_scope.decide("push", r, v, None)[0] for r, v in jobs], [True, False, False])
+        self.assertEqual([ci_scope.decide("workflow_dispatch", r, v, None)[0] for r, v in jobs], [True, True, True])
+
+    def test_changed_files_are_those_of_the_merge_commit_and_unknown_when_git_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(ci_scope.changed_files(tmp))  # not a repository
+
+            def git(*args: str) -> None:
+                ci_scope.git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args, cwd=tmp)
+
+            git("init", "-q", "-b", "main")
+            write(Path(tmp), "code.py", "x = 1\n")
+            git("add", "-A")
+            git("commit", "-qm", "base")
+            self.assertIsNone(ci_scope.changed_files(tmp))  # not a merge commit: the base is unknown
+            git("checkout", "-qb", "topic")
+            git("mv", "code.py", "code.md")  # a rename away from .py still lists the .py
+            git("commit", "-qm", "rename")
+            git("checkout", "-q", "main")
+            git("merge", "-q", "--no-ff", "-m", "merge", "topic")
+            self.assertEqual(sorted(ci_scope.changed_files(tmp)), ["code.md", "code.py"])
 
 
 if __name__ == "__main__":

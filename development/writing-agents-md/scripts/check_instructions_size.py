@@ -108,12 +108,13 @@ def rules_from_lock(root: Path) -> Rules:
         if not isinstance(record, dict):
             raise UsageError(f"harness {hid!r}: the lock's facts are not an object; {repin}")
         ins = record.get("instructions") if isinstance(record.get("instructions"), dict) else {}
-        imp = ins.get("import") if isinstance(ins.get("import"), dict) else {}
-        syntax, hops = imp.get("syntax"), imp.get("max_depth")
-        if not isinstance(syntax, str) or SYNTAX_RE.fullmatch(syntax) is None or not whole(hops):
-            raise UsageError(f"harness {hid!r}: instructions.import in the lock needs a `syntax` of one word followed by {{path}} and a whole `max_depth`; {repin}")
-        patterns[syntax] = import_pattern(syntax)
-        depth = max(depth, hops)
+        if not (ins.get("generate") == "none" and "import" in ins and ins["import"] is None):  # null: the harness has no import syntax
+            imp = ins.get("import") if isinstance(ins.get("import"), dict) else {}
+            syntax, hops = imp.get("syntax"), imp.get("max_depth")
+            if not isinstance(syntax, str) or SYNTAX_RE.fullmatch(syntax) is None or not whole(hops):
+                raise UsageError(f"harness {hid!r}: instructions.import in the lock needs a `syntax` of one word followed by {{path}} and a whole `max_depth`; {repin}")
+            patterns[syntax] = import_pattern(syntax)
+            depth = max(depth, hops)
         loaded = record.get("always_loaded") if isinstance(record.get("always_loaded"), dict) else {}
         for key, bucket in (("max_lines", lines), ("max_bytes", sizes)):
             value = loaded.get(key)

@@ -24,6 +24,10 @@ A JSON file the project owns (suggested path `.agents/docs-impact.json`, committ
 | `rules[].require_all` | Optional; every glob must match some changed path. With both keys, both must hold. |
 | `rules[].why` | One sentence the author reads when the rule fires. |
 | `rules[].skill` | Optional; the skill whose procedure updates that document. It is printed so the agent loads it. |
+| `documents` | Optional object; turns on the new-document question and describes documents for `audit`. Without it nothing changes. |
+| `documents.include` | Globs of what counts as a document; default `["*.md"]`. |
+| `documents.records` | Globs of documents that are written once and not updated (decisions, development records, handoffs, generated documents, archives). Default: none. |
+| `documents.acknowledged` | `{"path": "reason"}`: documents that need no rule; exact paths from the root, reason of at least 10 characters. |
 
 Globs are posix paths from the repository root. `*` and `?` stay inside one segment; `**` as a whole segment spans folders (`docs/**`, `src/**/test_*.py`); `[abc]` and `[!abc]` are classes. A pattern with no `/` matches the file name at any depth (`*.md`, `CHANGELOG.md` also match `pkg/CHANGELOG.md`); a leading `/` anchors at the root (`/CHANGELOG.md`); a trailing `/` means everything below (`docs/`). No backslashes, `..` or `//`.
 
@@ -40,6 +44,28 @@ Write rules around what a reader would miss, not around folders. Exclude the doc
 A rename counts as the old path (a delete) and the new path (an add), so moving code into an excluded folder still counts. Merge commits and `fixup!`, `squash!`, `amend!` commits are skipped. Output of unmet rules goes to stdout; exit 0 clean, 1 unmet, 2 usage, map or git error.
 
 Known limit: during `git commit --amend` the staged diff holds only the new changes, not the amended commit's earlier ones; `range` in a pre-push hook or CI sees the whole commit.
+
+## The new-document question
+A rule map goes out of date silently when a new document copies facts from code and nobody adds a rule. With `documents` in the map, the check asks about a document only when all of these hold:
+- the change adds it (a rename or an exact move is not new);
+- it is a document, not in `records` and not acknowledged;
+- it names at least one tracked file that is not a document: a path from the root or from the document's folder, a unique tail of a path, or a file name only one tracked file has, in a code span, a link or plain text. A plain word without a `.` is not read as a file name; untracked files do not count until they are staged;
+- no rule's `require` or `require_all` matches it.
+
+It names the document and up to five cited files. Answer by adding a rule, or an `acknowledged` entry with the reason. In `session` mode it is a line of the reminder (exit 1), sent once like the rest of the list. In `commit-msg` and `range` it is printed on stderr and never changes the exit status. pre-commit hides the output of a passing hook: add `verbose: true` to the hook entry to see it at commit time. A file moved without `git mv` and edited at the same time looks new to `session`.
+
+## Audit
+`docs_impact.py --map <map> audit [--commits 1000] [--min-count 5] [--min-waived 3] [--limit 10] [--json]` reads the tracked files and one `git log` and writes nothing. Exit 0 also with findings; 2 for a usage, map or git error. Without a `documents` key, `*.md` counts and nothing is a record, so the second list is long: set `records` first.
+
+| Finding | What to do |
+| :--- | :--- |
+| Map entries (rule globs, acknowledged paths) that match no tracked file | Fix or delete: the target was moved or removed. An `exclude` that guards against future files may stay. |
+| Documents that cite code and have no rule, most citations first | Add a rule for those that describe the current state; acknowledge the others. |
+| Any-of rules where one `require` entry has not changed although the rule fired `--min-count` times since it last did (waived commits not counted) | Check that document. If it must follow every time, move it to `require_all` or its own rule. |
+| Rules waived `--min-waived` times or more | Narrow `when.paths` or add `exclude`. |
+| Hint only: a document and a file committed together at least `--min-count` times, in at least half of the file's commits, with no rule linking them | A candidate rule, nothing more. Commits of more than 30 paths and documents changed in more than a tenth of all commits (changelogs, roadmaps) are left out. |
+
+History is read by current path, so a renamed file starts over. The audit sees that a file changed, not which part: a document edited for another reason counts as changed although the passage that matters is still old, so an empty any-of list is no proof that those documents are current. Where every document of a rule must follow, use `require_all`.
 
 ## Waiver trailers
 ```

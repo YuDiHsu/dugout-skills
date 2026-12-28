@@ -1,6 +1,6 @@
 # Apply order and verification
 
-Each row is one skill activated in turn after the owner approved the proposal. The skill's own SKILL.md is the procedure; this table says only what to hand it from the answers, and what must be true before the next row. Skip a row the plan does not need and say so in the report. A light setup (question 9) applies rows 0, 1, 2 (its pre-push hook runs the whole suite), 4, 5 and 6, and skips row 3 and the docs-impact part of row 7 (the docs lint still applies); the report names what was skipped and how to add it later.
+Each row is one skill activated in turn after the owner approved the proposal. The skill's own SKILL.md is the procedure; this table says only what to hand it from the answers, and what must be true before the next row. Skip a row the plan does not need and say so in the report. A light setup (question 9) applies rows 0, 1, 2 (its pre-push hook runs the whole suite), 4, 5 and 6 (and the sandbox setting when question 10 said yes), and skips row 3 and the docs-impact part of row 7 (the docs lint still applies); the report names what was skipped and how to add it later.
 
 | # | Skill | Hand it | Done when |
 | :-- | :--- | :--- | :--- |
@@ -17,6 +17,8 @@ Each row is one skill activated in turn after the owner approved the proposal. T
 | 10 | `recording-decisions` | answers that are rules about the product or system | Records for those answers only; tooling and process answers stay in AGENTS.md, adapters and the changelog. Skipped when there are none. |
 
 Write sequence matters: the entry command exists before AGENTS.md names it, hooks exist before AGENTS.md says they enforce something, the pre-push hook exists before the selector is wired into it, and the docs-impact map is last among the instruction files because it reads the final paths.
+
+The sandbox setting of question 10 is written with row 6, also when the reviewer itself is skipped, as [sandbox.md](sandbox.md) says; it is done when its check there passes on a machine that supports it, else it is reported as not verified.
 
 ## Verify
 Run each check, keep the command, exit status and the key line.

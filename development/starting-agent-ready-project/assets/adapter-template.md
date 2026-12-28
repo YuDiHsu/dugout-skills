@@ -12,5 +12,6 @@ Copy to `.agents/adapters/starting-agent-ready-project/adapter.md` in the projec
 - Commit language and format: `<for example Conventional Commits, English>`.
 - Harnesses: `<list>`; instruction-size cap: `<lines, bytes>`.
 - Pre-push budget: `<for example selected tests within 1 minute>`.
+- Agent sandbox: `<turn on in the project file | each developer decides | organisation settings already require it>`.
 - Preferred task entry command and the file that defines it: `<just check in justfile | make check in Makefile | a script path>`.
 - Always protected resources and always irreversible actions: `<lists, or none>`.

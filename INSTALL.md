@@ -13,7 +13,7 @@ What gets installed: the skills in the category folders (today `design/` for gen
 Choices to make before you start (ask the user only if the task does not say):
 - Which skills: all (default), one group, or named skills.
 - Where: a project (pinned copy, the default), user level (all projects on this machine), or both. Default: pin into the project the user is working in; install at user level only when the user asks for it.
-- Which harness: `--agent ID[,ID...]` or `all` on `user`, `project` and `uninstall`; the ids are the entries of `scripts/harnesses.json` (shipped: `omp`, the default, with the shared `.agents/skills` folder, and `claude`, Claude Code, `.claude/skills`). Only when the project uses another harness; section 7.
+- Which harness: `--agent ID[,ID...]` or `all` on `user`, `project` and `uninstall`; the ids are the entries of `scripts/harnesses.json` (shipped: `omp`, the default, with the shared `.agents/skills` folder, `claude`, Claude Code, `.claude/skills`, and `codex`, Codex CLI, which reads `.agents/skills` too). Only when the project uses another harness; section 7.
 
 The installer `scripts/install.py` (Python 3.9+, standard library) does every step below on Windows, macOS and Linux. Every step also has a manual form, so the script is optional.
 
@@ -185,7 +185,7 @@ Vendored files of a removed skill are removed with it when unedited (`--force` r
 Manual: delete `<skills folder>/<name>/` for each skill (`Remove-Item -Recurse -Force` or `rm -rf`) and remove its entry from `skills.lock.json` (delete the file when no skills remain). Adapters under `<PROJECT>/.agents/adapters/` and AGENTS.md lines belong to the project; remove them only if the user asks.
 Success: the skill folders are gone and `verify` no longer lists them.
 
-## 7. Other harnesses (optional further targets; Claude Code ships)
+## 7. Other harnesses (optional further targets; Claude Code and Codex CLI ship)
 The Claude Code parts (skills in `.claude/skills`, the `CLAUDE.md` import, `.claude/rules`, the docs-impact Stop hook, the danger review hook) were checked on a live Claude Code 2.1.353 on Windows on 2026-12-21; what is still unverified is listed in `development/reviewing-dangerous-commands/references/claude-code.md`.
 
 `scripts/harnesses.json` in `<REPO>` is the one registry of per-harness facts: for each harness its id, skills folders (project and user level), instruction file name, import syntax and hop limit, native AGENTS.md support (with the first version), always-loaded file and size cap, minimum version, path-scoped rules folder and format, and the sources each fact comes from. A harness is added by an entry there, never by a change to a script: `install.py` reads it for `--agent` and the folders, and writes the facts of every harness a project pins for into the project's lock (`harnesses`, plus the registry's `version` and `sha256`), so the project's own scripts (`check_skills_lock.py`, `check_targets.py`, `compile_claude_md.py`, `check_instructions_size.py`) never read this repository. `python <REPO>/scripts/validate.py` checks the registry. Claude Code is the shipped second harness: it scans `.claude/skills/<name>/SKILL.md` in a project and `~/.claude/skills/<name>/SKILL.md` at user level, not `.agents/skills`. Everything below is for a project that uses a harness besides omp, and each part is optional. The danger review of `reviewing-dangerous-commands` has a Claude Code form too, a hook (below).
@@ -194,6 +194,7 @@ The Claude Code parts (skills in `.claude/skills`, the `CLAUDE.md` import, `.cla
 ```sh
 python <REPO>/scripts/install.py project <PROJECT> --agent all --dry-run      # preview: one line per copy
 python <REPO>/scripts/install.py project <PROJECT> --agent all                # every registry harness: .agents/skills and .claude/skills
+python <REPO>/scripts/install.py project <PROJECT> --agent codex              # Codex CLI: .agents/skills
 python <REPO>/scripts/install.py project <PROJECT> --agent claude             # .claude/skills only
 python <REPO>/scripts/install.py user --agent all [--claude-target DIR]       # ~/.claude/skills (DIR for tests); --<ID>-target for any other harness
 ```
@@ -206,6 +207,12 @@ python <REPO>/scripts/install.py user --agent all [--claude-target DIR]       # 
 - A project that already pinned with v0.4.0 keeps working unchanged, also when `.agents/skills` is a link or junction to a shared folder: a folder whose registry entry says `link_allowed` (omp's) is taken as written. Every other harness's folder must be a real folder inside the project; the install refuses (exit 2, nothing written) when it, or a recorded destination, leads outside it.
 - User level: the lock records `~/...` or an absolute path, and every command accepts only the default folder or the one named with `--target` (omp) or `--<ID>-target` (`verify` and `uninstall` take them too, so name them again when you installed with them); a relative, network or other destination in the lock is refused.
 - Commit `.claude/skills/` with the `.agents/` changes, as the folder is the project's shared skills location. `.claude/settings.local.json` is a developer's private file and stays out of git.
+
+**Codex CLI.** `install.py project <PROJECT> --agent codex` (or `user --agent codex`) installs into `.agents/skills` (`~/.agents/skills` at user level, override with `--target`), which omp uses too: `--agent omp,codex` copies each skill once and records it under both, `uninstall --agent codex` then drops only that record and keeps the files, and a project pinned for omp alone gets no Codex record until you ask for it. The facts were read on 2026-12-28 (sources in `scripts/harnesses.json`); **no live Codex session was run for this version**.
+
+- Codex 0.95.0 or later (the first release that reads both skills folders). Since 0.176.0 Codex lists skills to the model by name and location only by default, so a skill is less likely to be picked from your request alone: name it (`$skill-name`, or `/skills`), or set `omit_skill_descriptions = false` under `[features]` in `~/.codex/config.toml`.
+- Instructions: Codex reads `AGENTS.md` itself, so nothing is compiled. It reads one file per folder from the project root down to the folder it was started in (`AGENTS.override.md` first), not the files of other subfolders, and together at most `project_doc_max_bytes` (32 KiB by default); what is beyond is cut off. `check_targets.py` fails when a folder path is over 32768 bytes, also if you raised the setting.
+- **Not included:** the danger review hook and the docs-impact reminder. Both are written for omp and Claude Code only. The git hooks (`guarding-repository`, `keeping-docs-consistent`'s commit message gate) run in git and work the same with Codex.
 
 **Adding a harness.** Add an entry to `<REPO>/scripts/harnesses.json` under `harnesses` (copy the `claude` entry, change the id and every fact, cite a source with a date for each), run `python <REPO>/scripts/validate.py`, then `install.py project <PROJECT> --agent <ID> --dry-run` shows its copies and `verify --project <PROJECT>` checks their hashes. For a harness whose `instructions.generate` is `import-only`, `compile_claude_md.py build --harness <ID>` writes its instruction file; the facts it needs are all in the lock. `scripts/test_harness_registry.py` does this with a made-up third harness.
 

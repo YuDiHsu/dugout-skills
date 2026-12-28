@@ -18,6 +18,12 @@ Map (JSON; unknown keys are errors):
                   "why": "...",                           shown to the author
                   "skill": "maintaining-changelog-roadmap"   optional; the skill whose procedure updates the document
                 }]
+  documents     optional; turns on the new-document question (and describes documents for `audit`)
+                  "include": ["*.md"],                    globs of what counts as a document (default ["*.md"])
+                  "records": ["docs/decisions/**"],       optional; documents that are never updated (decisions,
+                                                          records, handoffs, generated, archives)
+                  "acknowledged": {"path.md": "reason"}   optional; documents that need no rule, each with a reason
+                                                          of at least 10 characters
 Globs are posix paths relative to the repository root: `*` and `?` stay inside one path segment, `**` as a whole
 segment spans folders, `[abc]` is a character class. A pattern without `/` matches the file name at any depth
 (`*.md`); a leading `/` anchors it at the root (`/CHANGELOG.md`); a trailing `/` means everything below the folder.
@@ -37,14 +43,26 @@ Modes (global options first):
                        session in the same working tree is still counted.
   snapshot             print the uncommitted paths now (tracked edits, staged, deleted, untracked and not ignored) as
                        JSON with a content identity per path, for `session --snapshot`. Takes two git calls.
+  audit [--commits N] [--min-count N] [--min-waived N] [--limit N] [--json]
+                       read-only look at where the map has gone out of date: rule globs that match no tracked file,
+                       documents that cite code and have no rule, any-of rules with a document that stayed unchanged,
+                       rules often waived, and document and code pairs committed together with no rule (a hint). One
+                       `git log` over the last N commits (default 1000). Never a gate.
   check-map            validate the map only.
 A rename counts as a delete of the old path plus an add of the new one.
+
+The new-document question (only with `documents` in the map): a document added by the change (a rename is not new),
+outside `records` and not acknowledged, that names a tracked file which is not a document, and that no rule's
+`require` or `require_all` matches. A file is named by its path (from the root or the document's folder, or a unique
+tail of it) or by a file name that only one tracked file has. `session` lists it with the unmet rules (exit 1);
+`commit-msg` and `range` print it on stderr and never change the exit status.
 
 Waiver trailers in a commit message (the reason needs at least 10 characters):
   Docs-impact: none (internal refactor, nothing a reader can see)       waives every rule
   Docs-impact: changelog n/a (test helper only, not user-visible)       waives one rule
 
-Exit status: 0 nothing unmet, 1 unmet rules (listed on stdout), 2 usage, map or git error (stderr).
+Exit status: 0 nothing unmet (`audit`: always, also with findings), 1 unmet rules (listed on stdout; `session` also
+for a new-document question), 2 usage, map or git error (stderr).
 
 Example:
   python docs_impact.py --map .agents/docs-impact.json commit-msg .git/COMMIT_EDITMSG
@@ -55,6 +73,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
 import re
 import stat
 import subprocess
@@ -65,10 +84,18 @@ DEFAULT_TRAILER = "Docs-impact"
 MIN_REASON = 10
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 TRAILER_RE = re.compile(r"^[A-Za-z][A-Za-z0-9-]*$")
-MAP_KEYS = ("base_branch", "trailer", "rules")
+MAP_KEYS = ("base_branch", "trailer", "rules", "documents")
+DOCUMENT_KEYS = ("include", "records", "acknowledged")
+DEFAULT_INCLUDE = ["*.md"]
 RULE_KEYS = ("id", "when", "require", "require_all", "why", "skill")
 WHEN_KEYS = ("paths", "exclude", "types")
 SHOWN_PATHS = 5
+TOKEN_RE = re.compile(r"[A-Za-z0-9_.@+~\-/\\]+")  # ASCII, so a path written against CJK text is still found
+CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
+LINK_RE = re.compile(r"\]\(<?([^)>\s]+)")
+BULK_COMMIT = 30  # a commit with more paths says nothing about which files belong together
+PAIR_SHARE = 0.5  # of the code file's commits, the part that also changed the document
+BUSY_DOCUMENT = 0.1  # a document in more of all commits than this changes with everything (a changelog, a roadmap)
 
 
 class MapError(Exception):
@@ -187,11 +214,30 @@ class Rule:
         return " and ".join(parts)
 
 
+class Documents:
+    def __init__(self, data: dict) -> None:
+        self.include_rx = [compile_glob(g) for g in data.get("include", DEFAULT_INCLUDE)]
+        self.records_rx = [compile_glob(g) for g in data.get("records", [])]
+        self.acknowledged: dict[str, str] = data.get("acknowledged", {})
+
+    def is_document(self, path: str) -> bool:
+        return matches(self.include_rx, path)
+
+    def is_live(self, path: str) -> bool:
+        """A document somebody has to keep current: not a record, not acknowledged."""
+        return self.is_document(path) and not matches(self.records_rx, path) and path not in self.acknowledged
+
+
 class DocsMap:
-    def __init__(self, base_branch: str, trailer: str, rules: list[Rule]) -> None:
+    def __init__(self, base_branch: str, trailer: str, rules: list[Rule], documents: Documents | None = None) -> None:
         self.base_branch = base_branch
         self.trailer = trailer
         self.rules = rules
+        self.documents = documents
+
+    def covers(self, path: str) -> bool:
+        """Some rule requires this path."""
+        return any(matches(r.require_rx, path) or matches(r.require_all_rx, path) for r in self.rules)
 
 
 def _globs(container: dict, key: str, where: str, problems: list[str], required: bool) -> None:
@@ -210,6 +256,27 @@ def _globs(container: dict, key: str, where: str, problems: list[str], required:
             problems.append(f"{where}: bad glob {g!r}: {exc}")
 
 
+def _validate_documents(data: object, problems: list[str]) -> None:
+    if not isinstance(data, dict):
+        problems.append("documents: must be an object")
+        return
+    for key in data:
+        if key not in DOCUMENT_KEYS:
+            problems.append(f"documents: unknown key {key!r} (allowed: {', '.join(DOCUMENT_KEYS)})")
+    if "include" in data:
+        _globs(data, "include", "documents.include", problems, True)
+    _globs(data, "records", "documents.records", problems, False)
+    acknowledged = data.get("acknowledged", {})
+    if not isinstance(acknowledged, dict):
+        problems.append('documents.acknowledged: must be an object of "path": "reason"')
+        return
+    for path, reason in acknowledged.items():
+        if not path or path.startswith(("/", "./")) or "\\" in path:
+            problems.append(f"documents.acknowledged: {path!r} must be a path from the repository root with '/'")
+        if not isinstance(reason, str) or len(reason.strip()) < MIN_REASON:
+            problems.append(f"documents.acknowledged: {path!r} needs a reason of at least {MIN_REASON} characters")
+
+
 def validate_map(data: object) -> list[str]:
     """Every problem in a loaded map (empty list when valid)."""
     problems: list[str] = []
@@ -223,6 +290,8 @@ def validate_map(data: object) -> list[str]:
             problems.append(f"{key}: must be a non-empty string")
     if isinstance(data.get("trailer"), str) and not TRAILER_RE.match(data["trailer"]):
         problems.append("trailer: letters, digits and '-' only, starting with a letter")
+    if "documents" in data:
+        _validate_documents(data["documents"], problems)
     rules = data.get("rules")
     if not isinstance(rules, list) or not rules:
         problems.append("rules: must be a non-empty list")
@@ -277,7 +346,8 @@ def load_map(path: Path) -> DocsMap:
     problems = validate_map(data)
     if problems:
         raise MapError(problems)
-    return DocsMap(data.get("base_branch", "main"), data.get("trailer", DEFAULT_TRAILER), [Rule(r) for r in data["rules"]])
+    documents = Documents(data["documents"]) if "documents" in data else None
+    return DocsMap(data.get("base_branch", "main"), data.get("trailer", DEFAULT_TRAILER), [Rule(r) for r in data["rules"]], documents)
 
 
 # ---------------------------------------------------------------- messages
@@ -401,6 +471,80 @@ def format_short(dm: DocsMap, unmet: list[Unmet], notes: list[str]) -> list[str]
     return lines
 
 
+# ---------------------------------------------------------------- documents and what they name
+
+class Tracked:
+    """The tracked files, indexed by file name, to resolve the files a document names."""
+
+    def __init__(self, paths: list[str]) -> None:
+        self.paths = set(paths)
+        self.by_name: dict[str, list[str]] = {}
+        for p in paths:
+            self.by_name.setdefault(p.rsplit("/", 1)[-1], []).append(p)
+
+    def resolve(self, word: str, folder: str, explicit: bool) -> str:
+        """The tracked path `word` names, or "". `explicit`: a code span or link, so a name without '.' counts."""
+        word = word.split("#", 1)[0].replace("\\", "/").rstrip("./")
+        while word.startswith("./"):
+            word = word[2:]
+        if not word:
+            return ""
+        if "/" not in word:
+            if "." not in word and not explicit:
+                return ""  # an ordinary word
+            found = self.by_name.get(word, [])
+            beside = posixpath.join(folder, word)
+            if explicit and beside in found:
+                return beside
+            return found[0] if len(found) == 1 else ""
+        for candidate in (posixpath.normpath(posixpath.join(folder, word)), word.lstrip("/")):
+            if candidate in self.paths:
+                return candidate
+        tail = "/" + word.lstrip("/")
+        found = [p for p in self.by_name.get(word.rsplit("/", 1)[-1], []) if p.endswith(tail)]
+        return found[0] if len(found) == 1 else ""
+
+    def cited(self, doc: str, text: str, documents: Documents) -> list[str]:
+        """The tracked files a document names that are not documents, in the order first found."""
+        folder = posixpath.dirname(doc)
+        words: dict[str, bool] = dict.fromkeys(TOKEN_RE.findall(text), False)
+        for rx in (CODE_SPAN_RE, LINK_RE):
+            for word in rx.findall(text):
+                words[word] = True
+        found: dict[str, None] = {}
+        for word, explicit in words.items():
+            path = self.resolve(word, folder, explicit)
+            if path and not documents.is_document(path):
+                found[path] = None
+        return list(found)
+
+
+def new_document_questions(dm: DocsMap, added: list[str], read, tracked) -> list[str]:
+    """One sentence per added document that names code and that no rule requires. `read(path)` gives its text,
+    `tracked()` the tracked paths; neither is called unless a candidate exists."""
+    documents = dm.documents
+    if documents is None:
+        return []
+    candidates = sorted(p for p in added if documents.is_live(p) and not dm.covers(p))
+    if not candidates:
+        return []
+    index = Tracked(tracked())
+    out = []
+    for doc in candidates:
+        cited = index.cited(doc, read(doc), documents)
+        if cited:
+            out.append(f"new document {doc} cites {_shown(cited)} and no rule requires it. Add a rule that requires it, "
+                       f"or acknowledge it under `documents.acknowledged` in the map with a reason of at least "
+                       f"{MIN_REASON} characters.")
+    return out
+
+
+def print_questions(questions: list[str]) -> None:
+    """The gate modes: on stderr, and never part of the exit status."""
+    for q in questions:
+        print(f"docs-impact question (not a failure): {q}", file=sys.stderr)
+
+
 # ---------------------------------------------------------------- git
 
 def git(root: Path, *args: str, allow_fail: bool = False, stdin: bytes | None = None) -> str:
@@ -430,6 +574,32 @@ def staged_paths(root: Path) -> list[str]:
 
 def commit_paths(root: Path, sha: str) -> list[str]:
     return paths_z(git(root, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", sha))
+
+
+def tracked_paths(root: Path) -> list[str]:
+    return paths_z(git(root, "ls-files", "-z"))
+
+
+def added_between(root: Path, *args: str) -> list[str]:
+    """Paths a diff adds; rename detection is on, so a moved file is not among them."""
+    return paths_z(git(root, *args, "-M", "--diff-filter=A", "--name-only", "-z"))
+
+
+def moved_untracked(root: Path, sha: str, untracked: list[str]) -> set[str]:
+    """The untracked paths that are a file deleted since `sha` under a new name (moved without `git mv`)."""
+    gone = paths_z(git(root, "diff", "--no-renames", "--diff-filter=D", "--name-only", "-z", sha))
+    if not gone:
+        return set()
+    listing = git(root, "ls-tree", "-z", sha, "--", *gone)
+    old = {entry.split("\t", 1)[0].split()[2] for entry in listing.split("\0") if entry}
+    return {p for p, ident in working_identities(root, untracked).items() if ident in old}
+
+
+def read_working(root: Path, path: str) -> str:
+    try:
+        return (root / path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
 
 
 SNAPSHOT_VERSION = 1
@@ -505,6 +675,10 @@ def run_commit_msg(dm: DocsMap, root: Path, msgfile: Path) -> int:
     if is_skipped_subject(message) or git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD", allow_fail=True).strip():
         return 0
     waivers = parse_waivers(message, dm.trailer, {r.id for r in dm.rules})
+    if dm.documents:
+        print_questions(new_document_questions(
+            dm, added_between(root, "diff", "--cached"),
+            lambda p: git(root, "show", f":{p}", allow_fail=True), lambda: tracked_paths(root)))
     unmet = unmet_rules(dm, staged_paths(root), commit_type(message), waivers, True)
     if not unmet:
         return 0
@@ -522,6 +696,12 @@ def run_range(dm: DocsMap, root: Path, spec: str) -> int:
         message = git(root, "log", "-1", "--format=%B", sha)
         if is_skipped_subject(message):
             continue
+        if dm.documents:
+            questions = new_document_questions(
+                dm, added_between(root, "diff-tree", "--root", "--no-commit-id", "-r", sha),
+                lambda p: git(root, "show", f"{sha}:{p}", allow_fail=True),
+                lambda: paths_z(git(root, "ls-tree", "-r", "--name-only", "-z", sha)))
+            print_questions([f"commit {sha[:9]}: {q}" for q in questions])
         waivers = parse_waivers(message, dm.trailer, ids)
         unmet = unmet_rules(dm, commit_paths(root, sha), commit_type(message), waivers, True)
         if not unmet:
@@ -547,7 +727,8 @@ def run_session(dm: DocsMap, root: Path, base: str, snapshot: dict[str, str] | N
     if not sha:
         raise GitError(f"{base!r} is not a commit in this repository")
     paths = set(paths_z(git(root, "diff", "--name-only", "--no-renames", "-z", sha)))
-    paths.update(paths_z(git(root, "ls-files", "--others", "--exclude-standard", "-z")))
+    untracked = paths_z(git(root, "ls-files", "--others", "--exclude-standard", "-z"))
+    paths.update(untracked)
     if snapshot:
         # uncommitted when the session started and unchanged since (maybe committed meanwhile): not this session's work
         now = working_identities(root, sorted(p for p in paths if p in snapshot))
@@ -558,13 +739,187 @@ def run_session(dm: DocsMap, root: Path, base: str, snapshot: dict[str, str] | N
         if message.strip():
             waivers.merge(parse_waivers(message, dm.trailer, ids))
     unmet = unmet_rules(dm, sorted(paths), "", waivers, False)
-    if not unmet:
+    questions = []
+    if dm.documents:
+        new = [p for p in untracked if p in paths and dm.documents.is_document(p)]
+        moved = moved_untracked(root, sha, new) if new else set()
+        added = [p for p in added_between(root, "diff", sha) if p in paths] + [p for p in new if p not in moved]
+        questions = new_document_questions(dm, added, lambda p: read_working(root, p), lambda: tracked_paths(root))
+    if not unmet and not questions:
         return 0
-    print("\n".join(format_short(dm, unmet, waivers.notes)))
+    lines = format_short(dm, unmet, waivers.notes) if unmet else []
+    lines.extend(f"- [new-document] {q}" for q in questions)
+    print("\n".join(lines))
     return 1
 
 
+# ---------------------------------------------------------------- audit
+
+def history(root: Path, commits: int) -> list[tuple[str, list[str]]]:
+    """(message, changed paths) of the last commits, newest first, from one `git log`; a rename gives both paths."""
+    out = git(root, "log", "--no-merges", "-M", "--name-status", f"--max-count={commits}", "--format=%x01%B%x02")
+    result = []
+    for chunk in out.split("\x01")[1:]:
+        message, _, listing = chunk.partition("\x02")
+        paths = [p for line in listing.splitlines() if "\t" in line for p in line.split("\t")[1:]]
+        result.append((message, paths))
+    return result
+
+
+def dead_globs(dm: DocsMap, files: list[str]) -> list[dict]:
+    out = []
+    seen: dict[str, bool] = {}
+    for rule in dm.rules:
+        for key, globs in (("when.paths", rule.paths), ("when.exclude", rule.exclude),
+                           ("require", rule.require), ("require_all", rule.require_all)):
+            for glob in globs:
+                if glob not in seen:
+                    rx = compile_glob(glob)
+                    seen[glob] = any(rx.match(f) for f in files)
+                if not seen[glob]:
+                    out.append({"rule": rule.id, "key": key, "glob": glob})
+    if dm.documents:
+        present = set(files)
+        out.extend({"rule": "", "key": "documents.acknowledged", "glob": p}
+                   for p in dm.documents.acknowledged if p not in present)
+    return out
+
+
+def uncovered_documents(dm: DocsMap, documents: Documents, root: Path, files: list[str]) -> list[dict]:
+    index = Tracked(files)
+    out = []
+    for doc in files:
+        if documents.is_live(doc) and not dm.covers(doc):
+            cited = index.cited(doc, read_working(root, doc), documents)
+            if cited:
+                out.append({"document": doc, "citations": len(cited), "cites": cited[:SHOWN_PATHS]})
+    return sorted(out, key=lambda f: (-f["citations"], f["document"]))
+
+
+def rule_history(dm: DocsMap, commits: list[tuple[str, list[str]]], files: list[str],
+                 min_count: int, min_waived: int) -> tuple[list[dict], list[dict]]:
+    """(any-of documents that stayed unchanged, rules often waived), from one walk, newest commit first."""
+    ids = {r.id for r in dm.rules}
+    # one entry per glob of an any-of rule that names something that exists: how often the rule fired, going back
+    # in time, before the first commit that changed it
+    pending = {(r.id, g): rx for r in dm.rules if len(r.require) > 1
+               for g, rx in zip(r.require, r.require_rx) if any(rx.match(f) for f in files)}
+    fired_since = dict.fromkeys(pending, 0)
+    changed: set[tuple[str, str]] = set()
+    fired = dict.fromkeys(ids, 0)
+    waived = dict.fromkeys(ids, 0)
+    for message, paths in commits:
+        waivers = parse_waivers(message, dm.trailer, ids)
+        ctype = commit_type(message)
+        for key, rx in pending.items():
+            if key not in changed and any(rx.match(p) for p in paths):
+                changed.add(key)
+        for rule in dm.rules:
+            if (rule.types and ctype not in rule.types) or not rule.triggered_by(paths):
+                continue
+            fired[rule.id] += 1
+            if waivers.all or rule.id in waivers.rules:
+                waived[rule.id] += 1
+                continue
+            for key in pending:
+                if key[0] == rule.id and key not in changed:
+                    fired_since[key] += 1
+    stale = [{"rule": rid, "document": glob, "fired": n, "changed_in_history": (rid, glob) in changed}
+             for (rid, glob), n in fired_since.items() if n >= min_count]
+    often = [{"rule": rid, "waived": n, "fired": fired[rid]} for rid, n in waived.items() if n >= min_waived]
+    return sorted(stale, key=lambda f: -f["fired"]), sorted(often, key=lambda f: (-f["waived"], f["rule"]))
+
+
+def unlinked_pairs(dm: DocsMap, documents: Documents, commits: list[tuple[str, list[str]]], files: list[str],
+                   min_count: int) -> list[dict]:
+    live = {f for f in files if documents.is_live(f)}
+    code = {f for f in files if not documents.is_document(f)}
+    totals: dict[str, int] = {}
+    together: dict[tuple[str, str], int] = {}
+    busy: dict[str, int] = {}
+    for _, paths in commits:
+        for p in paths:
+            if p in live:
+                busy[p] = busy.get(p, 0) + 1
+    quiet = {p for p, n in busy.items() if n <= BUSY_DOCUMENT * len(commits)}
+    for _, paths in commits:
+        if len(paths) > BULK_COMMIT:
+            continue
+        docs = [p for p in paths if p in quiet]
+        for c in paths:
+            if c in code:
+                totals[c] = totals.get(c, 0) + 1
+                for d in docs:
+                    together[d, c] = together.get((d, c), 0) + 1
+    out = []
+    for (doc, path), n in together.items():
+        if n < min_count or n < PAIR_SHARE * totals[path]:
+            continue
+        if any(r.triggered_by([path]) and (matches(r.require_rx, doc) or matches(r.require_all_rx, doc))
+               for r in dm.rules):
+            continue
+        out.append({"document": doc, "file": path, "together": n, "file_commits": totals[path]})
+    return sorted(out, key=lambda f: (-f["together"], f["document"], f["file"]))
+
+
+AUDIT_KINDS = (
+    ("dead_globs", "map entries that match no tracked file"),
+    ("uncovered_documents", "documents that cite code and have no rule"),
+    ("unchanged_any_of", "any-of documents unchanged while their rule kept firing"),
+    ("often_waived", "rules often waived"),
+    ("unlinked_pairs", "hint only: often committed together, no rule links them"),
+)
+
+
+def audit_line(kind: str, f: dict) -> str:
+    if kind == "dead_globs":
+        return f"[{f['rule']}] {f['key']}: {f['glob']}" if f["rule"] else f"{f['key']}: {f['glob']}"
+    if kind == "uncovered_documents":
+        more = ", ..." if f["citations"] > len(f["cites"]) else ""
+        return f"{f['document']}: cites {f['citations']} file(s): {', '.join(f['cites'])}{more}"
+    if kind == "unchanged_any_of":
+        since = "since it last changed" if f["changed_in_history"] else "and it did not change in the commits read"
+        return f"[{f['rule']}] {f['document']}: rule fired {f['fired']} time(s) {since}"
+    if kind == "often_waived":
+        return f"[{f['rule']}] waived {f['waived']} of {f['fired']} time(s) it fired"
+    return f"{f['document']} <-> {f['file']}: together in {f['together']} of the file's {f['file_commits']} commit(s)"
+
+
+def run_audit(dm: DocsMap, root: Path, commits: int, min_count: int, min_waived: int, limit: int, as_json: bool) -> int:
+    documents = dm.documents or Documents({})
+    files = tracked_paths(root)
+    log = history(root, commits)
+    stale, often = rule_history(dm, log, files, min_count, min_waived)
+    found = {
+        "dead_globs": dead_globs(dm, files),
+        "uncovered_documents": uncovered_documents(dm, documents, root, files),
+        "unchanged_any_of": stale,
+        "often_waived": often,
+        "unlinked_pairs": unlinked_pairs(dm, documents, log, files, min_count),
+    }
+    shown = {k: {"total": len(f), "omitted": max(len(f) - limit, 0), "items": f[:limit]} for k, f in found.items()}
+    if as_json:
+        print(json.dumps({"commits_read": len(log), "findings": shown}, ensure_ascii=False, indent=1))
+        return 0
+    print(f"docs-impact audit: {len(files)} tracked file(s), {len(log)} commit(s) read. Findings are not failures.")
+    for kind, title in AUDIT_KINDS:
+        part = shown[kind]
+        print(f"{title}: {part['total']}")
+        for f in part["items"]:
+            print(f"  {audit_line(kind, f)}")
+        if part["omitted"]:
+            print(f"  (+{part['omitted']} more; raise --limit to see them)")
+    return 0
+
+
 # ---------------------------------------------------------------- cli
+
+def _positive(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
+
 
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
@@ -582,6 +937,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--base", default="", help="start commit (default: merge base with the map's base_branch)")
     p.add_argument("--snapshot", metavar="FILE", default=None, help="uncommitted paths at session start (output of `snapshot`; `-` reads stdin); unchanged ones are left out")
     sub.add_parser("snapshot", help="print the uncommitted paths now with a content identity each")
+    p = sub.add_parser("audit", help="read-only: where the map has gone out of date (never a gate)")
+    p.add_argument("--commits", type=_positive, default=1000, help="commits of history to read (default 1000)")
+    p.add_argument("--min-count", type=_positive, default=5, help="firings, or commits together, before a finding (default 5)")
+    p.add_argument("--min-waived", type=_positive, default=3, help="waivers before a rule is listed (default 3)")
+    p.add_argument("--limit", type=_positive, default=10, help="findings shown per kind (default 10)")
+    p.add_argument("--json", action="store_true", help="print the findings as JSON")
     sub.add_parser("check-map", help="validate the map only")
     args = ap.parse_args(argv)
     try:
@@ -596,6 +957,8 @@ def main(argv: list[str] | None = None) -> int:
             return run_commit_msg(dm, root, Path(args.msgfile))
         if args.mode == "range":
             return run_range(dm, root, args.spec)
+        if args.mode == "audit":
+            return run_audit(dm, root, args.commits, args.min_count, args.min_waived, args.limit, args.json)
         return run_session(dm, root, args.base, load_snapshot(args.snapshot) if args.snapshot else None)
     except MapError as exc:
         print("docs-impact: the map is not valid:", file=sys.stderr)

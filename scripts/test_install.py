@@ -507,7 +507,7 @@ class AgentTargets(unittest.TestCase):
         self.assertNotIn("targets", self.lock()["skills"]["alpha"])
 
     def test_both_writes_identical_copies_and_records_each_destination_and_hash(self):
-        code, out, err = self.install("all")
+        code, out, err = self.install("omp,claude")
         self.assertEqual((code, err), (0, ""), out)
         self.assertEqual(install.tree_hash(self.omp()), install.tree_hash(self.claude()))
         entry = self.lock()["skills"]["alpha"]
@@ -584,7 +584,7 @@ class AgentTargets(unittest.TestCase):
         self.assertFalse((self.proj / ".agents" / LOCK).exists())
 
     def test_uninstall_one_agent_keeps_the_other_copy_and_puts_the_lock_back_to_the_older_form(self):
-        self.install("all")
+        self.install("omp,claude")
         self.assertEqual(self.uninstall(agent="claude")[0], 0)
         self.assertFalse(self.claude().exists() or self.claude("beta").exists())
         self.assertTrue(self.omp().is_dir())
@@ -719,7 +719,7 @@ class AgentTargets(unittest.TestCase):
         return {k: v for k, v in data.items() if k != "sources"}
 
     def test_the_lock_records_the_registry_version_and_the_facts_of_every_recorded_harness(self):
-        self.assertEqual(self.install("all")[0], 0)
+        self.assertEqual(self.install("omp,claude")[0], 0)
         lock = self.lock()
         self.assertEqual(lock["registry"], {"version": 1, "sha256": install.file_hash(install.REGISTRY)})
         self.assertEqual(lock["harnesses"], {"omp": self.registry_entry("omp"), "claude": self.registry_entry("claude")})
@@ -829,7 +829,7 @@ class AgentTargets(unittest.TestCase):
 
     def test_agent_takes_ids_from_the_registry_and_names_them_when_one_is_unknown(self):
         self.assertEqual(install.parse_agents("claude,omp"), ["omp", "claude"])
-        self.assertEqual(install.parse_agents("all"), ["omp", "claude"])
+        self.assertEqual(install.parse_agents("all"), ["omp", "claude", "codex"])
         self.assertEqual(install.parse_agents(None), ["omp"])
         with self.assertRaises(ValueError) as caught:
             install.parse_agents("omp,cursor")

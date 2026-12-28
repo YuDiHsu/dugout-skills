@@ -16,6 +16,9 @@ On Python 3.10+ every test file runs as AGENTS.md requires: `-X warn_default_enc
 plus PYTHONWARNDEFAULTENCODING=1 and PYTHONWARNINGS=error::EncodingWarning in the environment, so interpreters the
 tests start are held to the same rule. Older interpreters have no EncodingWarning and run without them.
 
+With --jobs N, the steps known to be slow start first (output stays in step order), and a test step that runs files at
+once itself is told through TEST_JOBS to take only its share of the CPUs.
+
 Every step runs even after a failure (use --fail-fast to stop at the first). Output of a passing step is hidden
 (-v shows it); a failing step prints its full output. Under GitHub Actions each step is a log group and a failure
 becomes an error annotation.
@@ -58,6 +61,19 @@ LINT_RULES = ".agents/adapters/keeping-docs-consistent/lint-rules.json"
 TEST_MAP = ".agents/adapters/writing-selectable-tests/test-map.json"
 SELECT_DIR = "development/writing-selectable-tests"
 STAMP = ".select-tests/full-run.json"  # per worktree (git-ignored); `git:full-run.json` would share one across the worktrees of a clone
+# Parts of the labels of the slow steps, slowest first (CI step times, 2026-12). Only the start order with --jobs
+# depends on it, so a stale entry costs time, never a result.
+SLOW_FIRST = (
+    "test_select_tests_recorder_shared.py",
+    "test_select_tests_recorder_runs.py",
+    "test_select_tests_recorder.py",
+    "test_select_tests_recorder_processes.py",
+    "test_danger_classify.py",
+    "test_docs_impact.py",
+    "test_prepush_tests.py",
+    "test_select_tests.py",
+    "test_docs_impact_claude_hook.py",
+)
 
 # A step is (stage, label, action); the action returns (ok, output).
 Result = Tuple[bool, str]
@@ -152,8 +168,18 @@ def targets_step(root: Path, script: str, tmp: Path) -> Result:
     return True, "\n".join(output)
 
 
-def child_env(strict_encoding: bool) -> dict:
+def start_order(steps: List[Step]) -> List[int]:
+    """Indexes of the steps in the order to start them at once: the slow ones first, the rest as listed."""
+    def rank(index: int) -> int:
+        label = steps[index][1]
+        return next((n for n, name in enumerate(SLOW_FIRST) if label.endswith("/" + name)), len(SLOW_FIRST))
+    return sorted(range(len(steps)), key=rank)
+
+
+def child_env(strict_encoding: bool, jobs: int = 1) -> dict:
     env = dict(os.environ)
+    if jobs > 1:  # N steps must not each start a CPU count of processes
+        env.setdefault("TEST_JOBS", str(max(2, (os.cpu_count() or 1) // jobs)))
     if strict_encoding:
         env["PYTHONWARNDEFAULTENCODING"] = "1"
         env["PYTHONWARNINGS"] = "error::EncodingWarning"
@@ -220,7 +246,7 @@ def build_steps(root: Path, stages: List[str], selected: bool = False, jobs: int
         flags = ["-X", "warn_default_encoding", "-W", "error::EncodingWarning"] if strict else []
         for path in discover_tests(root):
             argv = [py] + flags + [str(path)]
-            steps.append(("tests", f"test {rel(root, path)}", lambda a=argv: run_process(a, root, child_env(strict))))
+            steps.append(("tests", f"test {rel(root, path)}", lambda a=argv: run_process(a, root, child_env(strict, jobs))))
     return steps
 
 
@@ -262,7 +288,7 @@ def main() -> int:
         return ok, output, time.monotonic() - t0
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        futures = [pool.submit(timed, step) for step in steps] if args.jobs > 1 else []
+        futures = {i: pool.submit(timed, steps[i]) for i in start_order(steps)} if args.jobs > 1 else {}
         for index, step in enumerate(steps):
             label = step[1]
             ok, output, took = futures[index].result() if futures else timed(step)

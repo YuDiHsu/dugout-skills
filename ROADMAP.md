@@ -6,14 +6,6 @@ What is left to do, in priority order inside each section. No dates. A finished 
 
 ## Next
 
-### Run the danger reviewer's test files concurrently
-- Status: Not started
-- Goal: `test_danger_classify.py` takes about as long as its slowest test file, not the sum of all of them.
-- Deliverables: the runner starts each `tests/test_dc_*.py` in its own process, keeps each file's output together and exits non-zero when any fails; standard library only.
-- Done when: a run is measurably shorter on Windows and in WSL and reports the same number of tests.
-- Depends on: nothing; tests already write only in their own temporary folders.
-- Docs: `development/reviewing-dangerous-commands/scripts/test_danger_classify.py`.
-
 ## Later
 
 ### Claude Code: the remaining live checks
@@ -24,13 +16,21 @@ What is left to do, in priority order inside each section. No dates. A finished 
 - Depends on: a project that uses managed settings, an administrator, and a real API key for the `api` judge backend.
 - Docs: `development/reviewing-dangerous-commands/references/claude-code.md`.
 
-### Gemini CLI and Codex targets
+### Gemini CLI target
 - Status: Not started
-- Goal: a project that also uses Gemini CLI or Codex gets working instruction files from the one source. Added only when a project needs one of them (owner, 2026-12-19), not ahead of need.
-- Deliverables: a registry entry (`scripts/harnesses.json`) for each, with facts read from its documentation (skills folders, instruction file, import syntax, native AGENTS.md support, size cap, minimum version) and a source with a date; a Gemini CLI setting that reads AGENTS.md (or generated import-only GEMINI.md files); a size-cap check for Codex.
-- Done when: `check_targets.py` passes for a sample project targeting the harness the project uses.
-- Depends on: a project that uses the harness; the facts of that harness verified against its documentation. Codex: the skills already load from `.agents/skills/` (README, How portable it is today), so its entry is small; hooks (danger review, docs-impact reminder) are a separate, larger step.
+- Goal: a project that also uses Gemini CLI gets working instruction files from the one source. Added only when a project needs it (owner, 2026-12-19), not ahead of need.
+- Deliverables: a registry entry (`scripts/harnesses.json`) with facts read from its documentation (skills folders, instruction file, import syntax, native AGENTS.md support, size cap, minimum version) and a source with a date; a Gemini CLI setting that reads AGENTS.md (or generated import-only GEMINI.md files).
+- Done when: `check_targets.py` passes for a sample project targeting it.
+- Depends on: a project that uses Gemini CLI; its facts verified against its documentation.
 - Docs: `PRINCIPLES.md` (§2.3, §2.5).
+
+### Codex hooks: danger review and docs-impact reminder
+- Status: Not started
+- Goal: a Codex session is stopped before a dangerous command and reminded of documents that are due, as omp and Claude Code are. `--agent codex` installs the skills only.
+- Deliverables: the hook events Codex offers, read from its documentation; a hook for each of the two on the existing classifier and `docs_impact.py`; both tried in a live Codex session.
+- Done when: a live session shows a blocked command, an owner question and one reminder.
+- Depends on: a project that uses Codex, and Codex on a machine where it can be tried.
+- Docs: `INSTALL.md` (section 7).
 
 ### Tools as an installable package
 - Status: Not started

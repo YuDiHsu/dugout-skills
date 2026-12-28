@@ -3,6 +3,10 @@ name: CI
 # One command runs every check here and locally: python scripts/run_checks.py (see AGENTS.md).
 # The workflow only prepares the interpreter and the private denylist; the steps live in the script,
 # so a test file added under any skill's scripts/ folder is picked up without editing this file.
+#
+# scripts/ci_scope.py decides per job whether it runs the checks: a push to main runs only ubuntu-latest Python 3.13
+# (the README badge), and the Windows job of a Markdown-only pull request does nothing. Every job still starts and
+# reports, because branch protection requires the three check names.
 
 on:
   push:
@@ -28,16 +32,24 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2  # the pull request's merge commit and its base, for ci_scope.py
+      - name: Decide whether this job has to run the checks
+        id: scope
+        run: python scripts/ci_scope.py --event ${{ github.event_name }} --runner ${{ matrix.os }} --python 3.13
       - uses: actions/setup-python@v7
+        if: steps.scope.outputs.run == 'true'
         with:
           python-version: "3.13"
       # The danger-review extension tests run it in node; they skip only when node cannot strip TypeScript types
       # (Node 22.18+ or 23.6+ strips by default). Node 22 resolves to the newest 22.x, always 22.18 or later.
       - uses: actions/setup-node@v7
+        if: steps.scope.outputs.run == 'true'
         with:
           node-version: "22"
           package-manager-cache: false
       - name: Write the private denylist (when the DENYLIST secret is set)
+        if: steps.scope.outputs.run == 'true'
         shell: python
         env:
           DENYLIST: ${{ secrets.DENYLIST }}
@@ -53,8 +65,10 @@ jobs:
           else:
               print("no DENYLIST secret (a fork?); validate.py runs without the project-name check")
       - name: Install pytest and coverage (the recorder tests of writing-selectable-tests run only with them)
+        if: steps.scope.outputs.run == 'true'
         run: python -m pip install pytest coverage pytest-xdist
       - name: Run every check and every test
+        if: steps.scope.outputs.run == 'true'
         run: python scripts/run_checks.py --jobs 4
 
   min-python:
@@ -65,14 +79,20 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - name: Decide whether this job has to run the checks
+        id: scope
+        run: python3 scripts/ci_scope.py --event ${{ github.event_name }} --runner ubuntu-24.04 --python 3.9
       - uses: actions/setup-python@v7
+        if: steps.scope.outputs.run == 'true'
         with:
           python-version: "3.9"
       - uses: actions/setup-node@v7
+        if: steps.scope.outputs.run == 'true'
         with:
           node-version: "22"
           package-manager-cache: false
       - name: Write the private denylist (when the DENYLIST secret is set)
+        if: steps.scope.outputs.run == 'true'
         shell: python
         env:
           DENYLIST: ${{ secrets.DENYLIST }}
@@ -88,6 +108,8 @@ jobs:
           else:
               print("no DENYLIST secret (a fork?); validate.py runs without the project-name check")
       - name: Install pytest and coverage (the recorder tests of writing-selectable-tests run only with them)
+        if: steps.scope.outputs.run == 'true'
         run: python -m pip install pytest coverage pytest-xdist
       - name: Run every check and every test (no EncodingWarning flags before 3.10)
+        if: steps.scope.outputs.run == 'true'
         run: python scripts/run_checks.py --jobs 4

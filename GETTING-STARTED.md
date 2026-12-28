@@ -72,7 +72,10 @@ flowchart LR
 #### Q9 設定要多完整：輕量或完整
 問：輕量是單一檢查命令、快速的提交前檢查、AGENTS.md，以及推送前跑整套測試；完整再加測試選擇與文件影響地圖。建議值看測試跑得多久與專案多大：小而快就輕量，慢或大才完整，因為選擇機制只在整套測試很慢時划算。之後隨時可以從輕量補成完整。選「還沒決定」：用建議值。選輕量時 Q6、Q7 會自動變成「推送前跑整套」與「CI 再跑一次的位置」。
 
-另外，只有在一個無法從專案讀出、又會擋住計畫的事實時，代理才會多問第十題，例如程式實際跑在哪個環境。
+#### Q10 要開啟代理工具內建的沙箱嗎
+問：是否為這個專案開啟代理工具自己的沙箱，限制它執行的命令能寫到哪裡、能連到哪裡；這是命令審查之外的第二層，不取代審查，也不是安全邊界。只在用得到時才問：macOS、Linux 或 WSL 2 上的 Claude Code，以及 Codex。建議值：完整設定是「開啟，寫在專案檔」；輕量是「不動，維持工具現狀」，不增加任何工作。也可以改成只在各開發者自己的機器上開。選開啟：提案列出要改的設定檔與該裝的套件，可能有些命令之後要經你同意。選「還沒決定」：用建議值，路線圖記一筆。沙箱擋不到什麼見 [sandbox.md](development/starting-agent-ready-project/references/sandbox.md)。
+
+另外，只有在一個無法從專案讀出、又會擋住計畫的事實時，代理才會再多問一題，例如程式實際跑在哪個環境。
 
 ### 怎麼看提案
 提案把每條規則歸成六類之一，並附一行理由：
@@ -181,7 +184,10 @@ Asks whether several agents will edit the same working folder at once; if so, co
 #### Q9 How much setup: light or full
 Light is one check command, fast pre-commit checks, AGENTS.md and a whole-suite run before a push; full adds test selection and the docs-impact map. The default depends on how long the suite takes and how big the project is: small and fast is light, slow or large is full, because selection only pays when the suite is slow. A light project can become full later. Undecided: the default. With light, Q6 and Q7 become "the whole suite before a push" and "where it runs again (CI)".
 
-A tenth question appears only for a blocking fact that cannot be read, such as which environment the code runs in.
+#### Q10 The agent tool's built-in sandbox
+Asks whether to turn on the agent tool's own sandbox for this project, which limits where the commands it runs can write and connect. It is a second layer beside command review, not a replacement, and not a security boundary. It is asked only where it exists: Claude Code on macOS, Linux or WSL 2, and Codex. The default for a full setup is yes, set in the project file; for a light one it is to leave the tool as it is, which adds no work. You can also choose each developer's own machine only. Yes: the proposal lists the settings file and any packages to install, and some commands may then need your approval. Undecided: the default is used and the roadmap notes it. What the sandbox does not cover: [sandbox.md](development/starting-agent-ready-project/references/sandbox.md).
+
+One more question appears only for a blocking fact that cannot be read, such as which environment the code runs in.
 
 ### Reading the proposal
 The proposal puts every rule in one of six classes, with a one-line reason:
