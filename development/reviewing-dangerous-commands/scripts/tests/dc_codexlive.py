@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from dc_testlib import DEMO, SCRIPT, SCRIPTS
+from dc_testlib import DEMO, SCRIPT, SCRIPTS, remove_tree
 
 from dc_rules import codex as cx
 from dc_rules.claude_judge import _end_tree
@@ -269,4 +269,4 @@ class Session:
             except OSError:
                 pass
         self.model.close()
-        shutil.rmtree(self.home, ignore_errors=True)
+        remove_tree(self.home)

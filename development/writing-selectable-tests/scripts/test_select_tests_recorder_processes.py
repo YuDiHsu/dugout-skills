@@ -8,7 +8,9 @@ Run:  python test_select_tests_recorder_processes.py
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
+from unittest import mock
 
 from select_tests_recorder_testlib import (
     HAVE, HAVE_XDIST, MAP, MINI_MAP, MiniCase, ProjectCase, run_pytest, select, store_of,
@@ -135,7 +137,9 @@ class ProcessTests(MiniCase):
             "tests/test_dies.py": "import os\n\ndef test_dies():\n    os._exit(3)\n",
             "tests/test_fine.py": "def test_fine():\n    pass\n",
         })
-        self.assertNotEqual(run_pytest(root, "-n", "2").returncode, 0)
+        # the dead worker cannot remove its own work folder: give the run a temporary folder that goes with the test
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"TMPDIR": tmp, "TEMP": tmp, "TMP": tmp}):
+            self.assertNotEqual(run_pytest(root, "-n", "2").returncode, 0)
         tests = store_of(root)["tests"]
         self.assertEqual(tests["tests/test_dies.py::test_dies"]["outcome"], "failed")
         self.assertIn("tests/test_dies.py", select(root))

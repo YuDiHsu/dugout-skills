@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import stat
 import subprocess
 import sys
@@ -17,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
-from dc_testlib import DEMO, SCRIPTS
+from dc_testlib import DEMO, SCRIPTS, remove_tree
 
 from dc_rules import claude as cc
 
@@ -107,7 +106,7 @@ class HookCase(unittest.TestCase):
 
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="dr-claude-"))
-        self.addCleanup(shutil.rmtree, self.root, True)
+        self.addCleanup(remove_tree, self.root)
         self.write_adapter(self.adapter)
         self.n = 0
 

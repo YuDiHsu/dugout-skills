@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 from dc_cases import EVAL_TABLE, PROJECT, READ_ONLY, RELAXED, TABLE, UNKNOWN_REQUIRED, VEC_DROP
-from dc_testlib import DEMO, classify, dc
+from dc_testlib import DEMO, classify, dc, remove_tree
 
 
 # a keyword only in an option value or inside a name: neither the keyword rule nor the judge pattern fires
@@ -177,7 +177,7 @@ class PatternSyncTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
-        shutil.rmtree(cls.root.parent, ignore_errors=True)
+        remove_tree(cls.root.parent)
 
     def cases(self):
         for cmd, decision, _ in TABLE:

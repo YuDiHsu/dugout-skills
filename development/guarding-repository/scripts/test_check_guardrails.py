@@ -24,8 +24,9 @@ GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.
 @unittest.skipIf(shutil.which("git") is None, "git is not installed")
 class GuardrailsTest(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.mkdtemp(prefix="guardrails-test-")
-        self.addCleanup(shutil.rmtree, self._tmp, True)
+        folder = tempfile.TemporaryDirectory(prefix="guardrails-test-")  # its cleanup removes git's read-only objects on Windows too
+        self.addCleanup(folder.cleanup)
+        self._tmp = folder.name
         self.root = Path(self._tmp).resolve()
         self.git("init", "-q")
         self.write("tests/test_a.py", "def test_one():\n    pass\n\ndef test_two():\n    pass\n")

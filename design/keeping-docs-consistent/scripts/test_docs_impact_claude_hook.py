@@ -59,8 +59,9 @@ class HookCase(unittest.TestCase):
     def setUp(self) -> None:
         if shutil.which("git") is None:
             self.skipTest("git is not installed")
-        self.tmp = Path(tempfile.mkdtemp(prefix="di-claude-"))
-        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+        folder = tempfile.TemporaryDirectory(prefix="di-claude-")  # its cleanup removes git's read-only objects on Windows too
+        self.addCleanup(folder.cleanup)
+        self.tmp = Path(folder.name)
         self.repo, self.state = self.tmp / "repo", self.tmp / "state"
         self.repo.mkdir()
         self.env = clean_env()

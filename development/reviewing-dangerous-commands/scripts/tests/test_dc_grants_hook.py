@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,7 +15,7 @@ from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
-from dc_testlib import DEMO, SCRIPT, classify, dc
+from dc_testlib import DEMO, SCRIPT, classify, dc, remove_tree
 from dc_rules import grants as dc_grants
 
 
@@ -27,7 +26,7 @@ class GrantTests(unittest.TestCase):
         self.cmd = "oc -n demo-app delete deployment demo-db"  # a protected object: its finding names deployment/demo-db
 
     def tearDown(self) -> None:
-        shutil.rmtree(self.root, ignore_errors=True)
+        remove_tree(self.root)
 
     def classify(self, text: str, adapter: dict | None = None) -> dict:
         return classify(text, adapter=adapter or self.ad, root=self.root)
@@ -179,7 +178,7 @@ class HookTests(unittest.TestCase):
         self.n = 0
 
     def tearDown(self) -> None:
-        shutil.rmtree(self.root, ignore_errors=True)
+        remove_tree(self.root)
 
     def hook(self, source: str) -> dict:
         self.n += 1

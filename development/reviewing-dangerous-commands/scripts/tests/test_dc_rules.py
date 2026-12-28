@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from dc_cases import EVAL_TABLE, READ_ONLY, RELAXED, TABLE, UNKNOWN_REQUIRED
-from dc_testlib import DEMO, adapter_with, classify, dc, heredoc
+from dc_testlib import DEMO, adapter_with, classify, dc, heredoc, remove_tree
 
 
 # commands of known tools that carry delete words: their own rules decide, the keyword rule adds nothing
@@ -41,7 +41,7 @@ class ClassifierTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
-        shutil.rmtree(cls.root.parent, ignore_errors=True)
+        remove_tree(cls.root.parent)
 
     def test_read_only_commands_are_allowed_without_asking(self) -> None:
         for cmd in READ_ONLY:

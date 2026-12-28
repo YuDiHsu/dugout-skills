@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from dc_testlib import DEMO, EXAMPLE, SCRIPT, TEMPLATE, adapter_with, classify, dc
+from dc_testlib import DEMO, EXAMPLE, SCRIPT, TEMPLATE, adapter_with, classify, dc, remove_tree
 
 
 class AdapterTests(unittest.TestCase):
@@ -99,7 +99,7 @@ class ScratchPathTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
-        shutil.rmtree(cls.root.parent, ignore_errors=True)
+        remove_tree(cls.root.parent)
 
     def c(self, cmd: str, ad: dict | None = None) -> dict:
         return classify(cmd, adapter=ad or self.ad, root=self.root)

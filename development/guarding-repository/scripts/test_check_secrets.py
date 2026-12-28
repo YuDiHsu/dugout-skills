@@ -25,8 +25,9 @@ DOT_ENV = "." + "env"  # the file name of an environment file, spelled out in on
 @unittest.skipIf(shutil.which("git") is None, "git is not installed")
 class SecretsTest(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.mkdtemp(prefix="secrets-test-")
-        self.addCleanup(shutil.rmtree, self._tmp, True)
+        folder = tempfile.TemporaryDirectory(prefix="secrets-test-")  # its cleanup removes git's read-only objects on Windows too
+        self.addCleanup(folder.cleanup)
+        self._tmp = folder.name
         self.root = Path(self._tmp).resolve()
         self.git("init", "-q")
         self.write("README.md", "# demo\n")

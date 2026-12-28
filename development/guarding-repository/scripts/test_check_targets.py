@@ -55,6 +55,7 @@ class TargetsTest(unittest.TestCase):
         self.home = self.root / "home"
         self.home.mkdir()
         self.lock = self.root / ".agents" / "skills.lock.json"
+        self._clone: "Path | None" = None
 
     def put(self, rel: str, text: str) -> Path:
         path = self.root / rel
@@ -307,11 +308,15 @@ class TargetsTest(unittest.TestCase):
         self.ok("--registry", str(registry))
 
     def clone(self, mutate=None) -> "tuple[Path, str]":
-        """A git clone of a skill repository whose registry is committed; returns (the clone, the commit)."""
+        """A git clone of a skill repository whose registry is committed; returns (the clone, the commit). A second call
+        in the same test commits to the same clone."""
         if shutil.which("git") is None:
             self.skipTest("git is not installed")
-        clone = self.root.parent / (self.root.name + "-clone")
-        self.addCleanup(shutil.rmtree, str(clone), True)
+        if self._clone is None:
+            holder = tempfile.TemporaryDirectory()  # its cleanup removes git's read-only objects on Windows too
+            self.addCleanup(holder.cleanup)
+            self._clone = Path(holder.name).resolve() / "clone"
+        clone = self._clone
         (clone / "scripts").mkdir(parents=True, exist_ok=True)
         data = {"version": 1, "harnesses": {"omp": dict(copy.deepcopy(OMP), sources=[]), "claude": dict(copy.deepcopy(CLAUDE), sources=[])}}
         if mutate:
