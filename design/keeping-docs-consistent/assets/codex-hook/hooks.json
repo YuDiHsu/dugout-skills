@@ -1,0 +1,29 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$(git rev-parse --show-toplevel)/.agents/skills/keeping-docs-consistent/scripts/docs_impact_codex_hook.py\" || true",
+            "commandWindows": "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); py -3 -B \"$(git rev-parse --show-toplevel)/.agents/skills/keeping-docs-consistent/scripts/docs_impact_codex_hook.py\"; exit 0",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"$(git rev-parse --show-toplevel)/.agents/skills/keeping-docs-consistent/scripts/docs_impact_codex_hook.py\" || true",
+            "commandWindows": "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); py -3 -B \"$(git rev-parse --show-toplevel)/.agents/skills/keeping-docs-consistent/scripts/docs_impact_codex_hook.py\"; exit 0",
+            "timeout": 30,
+            "statusMessage": "Checking which documents the changes affect"
+          }
+        ]
+      }
+    ]
+  }
+}
