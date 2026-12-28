@@ -19,6 +19,17 @@ This file is about omp. The Claude Code hook calls its judge itself: [claude-cod
 - The pattern does not parse heredocs: a heredoc body or commit message that the classifier treats as data still matches when it contains a delete word, which costs a judge request; with a body fed to a shell or interpreter it is the intended second look.
 - The rule's questions and pattern are generated from the adapter (owned scope, unknown-tool lists), so regenerate and re-check after every adapter change and after re-pinning a newer skill; after re-pinning, copy the extension again too (the question ids and the dialog texts need both).
 
+## No review, no start (omp)
+An extension that omp finds in `.omp/extensions/` and cannot load (a syntax error, a half-written update) prints `Failed to load extension` and the session goes on without review. Where that is not acceptable (unattended runs, a shared machine), start omp with the review named:
+
+```sh
+omp --trusted-extension <absolute path>/.omp/extensions/danger-review.ts
+```
+
+- omp then refuses to start when that file is missing or does not load.
+- It turns off the search for other extensions: name every extension the project needs, one option each (`docs-impact.ts`, for example), also those from the user folder. It cannot be combined with `-e` or `--hook`.
+- It is a start option, not a project setting, so it belongs in the alias or script people and jobs start omp with. It proves that the review was loaded, not that it is complete: review is still no sandbox.
+
 ## Known gaps
 - A `%load` cell the owner approved still passes through the rule when its text matches (the message tells the agent to report to the owner). Any other approved call carries the approval line and skips the rule.
 - The extension cannot see the judge's probabilities; of a refusal it sees only the message above, and only for the dialog. It logs `classified` with `judge_expected: true`, then `executed` when the call reaches `tool_result` (the judge let it pass or failed open). A refusal by the interceptor leaves no `executed` line; omp's session file holds the judge request. An owner's Yes logs `owner-decision` with `decision: allowed` and, when the approval line was added, `detail: judge rule skipped`; a Yes or No to the dialog that follows a judge refusal logs `detail: after judge refusal` (also with no dialog, `decided_by: no-dialog`), which marks the calls the judge refused.

@@ -4,6 +4,18 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-28
+
+### Added
+- guarding-repository: `precommit_snapshot.py install --guard-push` refuses a push from a working tree with unstaged changes and prints the commands to push from a clean worktree. pre-commit would stash the changes for as long as the push checks run. Off by default; meant for a tree several agents share.
+- guarding-repository: the installer can copy and update `precommit_snapshot.py` and `prepush_tests.py` in a project (`--vendor-dest guarding-repository=<folder>`, `--adopt` for copies made by hand).
+- reviewing-dangerous-commands: how to make omp refuse to start when the review extension does not load (`--trusted-extension`). By default omp prints an error and runs every command without review.
+
+### Fixed
+- guarding-repository: `check_secrets.py` and `check_guardrails.py` did not check every staged file. Both skipped a file with a non-ASCII name, so a password in `設定.py` was committed. Also skipped: names with a space (guardrails), lines after one that starts with `++` (secrets), files marked `-diff`, a link replaced by a file, and everything under some `diff.*` settings; a file that is not UTF-8 stopped both. Copy both scripts again and check what was committed before.
+- guarding-repository: `check_guardrails.py` also reports a test file that is moved out of the tests folder.
+- guarding-repository: `precommit_snapshot.py` still let pre-commit stash a shared tree during a merge, in the `prepare-commit-msg` and `pre-merge-commit` hooks, and when a textconv or external diff hid the change. The first commit and a commit with an unstaged config file are refused while there are unstaged changes. Each failed commit keeps its own fixes patch, so two agents no longer overwrite each other's. Run its `install` again.
+
 ## [0.9.2] - 2026-12-28
 
 ### Fixed
@@ -311,7 +323,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.8.7...v0.9.0

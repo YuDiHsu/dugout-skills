@@ -97,6 +97,42 @@ class SecretsTest(unittest.TestCase):
         self.assertEqual(self.stage_hook("app.py", "ok = 1\n").returncode, 0)
         self.assertEqual(self.stage_hook("notes.md", "never use verify=False\n").returncode, 0)
 
+    def test_no_file_name_or_neighbour_hides_a_secret(self) -> None:
+        key = "AKIAABCDEFGHIJKLMNOP\n"
+        for name in ("設定.txt", "my conf.txt", "子目錄/a b.txt"):
+            with self.subTest(name=name):
+                self.assertBlocked(self.stage_hook(name, key), f"{name}: AWS access key")
+                self.unstage_remove(name)
+        self.assertBlocked(self.stage_hook("設定/" + DOT_ENV, "A=1\n"), f"設定/{DOT_ENV}: environment file")
+        self.unstage_remove("設定/" + DOT_ENV)
+        for before in ("++ x\n", "-- x\n", "a\fb\n"):  # `++ x` is shown as `+++ x`, which looks like a file header
+            with self.subTest(before=before):
+                self.assertBlocked(self.stage_hook("notes.txt", before + key), "notes.txt: AWS access key")
+        (self.root / "latin.txt").write_bytes(b"caf\xe9\n")  # not UTF-8, and first in the diff
+        self.assertBlocked(self.stage_hook("notes.txt", key), "notes.txt: AWS access key")
+
+    def test_the_users_diff_settings_and_attributes_do_not_hide_a_secret(self) -> None:
+        key = "AKIAABCDEFGHIJKLMNOP\n"
+        for setting in ("diff.mnemonicPrefix", "diff.noprefix"):
+            with self.subTest(setting=setting):
+                self.git("config", setting, "true")
+                self.assertBlocked(self.stage_hook("tools/notes.txt", key), "tools/notes.txt: AWS access key")
+                self.git("config", "--unset", setting)
+        self.git("config", "diff.relative", "true")
+        r = subprocess.run([sys.executable, str(SCRIPT)], cwd=str(self.root / "tools"), capture_output=True, text=True, encoding="utf-8")
+        self.assertBlocked(r, "tools/notes.txt: AWS access key")
+        self.unstage_remove("tools/notes.txt")
+        self.write(".gitattributes", "*.txt -diff\n")
+        self.assertBlocked(self.stage_hook("notes.txt", key), "notes.txt: AWS access key")
+
+    def test_a_link_replaced_by_a_file_is_read_and_a_binary_file_is_not(self) -> None:
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=str(self.root), input=b"README.md", capture_output=True, check=True)
+        self.git("update-index", "--add", "--cacheinfo", "120000," + blob.stdout.decode("ascii").strip() + ",link.txt")
+        self.git("commit", "-q", "-m", "link")
+        self.assertBlocked(self.stage_hook("link.txt", "AKIAABCDEFGHIJKLMNOP\n"), "link.txt: AWS access key")
+        self.unstage_remove("link.txt")
+        self.assertEqual(self.stage_hook("image.bin", "\0\nAKIAABCDEFGHIJKLMNOP\n").returncode, 0)
+
     def test_exclude_glob(self) -> None:
         text = "AKIAABCDEFGHIJKLMNOP\n"
         self.assertBlocked(self.stage_hook("tools/hooks/h.txt", text), "AWS access key")

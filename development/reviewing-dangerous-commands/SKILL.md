@@ -35,7 +35,7 @@ The most severe decision found anywhere in a command wins. Redirections and wrap
 ## Steps (omp)
 Commands: `python <skill folder>/scripts/danger_classify.py` (`--help` lists them); the rules are in `scripts/dc_rules/`, copied with it. `scripts/test_danger_classify.py` runs all tests and must pass after any change under `scripts/`.
 1. Read the adapter. If it is missing, copy `assets/adapter-template.md` to the adapter path and fill it from the project. Success: `danger_classify.py check-adapter` exits 0.
-2. Install the pinned skill in the project, then copy `assets/omp-extension/danger-review.ts` to `.omp/extensions/danger-review.ts`. Success: omp lists the extension on the next start.
+2. Install the pinned skill in the project, then copy `assets/omp-extension/danger-review.ts` to `.omp/extensions/danger-review.ts`. Success: omp lists the extension on the next start. omp only prints an error and runs every command when an extension does not load; to make it refuse to start instead: [references/judge-wiring.md](references/judge-wiring.md), No review, no start.
 3. Run `danger_classify.py judge-rule` and merge its `toolInterceptor` block into the project's `.omp/config.yml`. This replaces omp's built-in judge rules for the project. Success: `danger_classify.py --check .omp/config.yml judge-rule` exits 0.
 4. Run the tests, then `danger_classify.py explain <command>` on one case each for `allow`, `judge`, `ask`, `block` ([references/judge-wiring.md](references/judge-wiring.md), Smoke cases).
 5. Prove the judge ([references/judge-wiring.md](references/judge-wiring.md), Proof to collect): a borderline command makes a recorded judge request, a safe one makes none, a dangerous one is blocked before any judge.

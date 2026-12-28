@@ -46,6 +46,8 @@ Also prove the recorder: a whole-suite run that passes with nothing skipped reco
 | :--- | :--- |
 | staged change, plus an unstaged edit and an untracked file | the hook runs in a snapshot folder, sees the staged content and no untracked file; the commit holds the staged content |
 | a file in the shared tree is edited while the hook runs | the edit survives byte for byte |
+| the same during a merge (`git merge`, and a conflict finished with `git commit`), with message hooks installed | the edit survives; every hook ran in the snapshot |
+| `install --guard-push`, then a push with an unstaged edit; with only an untracked file | refused with the commands for a clean worktree; allowed |
 | the same at the `commit-msg` stage, with a commit of named paths | the edit survives, the check sees the content of that commit and the message file; a failing check leaves the tree alone |
 | the hook fails, or changes a file (even when it exits 0) | the commit fails, the shared tree, index and HEAD are unchanged, a patch and the apply command are printed, no snapshot is left |
 | the commit uses a temporary `GIT_INDEX_FILE` | the hook sees that index's content |
