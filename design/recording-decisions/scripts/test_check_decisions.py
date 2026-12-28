@@ -34,8 +34,9 @@ def record(rid: str, title: str = "T", status: str = "accepted", decided: str = 
 
 class DecisionsTest(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.mkdtemp(prefix="decisions-test-")
-        self.addCleanup(shutil.rmtree, self._tmp, True)
+        folder = tempfile.TemporaryDirectory(prefix="decisions-test-")  # its cleanup removes git's read-only objects on Windows too
+        self.addCleanup(folder.cleanup)
+        self._tmp = folder.name
         self.root = Path(self._tmp).resolve()
         self.dir = self.root / "decisions"
         self.dir.mkdir()

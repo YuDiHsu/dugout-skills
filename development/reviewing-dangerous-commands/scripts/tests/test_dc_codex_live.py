@@ -16,7 +16,6 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import traceback
@@ -26,6 +25,7 @@ from typing import Any, NamedTuple
 
 import dc_codexlive as live
 from dc_codexlive import ALLOW_CMD, ASK_CMD, BLOCK_CMD
+from dc_testlib import remove_tree
 
 from dc_rules import codex as cx
 
@@ -107,7 +107,7 @@ class LiveCodexTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
-        shutil.rmtree(cls.tmp, ignore_errors=True)
+        remove_tree(cls.tmp)
 
     def scenario(self, name: str) -> Seen:
         seen = self.seen[name]

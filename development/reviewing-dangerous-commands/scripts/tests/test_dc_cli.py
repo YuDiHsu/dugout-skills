@@ -14,7 +14,7 @@ import time
 import unittest
 from pathlib import Path
 
-from dc_testlib import DEMO, SCRIPT, SCRIPTS
+from dc_testlib import DEMO, SCRIPT, SCRIPTS, remove_tree
 
 
 class CliTests(unittest.TestCase):
@@ -26,7 +26,7 @@ class CliTests(unittest.TestCase):
         self.adapter = adapter
 
     def tearDown(self) -> None:
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        remove_tree(self.tmp)
 
     def run_cli(self, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.tmp), *args], input=stdin, capture_output=True, text=True, encoding="utf-8")
@@ -184,7 +184,7 @@ class LoadByPathTests(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        remove_tree(self.tmp)
 
     def python(self, code: str, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, "-I", "-c", LOADER + code, *args], capture_output=True, text=True, encoding="utf-8", cwd=self.tmp)

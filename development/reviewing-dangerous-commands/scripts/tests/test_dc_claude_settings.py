@@ -6,20 +6,19 @@ Run:  python test_dc_claude_settings.py   (add -v for one line per test). Exit s
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from dc_testlib import DEMO, SCRIPT
+from dc_testlib import DEMO, SCRIPT, remove_tree
 
 
 class SettingsTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="dr-settings-"))
-        self.addCleanup(shutil.rmtree, self.root, True)
+        self.addCleanup(remove_tree, self.root)
         adapter = self.root / ".agents" / "adapters" / "reviewing-dangerous-commands" / "adapter.md"
         adapter.parent.mkdir(parents=True)
         adapter.write_text("# Adapter\n\n```json\n" + json.dumps(DEMO) + "\n```\n", encoding="utf-8")

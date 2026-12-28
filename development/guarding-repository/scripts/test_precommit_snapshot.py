@@ -63,8 +63,9 @@ def init_repo(path: Path) -> Path:
 @unittest.skipUnless(GIT, "git is not installed")
 class SnapshotCase(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.mkdtemp(prefix="snapshot-test-")
-        self.addCleanup(shutil.rmtree, self._tmp, True)
+        folder = tempfile.TemporaryDirectory(prefix="snapshot-test-")  # its cleanup removes git's read-only objects on Windows too
+        self.addCleanup(folder.cleanup)
+        self._tmp = folder.name
         self.base = Path(self._tmp).resolve()
         self.out = self.base / "out"
         self.out.mkdir()

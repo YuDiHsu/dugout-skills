@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,7 +13,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from dc_testlib import DEMO, SCRIPTS
+from dc_testlib import DEMO, SCRIPTS, remove_tree
 
 from dc_rules import codex as cx
 
@@ -33,7 +32,7 @@ class CodexCase(unittest.TestCase):
 
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="dr-codex-")).resolve()
-        self.addCleanup(shutil.rmtree, self.root, True)
+        self.addCleanup(remove_tree, self.root)
         self.adapter_path = self.write_adapter(self.adapter)
         self.n = 0
 

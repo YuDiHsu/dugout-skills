@@ -6,8 +6,12 @@ Importing this file puts the scripts folder on sys.path and imports the classifi
 
 from __future__ import annotations
 
+import os
+import shutil
+import stat
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent
@@ -46,6 +50,29 @@ DEMO = {
 def classify(text: str, tool: str = "bash", adapter: dict | None = None, root: Path | None = None, language: str | None = None, hook_context: dict | None = None) -> dict:
     ad = adapter if adapter is not None else dc.validate_adapter(DEMO)
     return dc.classify(tool, text, ad, root or Path(tempfile.gettempdir()) / "danger-review-test-root", language, hook_context)
+
+
+def _clear_readonly(func, path, _exc) -> None:
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def remove_tree(path: Path | str) -> None:
+    """Remove a test's temporary folder. On Windows git's objects are read-only, and a process the test just ended may
+    hold a file a moment longer: clear the bit, and try again for a few seconds. A folder that stays is an error."""
+    options = {"onexc": _clear_readonly} if sys.version_info >= (3, 12) else {"onerror": _clear_readonly}
+    end = time.monotonic() + 10
+    while True:
+        try:
+            shutil.rmtree(str(path), **options)
+            return
+        except FileNotFoundError:
+            if not os.path.lexists(path):
+                return
+        except OSError:
+            if time.monotonic() > end:
+                raise
+        time.sleep(0.2)
 
 
 def heredoc(body: str, head: str = "python - <<'EOF'") -> str:

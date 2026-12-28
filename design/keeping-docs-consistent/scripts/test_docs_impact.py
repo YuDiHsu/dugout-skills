@@ -125,7 +125,9 @@ class GitCase(unittest.TestCase):
     """A temporary repository with one initial commit and the map saved outside it."""
 
     def setUp(self) -> None:
-        self.tmp = Path(tempfile.mkdtemp(prefix="di-test-"))
+        folder = tempfile.TemporaryDirectory(prefix="di-test-")  # its cleanup removes git's read-only objects on Windows too
+        self.addCleanup(folder.cleanup)
+        self.tmp = Path(folder.name)
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         self.env = clean_env()
@@ -137,9 +139,6 @@ class GitCase(unittest.TestCase):
         self.write("README.md", "# demo\n")
         self.write("CHANGELOG.md", "# Changelog\n")
         self.base = self.commit("chore: start")
-
-    def tearDown(self) -> None:
-        shutil.rmtree(self.tmp, ignore_errors=True)
 
     def use_map(self, data: object) -> None:
         self.map_path.write_text(json.dumps(data), encoding="utf-8")

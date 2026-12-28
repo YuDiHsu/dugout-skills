@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 
 from dc_codexlib import ASK_CMD, CodexCase
-from dc_testlib import DEMO
+from dc_testlib import DEMO, remove_tree
 
 from dc_rules import codex as cx
 
@@ -101,7 +101,7 @@ class DialogTextTests(CodexCase):
 class ShellTests(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp(prefix="dr-codex-shell-")).resolve()
-        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.addCleanup(remove_tree, self.dir)
         self.script = self.dir / "codex_gate.py"
         self.script.write_text(RECORDER, encoding="utf-8")
         # Git's sh on Windows rewrites arguments that look like paths before it starts a Windows program

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,7 +17,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from dc_testlib import DEMO, SCRIPT, classify, dc
+from dc_testlib import DEMO, SCRIPT, classify, dc, remove_tree
 from dc_rules import queue as dc_queue
 from dc_rules.judge import prefilter_pattern
 
@@ -35,7 +34,7 @@ class QueueTests(unittest.TestCase):
         self.now = datetime(2026, 12, 19, 8, 0, 0, tzinfo=timezone.utc)
 
     def tearDown(self) -> None:
-        shutil.rmtree(self.root, ignore_errors=True)
+        remove_tree(self.root)
 
     def add(self, text: str = DESTROY, now: datetime | None = None, hours: int = 24, tool: str = "bash", language: str | None = None) -> dict:
         return dc_queue.enqueue(self.path, hours, {"session": "s1", "agent": "main:test"}, tool, language, text, ["why"], ["a-rule"], ["obj"], now or self.now)
@@ -109,7 +108,7 @@ class BoundFilesTests(unittest.TestCase):
         (self.root / "jobs.yaml").write_text("a: 1\n", encoding="utf-8")
 
     def tearDown(self) -> None:
-        shutil.rmtree(self.root, ignore_errors=True)
+        remove_tree(self.root)
 
     def test_the_files_a_call_names_are_found(self) -> None:
         self.assertEqual(list(dc_queue.bound_files("%load scripts/job.py", self.root)), ["scripts/job.py"])
@@ -245,7 +244,7 @@ class QueueCliTests(unittest.TestCase):
         self.queue = self.root / QUEUE_FILE
 
     def tearDown(self) -> None:
-        shutil.rmtree(self.root, ignore_errors=True)
+        remove_tree(self.root)
 
     def cli(self, *args: str, stdin: dict | None = None) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), *args], input=json.dumps(stdin) if stdin is not None else "",

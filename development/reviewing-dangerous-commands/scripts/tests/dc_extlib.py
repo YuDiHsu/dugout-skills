@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from dc_cases import PROJECT
-from dc_testlib import SCRIPT, SCRIPTS, SKILL_DIR, dc
+from dc_testlib import SCRIPT, SCRIPTS, SKILL_DIR, dc, remove_tree
 
 
 NODE_FLAGS = ["--input-type=module"]  # how every test here starts node; the capability probe uses the same flags
@@ -73,7 +73,7 @@ class ExtensionCase(unittest.TestCase):
         self.judge = re.compile(dc.judge_pattern(dc.validate_adapter(data)), re.I)
 
     def tearDown(self) -> None:
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        remove_tree(self.tmp)
 
     def run_ext(self, cases: list[dict]) -> list:
         """Run the cases, in order, in one node process (one extension load). A case is a tool call

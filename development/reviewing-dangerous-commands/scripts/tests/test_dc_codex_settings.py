@@ -8,14 +8,13 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from dc_testlib import DEMO, SCRIPT, dc
+from dc_testlib import DEMO, SCRIPT, dc, remove_tree
 
 from dc_rules import codex as cx
 
@@ -27,7 +26,7 @@ AD = dc.validate_adapter(ADAPTER)
 class SettingsCase(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="dr-codex-set-")).resolve()
-        self.addCleanup(shutil.rmtree, self.root, True)
+        self.addCleanup(remove_tree, self.root)
         self.home = self.root / "codex-home"
         self.home.mkdir()
         self.dot = self.root / ".codex"

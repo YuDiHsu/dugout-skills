@@ -8,14 +8,13 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
 from dc_claudelib import JUDGE_CMD, ApiServer, HookCase, fake_claude, tool_use
-from dc_testlib import DEMO
+from dc_testlib import DEMO, remove_tree
 
 from dc_rules import adapter as dc_adapter
 from dc_rules.claude_judge import JudgeError, judge_call
@@ -29,7 +28,7 @@ class CliBackendTests(HookCase):
     def setUp(self) -> None:
         super().setUp()
         self.bin = Path(tempfile.mkdtemp(prefix="dr-fake-claude-"))
-        self.addCleanup(shutil.rmtree, self.bin, True)
+        self.addCleanup(remove_tree, self.bin)
         fake_claude(self.bin)
         self.record = self.bin / "record.json"
         self.env = {"PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", ""), "FAKE_CLAUDE_RECORD": str(self.record), "SYSTEMROOT": os.environ.get("SYSTEMROOT", "")}

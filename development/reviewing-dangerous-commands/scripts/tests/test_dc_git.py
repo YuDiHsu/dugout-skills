@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from dc_testlib import adapter_with, classify
+from dc_testlib import adapter_with, classify, remove_tree
 from dc_rules import git as dc_git
 
 
@@ -74,7 +74,7 @@ class MergedBranchDeleteTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
-        shutil.rmtree(cls.base, ignore_errors=True)
+        remove_tree(cls.base)
 
     def c(self, cmd: str, ad: dict | None = None) -> dict:
         return classify(cmd, adapter=ad or self.ad, root=self.work)
@@ -270,7 +270,7 @@ class GitFolderAndOwnBranchTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
-        shutil.rmtree(cls.base, ignore_errors=True)
+        remove_tree(cls.base)
 
     def c(self, cmd: str, ad: dict | None = None, root: Path | None = None) -> dict:
         return classify(cmd, adapter=ad or self.ad, root=root or self.base)

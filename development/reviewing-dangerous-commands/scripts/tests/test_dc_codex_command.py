@@ -18,7 +18,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from dc_testlib import DEMO, dc
+from dc_testlib import DEMO, dc, remove_tree
 
 from dc_rules import codex as cx
 
@@ -48,7 +48,7 @@ def real_sh() -> str | None:
 class CommandCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="dr-codex-cmd-")).resolve()
-        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.addCleanup(remove_tree, self.tmp)
         self.project = self.tmp / "\u5c08\u6848 caf\u00e9"  # a folder name with Chinese, a space and an accent
         self.sub = self.project / "src" / "deep"
         self.sub.mkdir(parents=True)
@@ -135,6 +135,7 @@ class PosixTests(CommandCase):
 
         def start(event: str, mode: str, cwd: Path, path: str = path) -> subprocess.CompletedProcess:
             env = {**os.environ, "STUB_MODE": mode, "PATH": path}
+            env.pop("MSYS_NO_PATHCONV", None)  # Git's sh turns /tmp/... into a Windows path for Python unless this is set
             return subprocess.run([sh, "-c", self.handlers[event]["command"]], input=json.dumps(EVENT).encode("utf-8"), capture_output=True, cwd=cwd, env=env, timeout=120)
 
         self.check_all(start)
