@@ -11,6 +11,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - guarding-repository: the installer can copy and update `precommit_snapshot.py` and `prepush_tests.py` in a project (`--vendor-dest guarding-repository=<folder>`, `--adopt` for copies made by hand).
 - reviewing-dangerous-commands: how to make omp refuse to start when the review extension does not load (`--trusted-extension`). By default omp prints an error and runs every command without review.
 
+### Changed
+- README: rewritten for someone new to the project: what problem it solves, how to start, which agent supports what, and the skills grouped by task. The light and full comparison is now under question 9 of GETTING-STARTED.
+
 ### Fixed
 - guarding-repository: `check_secrets.py` and `check_guardrails.py` did not check every staged file. Both skipped a file with a non-ASCII name, so a password in `設定.py` was committed. Also skipped: names with a space (guardrails), lines after one that starts with `++` (secrets), files marked `-diff`, a link replaced by a file, and everything under some `diff.*` settings; a file that is not UTF-8 stopped both. Copy both scripts again and check what was committed before.
 - guarding-repository: `check_guardrails.py` also reports a test file that is moved out of the tests folder.
