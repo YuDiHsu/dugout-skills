@@ -17,9 +17,8 @@ No run ends before its longest file does when workers take whole files (`--dist 
 Set up:
 1. `wsl --install` in an administrator PowerShell, then restart. Ask the user first: it changes the machine.
 2. Clone the repository on the Linux file system (under the home folder), not under `/mnt/c`: working across the two file systems is slow.
-3. Install the runtime, the package manager and every external program the tests start.
-4. Make a separate virtual environment there. A virtual environment is not portable; never share the Windows one.
-5. Run the same test command.
+3. Make a separate virtual environment there. A virtual environment is not portable; never share the Windows one.
+4. Run the same test command.
 
 Traps:
 - A missing tool usually makes tests skip, silently. Compare the number of tests run and skipped with the Windows run, and read the skip reasons (`-rs`), before comparing times.

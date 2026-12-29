@@ -28,6 +28,10 @@ name the test and the work folder; the child starts coverage and the same audit 
 A child that did not write one (killed, `os._exit`, `python -S -I`, an explicit env passed to os.spawnve), a fork
 (multiprocessing with the fork start method) or a Python program the test started that left no start marker make the
 test `incomplete`: it then depends on the whole repository (outside the map's docs_only) until it is rerun.
+Do not replace the bootstrap by coverage's `patch = subprocess`: that configures one measurement with `parallel` data
+and a `coverage combine` afterwards, without the per-test attribution, the audit events and the start marker per child
+that selection needs. The bootstrap uses no shell and no `.pth` file, so it also works on Windows and under
+pytest-xdist.
 
 The store (map key `store`) is rewritten at the end of the run: tests that ran replace their entries, the others keep
 theirs (one leaves only when its file was collected whole and the test is gone), a test whose process died is stored as

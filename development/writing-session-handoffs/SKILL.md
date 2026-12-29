@@ -37,13 +37,6 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 5. Delete the previous handoff so exactly one current file exists. If the folder is tracked, delete it in the same commit; if untracked, delete the file.
 6. Check as a new agent would, with no conversation: every path exists; every commit or ID cited exists; every command is literal and runnable from the stated folder; every time has a time zone; nothing durable lives only in the handoff. Fix and repeat until clean.
 
-## What each section holds
-- 0 Read first: the owning documents to open, in order, and the adapter's start-of-session checks.
-- 1 In flight: for each running, paused on purpose, half-applied or waiting item (job, scheduler, open pull request, partial rollout): what it is, the exact command that shows its state, the condition to resume it, and the condition and command to undo it. "Do not touch" belongs here when a pause is deliberate.
-- 2 Next steps: numbered in order, each with its stop condition (when to stop and report instead of continuing). Not the full todo list; that is the roadmap.
-- 3 Ownership: files or systems another agent is working on now and that must not be touched or committed.
-- 4 Not verified: what was not checked and why, so the next session does not assume it passed. Items that need a lasting follow-up also go to the owning record.
-
 ## Rules
 - Point, never copy: a link or a path to the owning document, not its content (§1.2). A copied fact goes stale.
 - Current state only (§1.3): no log of what was done today; that is the changelog and git.

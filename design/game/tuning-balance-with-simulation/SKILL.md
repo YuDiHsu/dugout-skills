@@ -10,7 +10,7 @@ Balance numbers come from the simulator, never from hand calculation and never f
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §1.6, §4.3, §4.4, §4.5, §3.2.
 
 ## Project adapter
-First read the adapter (default `.agents/adapters/tuning-balance-with-simulation/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. The adapter supplies the items under "Needs from the adapter". If an item is missing, discover it from the repository (manifests, scripts, existing docs); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
+First read the adapter (default `.agents/adapters/tuning-balance-with-simulation/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. If an item is missing, discover it from the repository (manifests, scripts, existing docs); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
 - Commands: fast run on selected variants, full run, diff against the committed result, log check, regenerate derived documents, the full check; plus environment quirks for running them.
@@ -37,7 +37,7 @@ Take the smallest lever that fixes a failing check without creating another; sto
 - Stay on the number grid; the validator rejects off-grid values.
 
 ## Loop
-Full detail and the log format: [references/tuning-loop.md](references/tuning-loop.md).
+The hypothesis form, the log format and what to do when a round fails: [references/tuning-loop.md](references/tuning-loop.md).
 1. Hypothesis: failing check, variant, lever, expected direction and size. Write it down before editing.
 2. Edit one lever.
 3. Fast run on the affected variants. Read every metric with its band and its previous value.

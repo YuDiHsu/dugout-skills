@@ -10,7 +10,7 @@ Copy is tied to a concrete subject from the game's own lore, carries no numbers,
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §1.2, §1.6, §4.4, §3.2.
 
 ## Project adapter
-First read the adapter (default `.agents/adapters/writing-game-copy/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. The adapter supplies the items under "Needs from the adapter". If an item is missing, discover it from the repository (manifests, scripts, existing docs); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
+First read the adapter (default `.agents/adapters/writing-game-copy/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. If an item is missing, discover it from the repository (manifests, scripts, existing docs); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
 - The language, register and voice; how the player is addressed.
@@ -27,7 +27,6 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 3. Review ([references/review-checklist.md](references/review-checklist.md)): remove stock phrases from the adapter's list and any sentence that would fit another subject unchanged. When in doubt, cut. Read it aloud once; stiff or padded lines go.
 4. Cultural pass ([references/cultural-review.md](references/cultural-review.md)): flag religion, folklore, real people and places, and gendered or aged wording. Record doubts in the sourcing file; do not hide them in the copy.
 5. When the copy lands in data, run the adapter's lint and tests. Fix the text, not the lint.
-6. Report: files changed, sentences cut and why, flags raised.
 
 ## Principles
 Detail: [references/copy-principles.md](references/copy-principles.md).

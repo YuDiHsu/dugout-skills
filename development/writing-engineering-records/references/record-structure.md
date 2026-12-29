@@ -25,6 +25,3 @@ A section that does not apply keeps its heading and says why. Extra material goe
 
 ## Status vocabulary
 One fixed set of words, mapped to the project language in the adapter: resolved, verified, kept by design, merged into <item>, open, unverified. Each status names its evidence or what it waits on. Never delete a limit or unverified row; change its status.
-
-## Why records keep history
-Requirements documents and current-state docs describe what is true now. An engineering record is a delivered snapshot of one step: it keeps a version and a revision log and is an explicitly named history log (PRINCIPLES §1.3). Corrections bump the version and add a revision row; they do not create a second record.

@@ -8,10 +8,6 @@
 | Formula | How numbers combine; rounding | Registry entry plus one implementation | Registry first, implementation second | Unit tests, registry-to-code mirror check |
 
 ## Routing a request
-1. A request to change what the game is allowed to do (a limit, a count, a new kind of thing) is a rule change.
-2. A request to add, rename or reword an item is a content change.
-3. A request to make an item stronger or cheaper is a number change.
-4. A request to change how damage, cost or growth is computed is a formula change.
 When a request touches several layers, go top to bottom: rule, formula, content, number.
 
 ## Rule changes

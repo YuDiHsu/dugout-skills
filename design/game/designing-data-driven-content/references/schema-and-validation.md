@@ -26,6 +26,3 @@ When a mistake reaches review twice, add a rule. When a rule lives only in prose
 
 ## Tests that read documents
 Some tests read rule documents (thresholds tables, formula registries, quoted sentences) to hold mirrors equal. After any document move or rewording of a quoted sentence, run those tests: they find text by anchor.
-
-## Freshness
-Derived data carries a hash of its inputs. A freshness check recomputes the hash and fails when a generated file was built from older data. Run the generator, not an edit, to fix it.

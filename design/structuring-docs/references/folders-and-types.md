@@ -15,11 +15,8 @@
 
 Source for the first four rows: [Diataxis](https://diataxis.fr/). A document that spans two rows is two documents.
 
-## Splitting by reader
-Ask who edits and who reads: a file that three roles open for three reasons is three files. Splits that follow the system's own boundaries (one system, one file) keep edits small and diffs readable.
-
 ## Sizes
-- No fixed line limit applies. The unit of a file is who reads and changes it together; a file that several roles open for different reasons, or that is edited in unrelated places at once, is a candidate for splitting.
+- No fixed line limit applies. The unit of a file is who reads and changes it together; a file that several roles open for different reasons, or that is edited in unrelated places at once, is a candidate for splitting. Splits that follow the system's own boundaries (one system, one file) keep edits small.
 - A long file is fine when it is one coherent specification with locked tables and stable section numbers; make that an explicit, documented exception rather than a silent one.
 - Split by existing headings. Keep the section number in each new heading (`## 4.2 Name`) so references to "section 4.2" still resolve.
 

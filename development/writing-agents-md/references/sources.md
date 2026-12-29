@@ -5,7 +5,7 @@ Maintainer file, not linked from SKILL.md (PRINCIPLES §5). When a source change
 | Claim | Source | Checked |
 | :--- | :--- | :--- |
 | Aim under 200 lines per instruction file; longer files reduce adherence (SKILL.md Include only what the agent cannot find; Growing the file) | [Claude Code, How Claude remembers your project](https://code.claude.com/docs/en/memory) | 2026-12-16 |
-| Add a line when the agent makes the same mistake a second time or the user repeats a correction (SKILL.md Growing the file; references/size-check.md) | [Claude Code, How Claude remembers your project, When to add to CLAUDE.md](https://code.claude.com/docs/en/memory) | 2026-12-16 |
+| Add a line when the agent makes the same mistake a second time or the user repeats a correction (SKILL.md Growing the file) | [Claude Code, How Claude remembers your project, When to add to CLAUDE.md](https://code.claude.com/docs/en/memory) | 2026-12-16 |
 | Concrete, verifiable instructions beat vague ones (SKILL.md Wording) | [Claude Code, How Claude remembers your project, Write effective instructions](https://code.claude.com/docs/en/memory) | 2026-12-16 |
 | Contradicting instructions are applied arbitrarily, so review for conflicting rules (SKILL.md Wording; PRINCIPLES §2.6) | [Claude Code, How Claude remembers your project, Write effective instructions](https://code.claude.com/docs/en/memory) | 2026-12-16 |
 | Instructions written for older models should be removed when the model changes (SKILL.md Growing the file; PRINCIPLES §2.6) | [Claude Code, How Claude remembers your project, Audit your instruction files](https://code.claude.com/docs/en/memory) | 2026-12-16 |

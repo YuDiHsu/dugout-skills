@@ -1,6 +1,6 @@
 # Codex: the hook
 
-Read this when setting up, changing or debugging the review in the Codex CLI, or when a call is not decided as expected. The classifier, the rules and the adapter are the same as for omp and Claude Code; only the harness layer differs. The Claude Code layer is in [claude-code.md](claude-code.md); this file says where Codex differs. Everything here was checked on Codex CLI 0.180.0 with a stand-in for the model (see Checked on a live Codex).
+Read this when setting up, changing or debugging the review in the Codex CLI, or when a call is not decided as expected. The classifier, the rules and the adapter are the same as for omp and Claude Code; only the harness layer differs. The Claude Code layer is in [claude-code.md](claude-code.md); this file says where Codex differs. What was checked and what was not: Checked on a live Codex and Not verified, below.
 
 ## What runs
 Codex starts `scripts/codex_hook.py` (a command hook on PreToolUse for `Bash` and `apply_patch`, on PermissionRequest and PostToolUse for `Bash`, and on UserPromptSubmit) and sends the event on stdin. Every shell tool of Codex arrives as `Bash`. `danger_classify.py codex-settings` prints what registers it: a hooks block to merge into `.codex/hooks.json` and the rule file `.codex/rules/danger-review.rules` (SKILL.md, Steps for Codex).
@@ -81,16 +81,7 @@ Codex runs a project's hooks and rule files only for a trusted project, and runs
 | Settings an admin can lock | managed settings | not covered here: Codex has `requirements.toml`; nothing of it was tried |
 
 ## Checked on a live Codex
-Codex CLI 0.180.0 (the npm package `@openai/codex`), 2026-12-28, Windows 11 with PowerShell 7 and Ubuntu under WSL. Codex ran with no login against a local stand-in for the Responses API that answers each request with the next tool call of a script, and a driver of `codex app-server` answered the approval requests. `scripts/tests/test_dc_codex_live.py` repeats all of this; CI runs it on Linux with that version. On Linux it also ran with Python 3.9 as the hooks' `python3`.
-- An allowed command ran; a `block` was refused with the reason; an `ask` opened an approval request whose command is the gate with the owner, the rule and the real command in it and whose reason is the rule file's justification.
-- Declined: nothing ran and no PostToolUse followed. Accepted: the gate ran, the model was told to send the call again, the identical call then ran exactly once, and a further identical call was asked about again.
-- With the rule file missing: no approval request, the gate ran, nothing was approved, the model read that the call is pending and the hook's `systemMessage` was reported.
-- A hook script that crashes on every call: an otherwise allowed command did not run.
-- Hooks not trusted (`trustStatus` other than `trusted` in `hooks/list`): a command the review blocks ran. `codex-settings --check` passed for the same folder and printed its trust note.
-- Approval policy `never`: the `ask` was denied as pending and queued; no approval request.
-- The default mode (`workspace-write`, approval `on-request`): allow, block and ask, yes, resend worked and the resent call ran exactly once. On Linux the commands ran inside the sandbox with no further prompt (a write outside the project folder failed with `Read-only file system`). On Windows Codex asked for its own approval of each command that ran, the resent one too, and it ran once after a yes. On both, the hook processes were not limited by the sandbox (a hook wrote a file outside the project folder), so the hook keeps its records under `.omp/state` in every mode; a state folder that cannot be written is a deny all the same.
-- A project folder named with Chinese characters, a space and an accent, with the session started two folders below it: the review worked, and Codex matched the rule for a gate whose path holds those characters and for a long call full of quotes and shell characters.
-- Measured facts the design rests on: `permissionDecision: "ask"` is unsupported and the call runs; PreToolUse `allow` with `updatedInput.command` rewrites the call; PermissionRequest carries the rewritten command and no tool call id; PostToolUse carries the rewritten command, the tool call id of PreToolUse and the command's output; the hook input's `cwd` is the call's own working directory, and neither its shell nor `tty` is in it.
+Checked on Codex CLI 0.180.0, Windows and Linux, with a stand-in for the model; `scripts/tests/test_dc_codex_live.py` repeats it.
 
 ## Not verified
 1. A real model. Every run used the stand-in, which sends the scripted calls and nothing else. Whether a model follows "send exactly the same call again" is not known.

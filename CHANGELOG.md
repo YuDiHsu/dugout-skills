@@ -10,6 +10,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Changed
 - README: says what Dugout is for (cover what agents miss, one way of writing, fit the project) and explains adapters, with what one changes in the command review.
+- PRINCIPLES §3.7: a skill holds only what a capable model would not reliably get right by itself, or a form that must be the same everywhere; what one project knows stays in its adapter. writing-skills and its template follow: they ask for results and what is easy to miss instead of numbered steps, and first ask whether the skill is generic or for one project.
+- Skills: about 170 lines removed that said a rule twice or recorded maintainers' tests, so an agent reads less for the same rules.
 
 ### Fixed
 - install.py: `uninstall` crashed when every copy of a skill had been deleted by hand and one of its vendored files was edited. It now says which file was edited and asks for `--force`.

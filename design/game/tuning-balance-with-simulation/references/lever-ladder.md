@@ -1,6 +1,6 @@
 # The lever ladder
 
-A lever is one number you can change. The ladder orders levers by blast radius: the first one that fixes a failing check without creating another wins. The adapter holds the project's ladder; this file explains how to build and use it.
+A lever is one number you can change. The ladder orders levers by blast radius: the first one that fixes a failing check without creating another wins. The adapter holds the project's ladder; this file explains how to build it.
 
 ## Building a ladder
 Order levers by how much other content they move, smallest first:
@@ -27,12 +27,6 @@ Keep one in the adapter's companion file. Rows have three columns: symptom (a fa
 | A mode-only strength dominates (burst, duels against several) | One kit's mode-specific numbers | L2 on the dominating item; L3 if several items drive it |
 | A support role's survival is out of band | The support's own numbers, or the reference opponents moved | Check whether the reference opponents changed first; then L2 on the support's mitigation |
 | A target, panel or rail itself looks wrong | Rule question | L6: stop and ask |
-
-## Using the ladder
-- Start at the lowest rung that plausibly touches the cause; if it cannot fix the check without breaking another, go up one rung.
-- Prefer buffing the weak members of a group over nerfing the strong one when both fix the check (see guard-rails.md).
-- A rung's step size comes from the number grid (the smallest allowed step); never choose a value off the grid.
-- Never change a per-point value (what one attribute point gives) or a shared model constant to hide one failing variant.
 
 ## Number grid
 The adapter lists allowed value shapes (integers, multiples of a step, ranges per field type) and the place where validation rejects violations. Work on the grid so a review can see exactly one step.
