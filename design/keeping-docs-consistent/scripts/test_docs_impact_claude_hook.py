@@ -396,7 +396,8 @@ class SettingsSnippet(unittest.TestCase):
         posix, windows = self.handlers("settings.json"), self.handlers("settings.windows.json")
         for event in posix:
             a, b = dict(posix[event][0]), dict(windows[event][0])
-            a.pop("command"), b.pop("command")
+            a.pop("command")
+            b.pop("command")
             a["args"], b["args"] = a["args"], b["args"][1:]
             self.assertEqual(a, b, event)
 

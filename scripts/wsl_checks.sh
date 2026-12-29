@@ -13,5 +13,5 @@ rsync -a --delete --exclude .git --exclude __pycache__ --exclude .select-tests "
 [ -d .git ] || git init -q .
 git add -A
 git -c user.name=t -c user.email=t@example.invalid commit -qm snapshot || true
-[ $# -gt 0 ] || set -- uv run --no-project --python 3.13 --with pytest --with coverage --with pytest-xdist python scripts/run_checks.py --jobs 6
+[ $# -gt 0 ] || set -- uv run --no-project --python 3.13 --with-requirements .github/requirements/lint.txt python scripts/run_checks.py --jobs 6 --require-lint
 "$@"

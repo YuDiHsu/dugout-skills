@@ -161,7 +161,7 @@ def positive_int(value: str) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     for name, text in (("build", "write RULES.md"), ("check", "exit 1 when RULES.md is missing, stale or hand-edited")):
         p = sub.add_parser(name, help=text)

@@ -162,6 +162,7 @@ class RegisteredCommandTests(CodexCase):
 
     def command(self, name: str, **extra):
         (entry,) = self.hooks[name][0]["hooks"]
+        assert self.shell is not None  # setUp skips without the shell
         res = subprocess.run([self.shell, *self.flags, entry[self.key]], input=self.event(name, cwd=str(self.repo / "api"), **extra), cwd=self.repo / "api", env=self.env, capture_output=True, timeout=60)
         return res.returncode, res.stdout.decode("utf-8").strip()
 

@@ -296,6 +296,7 @@ class ExtensionTests(ExtensionCase):
         clean = {"role": "assistant", "content": [call("bash", {"command": "ls"}, "5")]}
         out = self.run_context([user, marked, result, clean])
         self.assertIsInstance(out, dict)
+        assert isinstance(out, dict)
         msgs = out["messages"]
         self.assertEqual(msgs[0], user)  # only assistant tool calls change; what the user wrote stays
         self.assertEqual(msgs[2], result)

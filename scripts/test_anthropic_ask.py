@@ -16,7 +16,6 @@ import os
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -115,8 +114,8 @@ class Case(unittest.TestCase):
                 code = int(exc.code or 0)
         return code, out.getvalue(), err.getvalue()
 
-    def federation(self, **overrides: str) -> dict:
-        env = {
+    def federation(self, **overrides: str | None) -> dict:
+        env: Dict[str, str | None] = {
             "ANTHROPIC_BASE_URL": self.stub.url,
             "ACTIONS_ID_TOKEN_REQUEST_URL": f"{self.stub.url}/oidc?api-version=2.0", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "runner-bearer",
             "ANTHROPIC_FEDERATION_RULE_ID": "fdrl_rule", "ANTHROPIC_ORGANIZATION_ID": "00000000-0000-0000-0000-000000000001",

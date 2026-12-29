@@ -91,6 +91,7 @@ class DialogTextTests(CodexCase):
     def test_the_gate_of_a_real_ask_holds_one_harmless_text(self) -> None:
         gate = self.asked(ASK_CMD + " '$(id)' \"`id`\" & x | y > z")
         m = cx.GATE_RE.search(gate)
+        assert m is not None, gate
         text = gate[m.end():-1]
         self.assertTrue(gate.endswith("'"))
         self.assertEqual(FORBIDDEN & set(text), set())
@@ -111,6 +112,7 @@ class ShellTests(unittest.TestCase):
         shown = cx.owner_text(sample[0], sample[1], None, (), (False, None), sample[2])
         gate = cx.gate_command(self.script, NONCE, shown, PLATFORM)
         self.assertTrue(gate)
+        assert gate
         return gate, shown
 
     def leftovers(self) -> list[str]:

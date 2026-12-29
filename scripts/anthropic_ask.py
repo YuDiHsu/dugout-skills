@@ -36,13 +36,14 @@ Exit status: 0 done, 1 the API or the exchange refused or could not be reached, 
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 AUDIENCE = "https://api.anthropic.com"
 FEDERATION_VARS = (
@@ -140,7 +141,9 @@ def answer_text(message: Any) -> str:
 def describe(exc: Exception) -> str:
     status = getattr(exc, "status_code", None)
     body = getattr(exc, "body", None)
-    error = body.get("error") if isinstance(body, dict) and isinstance(body.get("error"), dict) else body if isinstance(body, dict) else {}
+    body = body if isinstance(body, dict) else {}
+    nested = body.get("error")
+    error = nested if isinstance(nested, dict) else body
     kind = str(error.get("type") or type(exc).__name__)
     message = " ".join(str(error.get("message") or "").split())[:300]
     return (f"HTTP {status} " if status else "") + kind + (f": {message}" if message else "")
@@ -180,7 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
+        if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
     args = build_parser().parse_args(argv)
     if args.max_tokens < 1 or args.timeout <= 0:

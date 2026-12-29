@@ -5,6 +5,9 @@ Stages, in order (`--only` picks some):
   compile   byte-compile every *.py under the root in memory, so syntax newer than the running Python fails
   checks    scripts/validate.py, scripts/check_triggers.py, scripts/check_sources.py (structure only),
             the changelog/roadmap lint and the docs lint of this repository's own documents
+  lint      ruff (ruff.toml) and pyright (pyrightconfig.json), each when it is installed for this Python: the pinned
+            versions are in .github/requirements/lint.txt. A missing one is named and skipped; with --require-lint, as
+            CI's Ubuntu Python 3.13 job runs it, a missing one fails
   installs  scripts/install.py dry runs into temporary folders (user level and project level), and one real pin of every
             skill for every harness of scripts/harnesses.json into a temporary project, followed by
             compile_claude_md.py build and check_targets.py --registry <root> (the generated targets of a project are
@@ -52,7 +55,8 @@ import time
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
-STAGES = ("compile", "checks", "installs", "tests")
+STAGES = ("compile", "checks", "lint", "installs", "tests")
+LINTERS = (("ruff", ["check", "."]), ("pyright", []))  # module, arguments; both read their configuration at the root
 SKIP_DIRS = {"__pycache__", "node_modules"}
 OWNER_SECTION = "Owner decisions"
 # checking-test-value: the blocking rules over this repository's own tests (no baseline: nothing is a deliberate exception)
@@ -215,7 +219,20 @@ def selected_tests_step(root: Path, tests: List[Path], jobs: int, strict: bool) 
     return ok, f"{'ALL' if everything else len(targets)} test file(s) selected\n{out}"
 
 
-def build_steps(root: Path, stages: List[str], selected: bool = False, jobs: int = 1) -> List[Step]:
+def lint_steps(root: Path, require: bool) -> List[Step]:
+    steps: List[Step] = []
+    for module, args in LINTERS:
+        if importlib.util.find_spec(module) is not None:
+            steps.append(("lint", module, lambda m=module, a=args: run_process([sys.executable, "-m", m, *a], root)))
+        elif require:
+            hint = f"{module} is not installed; pip install --require-hashes --no-deps -r .github/requirements/lint.txt"
+            steps.append(("lint", module, lambda h=hint: (False, h)))
+        else:
+            print(f"run_checks: {module} is not installed, its step is skipped (.github/requirements/lint.txt; CI runs it)", file=sys.stderr)
+    return steps
+
+
+def build_steps(root: Path, stages: List[str], selected: bool = False, jobs: int = 1, require_lint: bool = False) -> List[Step]:
     steps: List[Step] = []
     py = sys.executable
     strict = sys.version_info >= (3, 10)
@@ -233,6 +250,8 @@ def build_steps(root: Path, stages: List[str], selected: bool = False, jobs: int
         ]
         for label, args in checks:
             steps.append(("checks", label, lambda a=args: run_process([py, str(root / a[0])] + a[1:], root)))
+    if "lint" in stages:
+        steps += lint_steps(root, require_lint)
     if "installs" in stages:
         for kind in ("user", "project"):
             steps.append(("installs", f"install.py {kind} --dry-run", lambda k=kind: installs_step(root, k)))
@@ -258,6 +277,7 @@ def main() -> int:
     p.add_argument("--fail-fast", action="store_true", help="stop at the first failing step (sequential runs only)")
     p.add_argument("--jobs", type=int, default=1, metavar="N", help="run N steps at once (default 1); output stays in step order")
     p.add_argument("--selected", action="store_true", help="run only the test files a change can affect (writing-selectable-tests; needs pytest and coverage)")
+    p.add_argument("--require-lint", action="store_true", help="fail when ruff or pyright is not installed, instead of skipping it")
     p.add_argument("-v", "--verbose", action="store_true", help="print the output of passing steps too")
     args = p.parse_args()
     for stream in (sys.stdout, sys.stderr):
@@ -269,7 +289,7 @@ def main() -> int:
         return 2
     if args.jobs < 1 or (args.jobs > 1 and args.fail_fast):
         p.error("--jobs must be at least 1 and cannot be combined with --fail-fast")
-    steps = build_steps(root, list(args.only or STAGES), args.selected, args.jobs)
+    steps = build_steps(root, list(args.only or STAGES), args.selected, args.jobs, args.require_lint)
     if args.list:
         for stage, label, _ in steps:
             print(f"{stage:9} {label}")

@@ -13,7 +13,6 @@ from __future__ import annotations
 import contextlib
 import io
 import json
-import math
 import os
 import shutil
 import stat
@@ -54,12 +53,6 @@ def has_git() -> bool:
         return False
 
 
-def write(root: Path, rel: str, text: str) -> None:
-    p = root / rel
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(text, encoding="utf-8")
-
-
 def _clear_readonly(func, path, _exc):
     """rmtree error handler: git objects are read-only on Windows; clear the bit and retry."""
     os.chmod(path, stat.S_IWRITE)
@@ -73,8 +66,10 @@ def rmtree(path) -> None:
         _ROOTS.remove(path)
     if not path.exists():
         return
-    options = {"onexc": _clear_readonly} if sys.version_info >= (3, 12) else {"onerror": _clear_readonly}
-    shutil.rmtree(str(path), **options)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(str(path), onexc=_clear_readonly)
+    else:
+        shutil.rmtree(str(path), onerror=_clear_readonly)
 
 
 def new_temp(prefix: str) -> Path:

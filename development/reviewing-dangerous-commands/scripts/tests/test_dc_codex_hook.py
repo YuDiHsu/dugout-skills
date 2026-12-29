@@ -44,6 +44,7 @@ class VerdictTests(CodexCase):
 
     def test_an_ask_is_rewritten_into_the_gate_and_nothing_else(self) -> None:
         out = self.pre(ASK_CMD)
+        assert out.output is not None
         spec = out.output["hookSpecificOutput"]
         self.assertEqual(set(spec), {"hookEventName", "permissionDecision", "updatedInput"})
         self.assertEqual(set(spec["updatedInput"]), {"command"})
@@ -69,6 +70,7 @@ class VerdictTests(CodexCase):
         self.assertIn("rewrites the index", gate)  # a refusal becomes an ask, with the judge's reason
         with mock.patch.object(cx, "judge_call", side_effect=JudgeError("no key")):
             out = self.pre(JUDGE_CMD)
+        assert out.output is not None
         self.assertIn("could not answer", out.output["systemMessage"])  # fail open, as in the other harnesses
         self.assertNotIn("hookSpecificOutput", out.output)
 
@@ -89,6 +91,7 @@ class VerdictTests(CodexCase):
         self.assertEqual(asked.call_count, 1)
         with mock.patch.object(cx, "judge_call", side_effect=JudgeError("claude exited with status 1")):
             out = self.pre(JUDGE_CMD, {"PATH": str(programs)})
+        assert out.output is not None
         self.assertIn("could not answer", out.output["systemMessage"])  # a judge that is there and fails: unjudged, as documented
 
     def test_without_a_judge_a_judge_verdict_asks_the_owner(self) -> None:
@@ -117,6 +120,7 @@ class ApprovalTests(CodexCase):
         said = self.approve(ASK_CMD)
         self.assertIn("approved", self.context(said))
         self.assertIn("again", self.context(said))
+        assert said.output is not None
         self.assertNotIn("systemMessage", said.output)
         self.assertEqual(self.state("pending-"), [])
         self.assertEqual(len(self.state("pass-")), 1)
@@ -139,6 +143,7 @@ class ApprovalTests(CodexCase):
         said = self.gate_ran(gate)
         self.assertIn("danger-review.rules", self.context(said))
         self.assertIn("pending, not refused", self.context(said))
+        assert said.output is not None
         self.assertIn("danger-review.rules", said.output["systemMessage"])  # the owner is told too
         self.assertEqual(self.state("pass-"), [])
         self.assertTrue(self.gate(self.pre(ASK_CMD)))
@@ -148,7 +153,9 @@ class ApprovalTests(CodexCase):
         self.write_adapter({**DEMO, "judge": {"backend": "off"}, "owner_dialog": {"language": "zh-TW"}})
         gate = self.asked(ASK_CMD)
         self.assertIn("核可", gate)
-        self.assertIn("沒有顯示核可提示", self.gate_ran(gate).output["systemMessage"])
+        said = self.gate_ran(gate)
+        assert said.output is not None
+        self.assertIn("沒有顯示核可提示", said.output["systemMessage"])
 
     def test_only_the_rewritten_tool_call_with_the_gates_output_counts(self) -> None:
         for label, kw in (("another tool call", {"call_id": "call_other"}), ("no output of the gate", {"response": "exec failed"}), ("another session", {"session": "sess-2"})):
@@ -303,7 +310,9 @@ class NobodyToAskTests(CodexCase):
         mine = self.decision(self.pre(ASK_CMD, mode="dontAsk"))[1]
         with tempfile.TemporaryDirectory() as other:
             pay = {**self.payload(ASK_CMD, mode="dontAsk"), "cwd": other}
-            theirs = cc.run("pre", pay, {}, Path(other), self.adapter_path, SCRIPTS.parent).output["hookSpecificOutput"]["permissionDecisionReason"]
+            answer = cc.run("pre", pay, {}, Path(other), self.adapter_path, SCRIPTS.parent).output
+            assert answer is not None
+            theirs = answer["hookSpecificOutput"]["permissionDecisionReason"]
         self.assertEqual(mine, theirs)
 
     def test_a_judge_refusal_is_pending_there_but_not_queued(self) -> None:
@@ -321,6 +330,7 @@ class NobodyToAskTests(CodexCase):
         self.assertEqual(decision, "deny")
         self.assertIn("could not be recorded", reason)
         self.assertIn("pending, not refused", reason)
+        assert out.output is not None
         self.assertNotIn("updatedInput", out.output["hookSpecificOutput"])
 
     def test_a_question_without_a_tool_call_id_is_denied(self) -> None:

@@ -45,6 +45,10 @@ class SizeCheckTest(unittest.TestCase):
             code = cis.main([*argv, "--root", str(self.root)])
         return code, out.getvalue(), err.getvalue()
 
+    def test_help_works_when_docstrings_are_stripped(self) -> None:
+        done = subprocess.run([sys.executable, "-OO", str(SCRIPT), "--help"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_exactly_at_the_default_cap_passes_one_over_fails(self) -> None:
         self.put("AGENTS.md", lines(200))
         self.assertEqual(self.run_check()[0], 0)

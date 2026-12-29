@@ -132,6 +132,7 @@ class ExtensionCase(unittest.TestCase):
         )
         dialogs = self.tmp / "dialogs.json"
         env = {**os.environ, "DR_EXT": str(self.ext), "DR_ROOT": str(self.tmp), "DR_DIALOGS": str(dialogs), "DR_QUEUE": dc.QUEUE_REL, "DANGER_REVIEW_PYTHON": sys.executable}
+        assert self.node is not None  # setUp skips without node
         res = subprocess.run([self.node, *NODE_FLAGS, "-e", js], input=json.dumps(cases), capture_output=True, text=True, encoding="utf-8", env=env, timeout=180)
         self.assertEqual(res.returncode, 0, res.stderr)
         seen = json.loads(dialogs.read_text(encoding="utf-8"))
@@ -182,6 +183,7 @@ class ExtensionCase(unittest.TestCase):
             "console.log(JSON.stringify(r ?? null));"
         )
         env = {**os.environ, "DR_EXT": str(self.ext), "DR_ROOT": str(self.tmp)}
+        assert self.node is not None  # setUp skips without node
         res = subprocess.run([self.node, *NODE_FLAGS, "-e", js], input=json.dumps(messages), capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
         self.assertEqual(res.returncode, 0, res.stderr)
         return json.loads(res.stdout.strip().splitlines()[-1])

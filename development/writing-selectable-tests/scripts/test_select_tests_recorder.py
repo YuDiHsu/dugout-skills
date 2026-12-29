@@ -15,6 +15,7 @@ processes in test_select_tests_recorder_processes.py, shared work in test_select
 
 from __future__ import annotations
 
+import importlib.abc
 import importlib.util
 import json
 import os
@@ -335,6 +336,7 @@ class SpawnFactsTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("select_tests_recorder_under_test", RECORDER)
         assert spec is not None and spec.loader is not None
         cls.rec = importlib.util.module_from_spec(spec)
+        assert isinstance(spec.loader, importlib.abc.InspectLoader)
         spec.loader.exec_module(cls.rec)
 
     def setUp(self) -> None:

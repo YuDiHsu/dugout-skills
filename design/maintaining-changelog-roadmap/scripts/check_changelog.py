@@ -25,6 +25,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import io
 import re
 import sys
 from datetime import date
@@ -283,7 +284,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
+        if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
     opts = build_parser().parse_args()
     changelog, roadmap = opts.changelog, opts.roadmap

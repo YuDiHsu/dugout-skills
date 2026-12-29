@@ -7,13 +7,25 @@
 [繁體中文](#繁體中文) · [English](#english) · [技能一覽 / Skills](#技能一覽--skills)
 
 ## 繁體中文
-給 AI 程式代理用的一組技能（skills），讓代理在真實專案裡做事更安全，也更容易接手。它不教代理怎麼寫程式，而是處理這些常出錯的地方：
+給 AI 程式代理用的一組技能（skills）。現在的模型已經很會寫程式，所以 Dugout 不教它怎麼做，只做三件事：
 
-- **執行危險指令前先問你**，日常指令直接放行。
-- **提交前自動檢查**：擋下密鑰、被刪掉的測試、為了過關而關掉的檢查。
-- **只跑受影響的測試**，不必每次等整套跑完。
-- **改了程式就提醒該更新哪些文件**。
-- **工作沒做完時留下交接**，換人或換 session 都能繼續。
+- **補上容易漏掉的地方**：危險指令先問你；提交前擋下密鑰、被刪掉的測試和被關掉的檢查；改了程式就提醒該更新哪些文件。
+- **統一寫法**：不管用哪個代理、在哪個專案，文件、決策紀錄、CHANGELOG 和交接都用同一種寫法。
+- **配合你的專案**：你的規則寫在自己的設定檔裡，更新技能時不會被蓋掉。
+
+### 依你的專案調整
+每個技能都分成兩部分：通用的流程由這裡更新，**你專案的規則**寫在專案裡的 adapter 檔（`.agents/adapters/<技能名稱>/adapter.md`）。
+
+以危險指令審查為例，剛裝好時它不認識你的專案，會比較常問你。告訴它哪些環境是你的、哪些工具可以放心用，它就會少問；你也可以要求某些操作一定要先問：
+
+| 代理要執行的指令 | 剛裝好 | 填好 adapter 後 |
+|---|---|---|
+| 清除自家工具的快取 | 問你 | 直接放行 |
+| 刪除別的團隊環境裡的東西 | 問你 | 問你 |
+| 部署到正式環境 | 直接放行 | 問你 |
+| 強制推送到 `main` | 擋下 | 擋下，不能放寬 |
+
+不用自己從頭寫：代理會依專案內容填好，找不到的才問你。
 
 ### 快速開始
 先試用一個技能（需要 Node.js，在專案資料夾執行）：
@@ -52,15 +64,28 @@ python dugout-skills/scripts/install.py project <專案路徑> --select design d
 - [INSTALL.md](INSTALL.md)：安裝、更新、移除，以及各代理工具的設定
 - [CHANGELOG.md](CHANGELOG.md)：每一版改了什麼
 - [CONTRIBUTING.md](CONTRIBUTING.md)：參與貢獻
+- [SECURITY.md](SECURITY.md)：回報安全問題
 
 ## English
-A set of skills for AI coding agents that makes their work in real projects safer and easier to take over. It does not teach an agent to write code; it covers what tends to go wrong around it:
+A set of skills for AI coding agents. Today's models already write code well, so Dugout does not teach them how. It does three things:
 
-- **Asks you before a dangerous command runs**, and lets everyday commands through.
-- **Checks every commit** for secrets, deleted tests and checks switched off to get past them.
-- **Runs only the tests a change affects**, instead of the whole suite every time.
-- **Says which documents a code change makes out of date.**
-- **Leaves a handoff when work is unfinished**, so another person or session can continue.
+- **Covers what agents tend to miss**: asks you before a dangerous command, stops secrets, deleted tests and switched-off checks before a commit, and says which documents a code change makes out of date.
+- **Keeps one way of writing**: documents, decision records, changelogs and handoffs look the same whichever agent wrote them and in every project.
+- **Fits your project**: your rules live in your own files, and updating a skill does not overwrite them.
+
+### Fit it to your project
+Every skill has two parts: the general procedure, which is updated here, and **your project's rules**, which you keep in an adapter file in the project (`.agents/adapters/<skill name>/adapter.md`).
+
+Take the review of dangerous commands. Right after installing, it does not know your project and asks more often. Tell it which environments are yours and which tools are safe, and it asks less; you can also make it always ask about certain actions:
+
+| The agent wants to | Just installed | With your adapter |
+|---|---|---|
+| Clear the cache of your own tool | asks you | runs |
+| Delete something in another team's environment | asks you | asks you |
+| Deploy to production | runs | asks you |
+| Force-push to `main` | refused | refused; this cannot be relaxed |
+
+You do not write it from scratch: the agent fills it in from your project and asks only about what it cannot find.
 
 ### Quick start
 Try one skill (needs Node.js; run it in your project folder):
@@ -99,6 +124,7 @@ Command review is an aid, not a sandbox, and does not replace access control.
 - [INSTALL.md](INSTALL.md): install, update, remove, and settings for each agent
 - [CHANGELOG.md](CHANGELOG.md): what changed in each version
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to contribute
+- [SECURITY.md](SECURITY.md): report a security problem
 
 ## 技能一覽 / Skills
 

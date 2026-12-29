@@ -107,15 +107,21 @@ def rules_from_lock(root: Path) -> Rules:
     for hid, record in sorted(records.items()):
         if not isinstance(record, dict):
             raise UsageError(f"harness {hid!r}: the lock's facts are not an object; {repin}")
-        ins = record.get("instructions") if isinstance(record.get("instructions"), dict) else {}
+        ins = record.get("instructions")
+        if not isinstance(ins, dict):
+            ins = {}
         if not (ins.get("generate") == "none" and "import" in ins and ins["import"] is None):  # null: the harness has no import syntax
-            imp = ins.get("import") if isinstance(ins.get("import"), dict) else {}
+            imp = ins.get("import")
+            if not isinstance(imp, dict):
+                imp = {}
             syntax, hops = imp.get("syntax"), imp.get("max_depth")
-            if not isinstance(syntax, str) or SYNTAX_RE.fullmatch(syntax) is None or not whole(hops):
+            if not isinstance(syntax, str) or SYNTAX_RE.fullmatch(syntax) is None or not isinstance(hops, int) or not whole(hops):
                 raise UsageError(f"harness {hid!r}: instructions.import in the lock needs a `syntax` of one word followed by {{path}} and a whole `max_depth`; {repin}")
             patterns[syntax] = import_pattern(syntax)
             depth = max(depth, hops)
-        loaded = record.get("always_loaded") if isinstance(record.get("always_loaded"), dict) else {}
+        loaded = record.get("always_loaded")
+        if not isinstance(loaded, dict):
+            loaded = {}
         for key, bucket in (("max_lines", lines), ("max_bytes", sizes)):
             value = loaded.get(key)
             if value is not None and not whole(value):
@@ -284,7 +290,7 @@ def positive_int(value: str) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__
+        description=(__doc__ or "").split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__
     )
     parser.add_argument("paths", nargs="*", help="instruction files or folders to search (default: --root)")
     parser.add_argument("--root", default=".", help="project root where the loaded chain starts (default: current folder)")

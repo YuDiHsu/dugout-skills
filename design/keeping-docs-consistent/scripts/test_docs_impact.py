@@ -792,6 +792,7 @@ class ExtensionTests(GitCase):
             "console.log(JSON.stringify({ out, logs }));"
         )
         env = {**self.env, "DI_EXT": str(self.ext), "DI_ROOT": str(root or self.repo), "DOCS_IMPACT_PYTHON": sys.executable}
+        assert self.node is not None  # setUp skips without node
         res = subprocess.run([self.node, "--input-type=module", "-e", js], input=json.dumps(steps), capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
         self.assertEqual(res.returncode, 0, res.stderr)
         return json.loads(res.stdout.strip().splitlines()[-1])

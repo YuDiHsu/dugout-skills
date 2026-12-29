@@ -59,7 +59,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 RECORDER_VERSION = 3
 ENV_DIR = "SELECT_TESTS_REC_DIR"
@@ -727,7 +727,7 @@ _orig_popen_init = subprocess.Popen.__init__
 _in_popen = threading.local()  # how many Popen constructors run in this thread
 
 
-def _popen_init(self, args, *a, **kw):  # type: ignore[no-untyped-def]
+def _popen_init(self, args, *a: Any, **kw: Any):  # type: ignore[no-untyped-def]
     """Carry the recorder's variables into the child's environment, so its Python is traced and its work is attributed to this spawn."""
     if Rec.boot_dir and Rec.stack and not Rec.muted:
         Rec.spawn_n += 1
@@ -1227,9 +1227,10 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                 fh.write(BOOT_SITECUSTOMIZE)
             shutil.copyfile(os.path.abspath(__file__), os.path.join(self.boot, "_st_rec_boot.py"))
             Rec.boot_dir = self.boot
-            self.cov = make_coverage()
-            if self.cov is None:
+            cov = make_coverage()
+            if cov is None:
                 raise pytest.UsageError("select_tests_recorder needs coverage.py: pip install coverage")
+            self.cov = cov
             self.is_worker = False  # decided at session start: xdist sets config.workerinput after the conftest files are loaded
             self.owns_results = False
             self.results_dir: Optional[str] = None
@@ -1645,7 +1646,7 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
             lower = {f.lower(): f for f in files}
             listing = st.ListingIndex(files)
             new: Dict[str, dict] = {}
-            watch_cache: Dict[tuple, str] = {}
+            watch_cache: Dict[Optional[tuple], str] = {}
 
             def watch(globs):  # type: ignore[no-untyped-def]
                 key = tuple(globs) if globs is not None else None

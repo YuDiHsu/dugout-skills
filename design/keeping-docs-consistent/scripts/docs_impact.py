@@ -71,6 +71,7 @@ Example:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import posixpath
@@ -922,9 +923,9 @@ def _positive(text: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description="Check that a change updates the documents it affects.", epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--map", required=True, help="the project's docs-impact map (JSON)")
     ap.add_argument("--root", default=".", help="a folder inside the repository (default: the current folder)")

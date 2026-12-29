@@ -58,6 +58,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import fnmatch
+import io
 import json
 import os
 import re
@@ -144,7 +145,10 @@ def rmtree(path: Path) -> None:
         os.chmod(p, stat.S_IWRITE)
         func(p)
     if path.exists():
-        shutil.rmtree(str(path), **({"onexc": clear} if sys.version_info >= (3, 12) else {"onerror": clear}))
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(str(path), onexc=clear)
+        else:
+            shutil.rmtree(str(path), onerror=clear)
 
 
 def remove_quietly(path: Path) -> None:
@@ -186,7 +190,7 @@ def tail(text: str, n: int = 200) -> str:
     return " ".join(text.split())[-n:]
 
 
-def exit_ok(code: int, want: object) -> bool:
+def exit_ok(code: int, want: int | str | None) -> bool:
     return code != 0 if want == "nonzero" else code == int(want if want is not None else 0)
 
 
@@ -485,7 +489,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
+        if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
     opts = build_parser().parse_args(argv)
     root = opts.root.resolve()

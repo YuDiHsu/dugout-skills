@@ -42,8 +42,10 @@ def rmtree(path) -> None:
         _ROOTS.remove(path)
     if not path.exists():
         return
-    options = {"onexc": _clear_readonly} if sys.version_info >= (3, 12) else {"onerror": _clear_readonly}
-    shutil.rmtree(str(path), **options)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(str(path), onexc=_clear_readonly)
+    else:
+        shutil.rmtree(str(path), onerror=_clear_readonly)
 
 
 def new_temp(prefix: str) -> Path:

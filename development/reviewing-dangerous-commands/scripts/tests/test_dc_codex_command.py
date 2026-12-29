@@ -11,12 +11,12 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Callable
 
 from dc_testlib import DEMO, dc, remove_tree
 
@@ -60,7 +60,7 @@ class CommandCase(unittest.TestCase):
         block = cx.settings_block(dc.validate_adapter(DEMO), SKILL_REL)["hooks"]
         self.handlers = {event: block[name][0]["hooks"][0] for event, name in (("pre", "PreToolUse"), ("permission", "PermissionRequest"), ("post", "PostToolUse"), ("prompt", "UserPromptSubmit"))}
 
-    def check_all(self, start: callable) -> None:
+    def check_all(self, start: Callable[..., subprocess.CompletedProcess]) -> None:
         """`start(event, mode, cwd, path)` runs one registered command; the same expectations hold in every shell."""
         ok = start("pre", "ok", self.sub)
         self.assertEqual(ok.returncode, 0, ok.stderr)

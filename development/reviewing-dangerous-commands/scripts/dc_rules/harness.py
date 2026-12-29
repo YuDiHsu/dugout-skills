@@ -341,7 +341,7 @@ def judge_step(judge_call: Callable[..., Any], ad: dict[str, Any], res: dict[str
             else:
                 said_why = visible(" ".join(verdict.reason.split())) if verdict.reason else labels["no_reason"]
                 notes.append(labels["judged"].format(backend=verdict.backend, reason=said_why))
-                asked = dict(zip(JUDGE_IDS, judge_questions(ad)))
+                asked: dict[str, str] = dict(zip(JUDGE_IDS, judge_questions(ad)))
                 notes += [labels["judged_answered"].format(question=asked[q]) for q in yes]
         except Exception:  # noqa: BLE001 - display only: the English reason says the same
             dialog = None
@@ -377,7 +377,9 @@ def explain_fields(explain_call: Callable[..., Any], ad: dict[str, Any], env: di
 def has_handler(hooks: Any, event: str, matcher: Any, handler: dict[str, Any]) -> bool:
     """A hooks object (`{event: [{matcher, hooks: [handler]}]}`) holds, for `event` and `matcher`, a handler with every
     key of `handler` as given; other groups, handlers and keys do not matter."""
-    mine = hooks.get(event) if isinstance(hooks, dict) and isinstance(hooks.get(event), list) else []
+    mine = hooks.get(event) if isinstance(hooks, dict) else None
+    if not isinstance(mine, list):
+        mine = []
     return any(
         isinstance(g, dict) and g.get("matcher") == matcher
         and any(isinstance(h, dict) and all(h.get(k) == v for k, v in handler.items()) for h in (g.get("hooks") or []))

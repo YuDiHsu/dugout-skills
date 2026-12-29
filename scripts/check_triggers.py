@@ -52,6 +52,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import hashlib
+import io
 import json
 import math
 import os
@@ -365,8 +366,9 @@ def ask_models(command: str, prompts: dict[str, str], cache: dict[str, str], job
             for future in concurrent.futures.as_completed(futures):
                 request = futures[future]
                 results[request] = future.result()
-                if results[request][0] is not None:
-                    cache[cache_key(command, prompts[request])] = results[request][0]
+                output = results[request][0]
+                if output is not None:
+                    cache[cache_key(command, prompts[request])] = output
     return results
 
 
@@ -506,7 +508,7 @@ def run_model_mode(opts: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
+        if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0], epilog="Exit status: 0 no misses or --report (model mode: thresholds met), 1 misses, 2 usage or evals error.")
     p.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent, help="repository root (default: the folder above scripts/)")

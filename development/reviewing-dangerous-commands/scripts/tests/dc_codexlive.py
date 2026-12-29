@@ -102,7 +102,9 @@ class Model:
     @staticmethod
     def results(request: dict[str, Any]) -> list[str]:
         """What the model was shown as the result of each tool call so far, as text."""
-        items = request.get("input") if isinstance(request.get("input"), list) else []
+        items = request.get("input")
+        if not isinstance(items, list):
+            items = []
         return [json.dumps(i.get("output"), ensure_ascii=False) for i in items if isinstance(i, dict) and str(i.get("type", "")).endswith("call_output")]
 
     def reply(self, request: dict[str, Any]) -> str:
@@ -175,9 +177,11 @@ class Session:
                                      text=True, encoding="utf-8", errors="replace", **group)
         self.lines: queue.Queue[str] = queue.Queue()
         self.stderr: list[str] = []
+        stdout, stderr = self.proc.stdout, self.proc.stderr
+        assert stdout is not None and stderr is not None
         self.readers = [
-            threading.Thread(target=lambda: [self.lines.put(line) for line in self.proc.stdout], daemon=True),
-            threading.Thread(target=lambda: self.stderr.extend(self.proc.stderr), daemon=True),
+            threading.Thread(target=lambda: [self.lines.put(line) for line in stdout], daemon=True),
+            threading.Thread(target=lambda: self.stderr.extend(stderr), daemon=True),
         ]
         for reader in self.readers:
             reader.start()
@@ -194,6 +198,7 @@ class Session:
         self.thread = started["thread"]["id"]
 
     def send(self, message: dict[str, Any]) -> None:
+        assert self.proc.stdin is not None
         self.proc.stdin.write(json.dumps(message) + "\n")
         self.proc.stdin.flush()
 
@@ -264,6 +269,7 @@ class Session:
             reader.join(timeout=10)
         streams = [self.proc.stdin, *((self.proc.stdout, self.proc.stderr) if not any(r.is_alive() for r in self.readers) else ())]
         for stream in streams:  # a pipe a reader still waits on is left open: closing it would wait too
+            assert stream is not None
             try:
                 stream.close()
             except OSError:

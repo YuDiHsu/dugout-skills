@@ -51,6 +51,7 @@ lock does not record or that needs no generated file).
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -124,8 +125,11 @@ def lock_facts(root: Path, harness: str) -> Tuple[Facts, Optional[str]]:
     record = records.get(harness)
     if not isinstance(record, dict):
         raise UsageError(f"the lock records {', '.join(sorted(records))} but not {harness!r}; pin with install.py project --agent {harness} (the harness is declared by being a target)")
-    ins = record.get("instructions") if isinstance(record.get("instructions"), dict) else {}
-    syntax = (ins.get("import") or {}).get("syntax") if isinstance(ins.get("import"), dict) else None
+    ins = record.get("instructions")
+    if not isinstance(ins, dict):
+        ins = {}
+    imp = ins.get("import")
+    syntax = imp.get("syntax") if isinstance(imp, dict) else None
     if ins.get("generate") != "import-only":
         raise UsageError(f"harness {harness!r} needs no generated instruction file (its facts say generate: {ins.get('generate')!r})")
     file = ins.get("file")
@@ -287,7 +291,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
+        if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
     args = build_parser().parse_args(argv)
     try:

@@ -879,7 +879,10 @@ class Analyzer:
         other = self.imported_from(name, scope)
         if other is None:
             return None
-        orig = self.modules[scope.file or ""].imports[name][2]  # type: ignore[union-attr]
+        fi = self.modules[scope.file or ""]
+        assert fi is not None  # imported_from returns None for a file that is not read
+        orig = fi.imports[name][2]
+        assert orig is not None  # imported_from returns None without an original name
         return self.ev(ast.Name(id=orig, ctx=ast.Load()), other.module_scope, depth + 1)
 
     def ev_call(self, e: ast.Call, scope: Scope, depth: int) -> Optional[Set[str]]:
@@ -1028,7 +1031,7 @@ class Analyzer:
                 hs.add(params[i + offset], a, scope, (0, 0), "assign")
                 bound.add(params[i + offset])
             for k in call.keywords:
-                if k.arg in params:
+                if k.arg is not None and k.arg in params:
                     hs.add(k.arg, k.value, scope, (0, 0), "assign")
                     bound.add(k.arg)
             defaults = d.args.defaults  # type: ignore[attr-defined]
@@ -1571,11 +1574,14 @@ class Analyzer:
                         targets.append(item.optional_vars)
                         value = c
             elif isinstance(n, ast.Assign):
-                targets, value = list(n.targets), n.value
+                targets.extend(n.targets)
+                value = n.value
             elif isinstance(n, (ast.AnnAssign, ast.NamedExpr)) and n.value is not None:
-                targets, value = [n.target], n.value
+                targets.append(n.target)
+                value = n.value
             elif isinstance(n, (ast.For, ast.AsyncFor)):
-                targets, value = [n.target], n.iter
+                targets.append(n.target)
+                value = n.iter
             if value is not None and root_name(value) in fixtures:
                 fixtures |= {x.id for t in targets for x in ast.walk(t) if isinstance(x, ast.Name)}
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and root_name(n.func.value) in fixtures:

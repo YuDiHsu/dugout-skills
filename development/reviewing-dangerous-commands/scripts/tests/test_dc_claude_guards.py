@@ -70,8 +70,8 @@ class PinnedFolderTests(HookCase):
 
 
 class ShellCommandTests(HookCase):
-    def ask(self, cmd: str, **kw: object) -> None:
-        decision, reason = self.decision(self.pre(cmd, **kw))
+    def ask(self, cmd: str, env: dict[str, str] | None = None, mode: str = "default", tool: str = "Bash") -> None:
+        decision, reason = self.decision(self.pre(cmd, env, mode=mode, tool=tool))
         self.assertEqual(decision, "ask", cmd)
         self.assertIn("how commands are reviewed", reason, cmd)
 
@@ -107,7 +107,9 @@ class ShellCommandTests(HookCase):
 
     def test_where_nobody_can_be_asked_such_a_command_is_a_pending_deny(self) -> None:
         for kw in ({"mode": "bypassPermissions"}, {"mode": "dontAsk"}, {"env": {"DANGER_REVIEW_HEADLESS": "pending"}}):
-            decision, reason = self.decision(self.pre(f"rm -f {SETTINGS}", kw.get("env"), mode=kw.get("mode", "default")))
+            env, mode = kw.get("env"), kw.get("mode", "default")
+            assert not isinstance(env, str) and isinstance(mode, str)
+            decision, reason = self.decision(self.pre(f"rm -f {SETTINGS}", env, mode=mode))
             self.assertEqual(decision, "deny", kw)
             self.assertIn("pending, not refused", reason)
 

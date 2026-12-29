@@ -48,6 +48,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import hashlib
+import io
 import json
 import os
 import re
@@ -55,6 +56,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 REPO = Path(__file__).resolve().parent.parent
 NON_CATEGORY = {"scripts"}
@@ -121,7 +123,7 @@ def select(skills: list[Skill], tokens: list[str] | None) -> list[Skill]:
     return [chosen[n] for n in sorted(chosen)]
 
 
-def fail(message: str, code: int = 2) -> None:
+def fail(message: str, code: int = 2) -> NoReturn:
     print(f"error: {message}", file=sys.stderr)
     sys.exit(code)
 
@@ -433,6 +435,7 @@ def registry() -> dict:
         problems = check_registry(data)
         if problems:
             fail(f"{REGISTRY} is invalid:\n  " + "\n  ".join(problems))
+        assert isinstance(data, dict)  # check_registry reports anything else
         _registry_cache.clear()
         _registry_cache[key] = {
             "version": data["version"],
@@ -972,11 +975,12 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
     claimed: dict[str, str] = {}  # vendored file (case folded where the system folds it) -> the skill that owns it
     for name, entry in lock.get("skills", {}).items():
         try:
-            known = locked_vendor(project, entry) if pinned else None
+            known = locked_vendor(project, entry) if project is not None else None
         except ValueError:
             continue  # reported for that skill when it is planned
-        for fname in known[2] if known else ():
-            claimed[os.path.normcase(f"{known[0]}/{fname}")] = name
+        if known:
+            for fname in known[2]:
+                claimed[os.path.normcase(f"{known[0]}/{fname}")] = name
 
     plans: list[SkillPlan] = []
     for s in skills:
@@ -1008,7 +1012,7 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
             else:
                 act = "install"
             sp.acts.append((agent, folder, act))
-        if pinned and not sp.conflict:
+        if project is not None and not sp.conflict:
             sp.vendor = plan_vendor(s, project, wanted.get(s.name), lock, claimed, adopt, args.force)
             if sp.vendor is not None:
                 sp.problems += sp.vendor.problems
@@ -1029,8 +1033,9 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
         vp = sp.vendor
         if vp is not None and vp.skipped:
             say(f"{prefix}vendor", vp.skipped)
-        for op, name, _src, detail in (vp.ops if vp is not None and not sp.conflict else []):  # a skill in conflict does none of them
-            say(f"{prefix}vendor {op}", f"{vp.dest}/{name}" + (f"  ({detail})" if detail else ""))
+        if vp is not None and not sp.conflict:  # a skill in conflict does none of them
+            for op, name, _src, detail in vp.ops:
+                say(f"{prefix}vendor {op}", f"{vp.dest}/{name}" + (f"  ({detail})" if detail else ""))
     for sp in plans:
         for problem in sp.problems:
             print(f"error: {'vendor: ' if sp.vendor is not None and problem in sp.vendor.problems else ''}{problem}", file=sys.stderr)
@@ -1075,7 +1080,7 @@ def cmd_install(args: argparse.Namespace, mode: str) -> int:
     else:
         say("dry-run lock", f"would write {lock_path} (source {info['source']}, commit {info['commit']})")
 
-    if pinned and args.scaffold_adapters:
+    if project is not None and args.scaffold_adapters:
         scaffold(project, [sp.skill for sp in plans if not sp.conflict], args.dry_run)
     if pinned and not args.dry_run:
         print("\nNext: register each skill in the nearest AGENTS.md covering the paths it acts on (root only for repository-wide skills) and fill its adapter (see INSTALL.md, step 'Adapters').")
@@ -1435,7 +1440,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
+        if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
     args = build_parser().parse_args()
     return args.func(args)

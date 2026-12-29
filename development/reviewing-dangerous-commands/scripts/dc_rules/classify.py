@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.abc
 import importlib.util
 import json
 import os
@@ -44,7 +45,7 @@ def load_hook(path: Path) -> ModuleType:
         return cached[1]
     name = "danger_review_hook_" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
     spec = importlib.util.spec_from_file_location(name, resolved)
-    if spec is None or spec.loader is None:
+    if spec is None or not isinstance(spec.loader, importlib.abc.InspectLoader):
         raise ImportError(f"cannot load the project hook {resolved}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module  # dataclasses and pickle look a module up by name
