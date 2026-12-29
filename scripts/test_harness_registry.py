@@ -59,6 +59,7 @@ class Tools(unittest.TestCase):
             write(self.repo / "cat" / name / "scripts" / "tool.py", f"NAME = {name!r}\n")
         (self.repo / "scripts").mkdir()
         shutil.copyfile(HERE / "install.py", self.repo / "scripts" / "install.py")
+        shutil.copytree(HERE / "installer", self.repo / "scripts" / "installer", ignore=shutil.ignore_patterns("__pycache__"))
         self.registry = json.loads((HERE / "harnesses.json").read_text(encoding="utf-8"))
 
     def save_registry(self) -> None:

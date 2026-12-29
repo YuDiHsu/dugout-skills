@@ -198,6 +198,7 @@ class EndToEnd(unittest.TestCase):
         (self.root / "scripts").mkdir(parents=True)
         for name in ("install.py", "harnesses.json"):  # the installer and the harness registry it reads
             shutil.copyfile(str(HERE / name), str(self.root / "scripts" / name))
+        shutil.copytree(str(HERE / "installer"), str(self.root / "scripts" / "installer"), ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copyfile(str(REPO / "PRINCIPLES.md"), str(self.root / "PRINCIPLES.md"))
         write(self.root / "category" / "demo" / "SKILL.md", SKILL_MD)
         task = self.root / "scripts" / "task-evals" / "demo" / "answer"
