@@ -4,27 +4,8 @@ Background: [Architecture Decision Records](https://martinfowler.com/bliki/Archi
 
 ## File
 - Name: `<PREFIX><digits>-<slug>.md`, for example `ADR012-short-slug.md`. The id is permanent; the slug may be any lowercase ASCII words.
-- Front matter then H1 then three sections.
+- Front matter then H1 then three sections. Shape: `assets/decision-template.md`.
 
-```markdown
----
-id: ADR012
-title: Short name
-status: accepted
-decided: 2000-01-31
-source: where the owner said it
-amends: []
-amended-by: []
-supersedes: []
-superseded-by: []
-related: []
-affects: [path/to/file.md]
----
-# ADR012: Short name
-## Decision
-## Consequences
-## Confirmation
-```
 The adapter may add fields (a round number, a source reference) and rename the three sections; pass the names to the script with `--fields` and `--sections`.
 
 ## Statuses and moves
@@ -41,11 +22,6 @@ The adapter may add fields (a round number, a source reference) and rename the t
 - `related`: a plain pointer; may be added to an accepted record at any time.
 - Links are two-way and the script fails if one side is missing.
 - `affects` lists the files or globs the decision changed or constrains; they must exist.
-
-## Writing the three sections
-- Decision: the owner's meaning in one or two sentences, in the owner's terms.
-- Consequences: what changes in the documents, data and rules, and what is now ruled out. Link, do not copy.
-- Confirmation: how a reader checks it holds: a test, a lint rule, a document section, or "owner confirmed in conversation".
 
 ## Open questions
 Unanswered questions live in the adapter's open-questions file, one per id that is never reused. When the owner answers, write the record, update the files, delete the question, and mention the question id in the record's `source`.

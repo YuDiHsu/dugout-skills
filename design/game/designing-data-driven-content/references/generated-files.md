@@ -15,10 +15,8 @@
 - When the generator needs the engine (reference setups, bosses), it lives with the engine; the adapter names the command.
 
 ## Workflow after a data change
-1. Run the narrow checks.
-2. Run the generators the adapter lists, in the listed order (tables before catalogues if catalogues read tables).
-3. Run the freshness check and the full check.
-4. Commit sources and generated files together so a reader never sees one without the other.
+- Run generators in the adapter's order (tables before catalogues that read them).
+- Commit sources and generated files together.
 
 ## Retiring content descriptions
 Content listings that used to be hand-written documents are candidates for retirement: once the content is complete as data, the generated catalogue replaces the document and the document is deleted (history stays in version control).

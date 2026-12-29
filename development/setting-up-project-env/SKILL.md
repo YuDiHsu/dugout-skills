@@ -40,7 +40,6 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 - Test every hook in both directions before relying on it (one passing and one failing case each); report the cases.
 
 ## 5. Hygiene files
-- `.gitignore` for environments, caches, editor files and the environment file.
 - The environment file holds real secrets and is never committed or printed; an example file lists every variable with empty secret values.
 - A changelog in Keep a Changelog format in the user's language; an entry with each change.
 

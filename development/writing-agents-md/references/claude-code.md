@@ -30,7 +30,7 @@ Two consequences. A `CLAUDE.local.md` that one developer adds for private notes 
 - Size: the Claude Code documentation targets under 200 lines per `CLAUDE.md` (the cap is in the harness facts of the lock), and an import does not reduce the context cost, because the imported file loads with the importer. The import-only file adds no content of its own, so keep holding the cap on `AGENTS.md` with `check_instructions_size.py`; a hand-written `CLAUDE.md` with Claude-specific lines is small by the same rule.
 
 ## Path-scoped rules
-Claude Code's form is `.claude/rules/<name>.md` with a `paths` list of globs in YAML front matter; `paths` is the only field it reads, so `description`, `globs` or `alwaysApply` of another harness are ignored without an error. The rule loads when Claude reads, writes or edits a matching file. A rule file without `paths` loads at launch like `.claude/CLAUDE.md`. Rules do not count as a `CLAUDE.md` for the AGENTS.md check above.
+Claude Code's form is `.claude/rules/<name>.md` with a `paths` list of globs in YAML front matter (`"src/api/**/*.ts"`, brace expansion allowed); `paths` is the only field it reads, so `description`, `globs` or `alwaysApply` of another harness are ignored without an error. The rule loads when Claude reads, writes or edits a matching file. A rule file without `paths` loads at launch like `.claude/CLAUDE.md`. Rules do not count as a `CLAUDE.md` for the AGENTS.md check above.
 
 ## What stays outside this file's reach
-Instruction files and rules are context, not enforcement. Blocking an action whatever the model decides is a `PreToolUse` hook; the danger-review automation of `reviewing-dangerous-commands` targets omp only.
+Instruction files and rules are context, not enforcement. Blocking an action whatever the model decides is a `PreToolUse` hook; the danger review of `reviewing-dangerous-commands` ships one for Claude Code, and also covers omp and the Codex CLI.

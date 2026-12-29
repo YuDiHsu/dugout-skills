@@ -37,8 +37,3 @@ Not observable: "feels balanced", "mostly finished".
 
 ## Owner-decision rows
 One row per open choice: what is needed, the default currently in use, the source (document section or report). Cross-check the rows against the documents they come from whenever those change. Never keep a decided row.
-
-## Do not
-- Copy numbers: link the document, report or log that owns them.
-- Keep finished items "for reference": the changelog is the record.
-- Add dates: order is the priority signal.

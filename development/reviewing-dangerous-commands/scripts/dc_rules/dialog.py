@@ -5,7 +5,12 @@ Fixed texts are interface labels only, one file per language in `texts/` (the an
 they never come from a model). The reasons are the reviewer's own English ones; an explanation in the owner's
 language is written by a model at dialog time (explain.py). Everything quoted from the call is made harmless first
 (`visible`): it cannot imitate a line of the dialog or hide characters. Every quoted part is held to a number of rows,
-so a long call cannot push the findings out of view. Part of the classifier in danger_classify.py."""
+so a long call cannot push the findings out of view. Part of the classifier in danger_classify.py.
+
+Order: the title, the model's explanation when there is one, every rule with its reasons, `use` and objects, the
+triggering lines with number and total, the call, the title once more. Every finding is listed, so no one line reads
+as the only risk. What is cut is counted. A triggering line beyond CALL_ROWS is still listed with the triggering
+lines, and when only some findings have a proven line the dialog says so."""
 
 from __future__ import annotations
 

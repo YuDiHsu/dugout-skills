@@ -7,10 +7,11 @@ Register it in `.claude/settings.json` (the entry is in `assets/claude-hook/sett
 explains it) for two events, both running this script with the same arguments:
 
   SessionStart  remembers the repository HEAD of the session and a snapshot of the uncommitted paths with a content
-                identity each (`docs_impact.py snapshot`); the project and the event's `session_id` name the state. A
-                `resume` or `compact` start keeps both already remembered; `startup`, `clear` and `fork` remember the
-                current ones.
-  Stop          runs `docs_impact.py --map <MAP> --root <cwd> session [--base <HEAD at start>] [--snapshot -]` (the
+                identity each (`docs_impact.py snapshot`), so a session that edits nothing gets no reminder in a tree
+                that was already dirty; the project and the event's `session_id` name the state. A `resume` or
+                `compact` start keeps both already remembered; `startup`, `clear` and `fork` remember the current ones.
+  Stop          (main agent only; a user interrupt fires `Interrupt` instead)
+                runs `docs_impact.py --map <MAP> --root <cwd> session [--base <HEAD at start>] [--snapshot -]` (the
                 snapshot on stdin), so the list covers only what this session changed: a path that was uncommitted at
                 the start and has the same content is left out, even if it was committed meanwhile. Known limit: a file
                 that was clean at the start and that another agent edits in the same working tree during the session is
@@ -18,7 +19,9 @@ explains it) for two events, both running this script with the same arguments:
                 uncommitted counts. Exit status 1 means
                 rules are unmet: the hook prints `{"hookSpecificOutput": {"hookEventName": "Stop", "additionalContext":
                 <list>}}` and exits 0, so Claude Code lets Claude continue with the list as feedback (it names the skill
-                for each document); it never blocks the stop with an error. A change the agent decides needs no
+                for each document); it never blocks the stop with an error (`decision: "block"` and exit 2 are the
+                documented way to prevent stopping; a reminder needs only the feedback). Claude Code itself ends a turn
+                after 8 consecutive stop-hook continuations. A change the agent decides needs no
                 document is explained in its final reply, and the same list is not sent twice in one session.
                 Without a remembered HEAD (SessionStart not registered, or its state gone) the check starts at the merge
                 base with the map's base branch.
@@ -30,9 +33,10 @@ the stderr of a hook that exits 0; it is readable in the debug log): the reminde
 gate.
 
 State is one small JSON file per project and session, named by a hash of both. It lives in the event's own
-`scratchpad_dir` (a documented common input field: the session's scratch folder, under `docs-impact/`) when the event
-has one, else in a per-user folder of the system temporary folder (`docs-impact-claude-<uid>`, created with mode 0o700
-and refused unless it is a real folder owned by the user and closed to others; files there are pruned after 14 days).
+`scratchpad_dir` (a documented common input field from Claude Code v2.1.257: the session's scratch folder, under
+`docs-impact/`) when the event has one, else in a per-user folder of the system temporary folder
+(`docs-impact-claude-<uid>`, created with mode 0o700 and refused unless it is a real folder owned by the user and
+closed to others; files there are pruned after 14 days).
 A file is written to a temporary name and renamed over the state file (`os.replace`), and a state file that is a link
 is ignored, so nobody can redirect the write. When the state cannot be saved, a `Stop` that Claude Code already reports
 as continuing (`stop_hook_active`) prints nothing, so the list is never sent twice in a row.

@@ -5,7 +5,7 @@ description: "<What the skill does, starting with a verb>. Use when <situations,
 
 # <Title>
 
-<One or two lines: what this procedure achieves and why it is a skill.>
+<One or two lines: what this achieves and what an agent gets wrong without it.>
 
 Principles relied on: <link to references/PRINCIPLES.md, written as a Markdown link> §<n.n>, §<n.n>.
 
@@ -13,10 +13,14 @@ Principles relied on: <link to references/PRINCIPLES.md, written as a Markdown l
 First read the adapter (default `.agents/adapters/<name>/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. If an item is missing, discover it from the repository; if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
-- <project fact the steps read>
+- <project fact this skill reads>
 
-## Steps
-1. <Action>. Success: <observable result>.
+## Results
+<Number these only when the order matters.>
+- <What must be true when done>. Check: <how to see it>.
+
+## What is easy to miss
+- <The check, risk or later step an agent skips, and what happens then.>
 
 ## Rules
 - <Boundary, with scope and reason.>

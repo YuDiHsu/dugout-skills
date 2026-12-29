@@ -30,9 +30,7 @@ Example: `assets/sourcing-flag-entry.md`.
 - When a flagged line is removed, close its entry; do not delete the history of the decision.
 
 ## Neutral addressing
-- Player-facing titles name a function or identity (a craft, a duty, a place in the world), not a body, age or family role.
-- Where the language marks gender in second-person forms or nouns, use the neutral form the adapter lists, or a role noun.
-- Do not use a gender-marked character to stand for a profession.
+Do not use a gender-marked character to stand for a profession, or a family role as a player title.
 
 ## Titles and names borrowed from real traditions
 Prefer invented names built from the lore's own vocabulary. If a real term is used, it is flagged and its source recorded.

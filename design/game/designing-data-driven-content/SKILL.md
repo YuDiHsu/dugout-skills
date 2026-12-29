@@ -10,7 +10,7 @@ Rules live in documents, content lives in data, numbers come from an engine. A c
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §1.2, §1.6, §1.9, §4.3, §3.2.
 
 ## Project adapter
-First read the adapter (default `.agents/adapters/designing-data-driven-content/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. The adapter supplies the items under "Needs from the adapter". If an item is missing, discover it from the repository (manifests, scripts, existing docs); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
+First read the adapter (default `.agents/adapters/designing-data-driven-content/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. If an item is missing, discover it from the repository (manifests, scripts, existing docs); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
 - The order of authority between decisions, rule documents, data, code, derived and generated files.
@@ -31,19 +31,18 @@ Full routing, with examples: [references/layers.md](references/layers.md).
 - Formula: the registry entry first (id, expression, parameters, rounding, source section), then the single implementation. Never keep a second copy of a formula.
 
 ## Workflow
-1. Read the rule sections and the data the change touches. Use a code-index or search tool before opening files.
-2. Make the change in the layer above; keep generated files out of your hands.
-3. Run the adapter's checks, narrow first. A change to data or the engine needs the full set, because derived outputs depend on all data.
-4. If numbers moved, follow the balance skill before accepting them.
-5. Regenerate catalogues and tables; confirm the freshness check passes.
-6. Update every document that quotes the changed rule; search for terms the change made obsolete and remove them. Deleted content belongs in version control, not in "formerly" notes.
-7. Add the changelog entry if the project keeps one.
+1. Make the change in the layer above; keep generated files out of your hands.
+2. Run the adapter's checks, narrow first. A change to data or the engine needs the full set, because derived outputs depend on all data.
+3. If numbers moved, follow the balance skill before accepting them.
+4. Regenerate catalogues and tables; confirm the freshness check passes.
+5. Update every document that quotes the changed rule; search for terms the change made obsolete and remove them. Deleted content belongs in version control, not in "formerly" notes.
+6. Add the changelog entry if the project keeps one.
 
 ## Schema and validation
 Data is only as good as its schema. Every field has a type, a range and a meaning in a rule document; the validator enforces counts, references between files, number grids, budgets and text rules so reviewers do not have to. Add a rule to the validator when a mistake has happened twice. Detail: [references/schema-and-validation.md](references/schema-and-validation.md).
 
 ## Generated catalogues
-Lists of content (a catalogue of items, a table of values) are generated from data, carry a banner and a data hash, and are checked for freshness. Edit the data and regenerate; never patch the output. See [references/generated-files.md](references/generated-files.md).
+How catalogues are generated and checked: [references/generated-files.md](references/generated-files.md).
 
 ## Do not
 - Hand-edit a generated file or a generated block inside a hand-written file.

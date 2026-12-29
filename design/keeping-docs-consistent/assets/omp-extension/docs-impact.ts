@@ -4,12 +4,15 @@
 // comes from scripts/docs_impact.py, which reads the project's map (see the skill's "Docs impact" section).
 //
 // session_start  remembers the repository HEAD of this session and a snapshot of the uncommitted paths with a content
-//                identity each (`docs_impact.py snapshot`), once; a new session after /new or a switch remembers its own.
-// session_stop   runs `docs_impact.py --map <MAP> session --base <HEAD at start> --snapshot -` with the snapshot on
+//                identity each (`docs_impact.py snapshot`), once; a new session after /new or a switch remembers its own
+//                and forgets the list already sent. The snapshot stays in memory, so no temporary file is written.
+// session_stop   (main session only, before the agent settles)
+//                runs `docs_impact.py --map <MAP> session --base <HEAD at start> --snapshot -` with the snapshot on
 //                stdin, so only what this session changed counts: a path that was uncommitted at the start and has the
 //                same content is left out, even if it was committed meanwhile. Known limit: a file that was clean at
 //                the start and that another agent edits in the same working tree is still counted. When the snapshot
-//                could not be taken, the old behaviour applies (every uncommitted change counts) and one line is
+//                could not be taken (for example a pinned script that predates the `snapshot` mode), the old
+//                behaviour applies (every uncommitted change counts) and one line is
 //                logged. Exit 1 means rules are unmet: the
 //                handler asks the agent to continue ({ continue: true, additionalContext }) with the list, naming the
 //                skill for each document. It never blocks: a change the agent decides needs no document is

@@ -31,8 +31,6 @@ Hooks run only where they are installed and can be skipped by the person committ
 | a `--select-command` that prints nothing and exits 0 | `selected` with no test, nothing runs |
 | a `--select-command` and a passed tree, or a slow-path change | `passed`, `full`; the command is not asked |
 | a `--select-command` and only documentation changed | the command decides: `selected` with its paths, or with none when the map says nothing reads the document |
-| a `--select-command` that prints a warning line, an unknown path, a line starting with `-`, bytes that are not UTF-8, or `ALL` followed by lines | `full` |
-| a `--select-command` that hangs with a child holding the pipes | `full` after `--select-timeout`, the child killed |
 | a `--after-full-pass` command | runs only after a `full` path whose test command exited 0; a failing or missing command is reported and does not block the push |
 | a push to a ref listed in `--full-refs` (`refs/heads/main`; the ref comes from `$PRE_COMMIT_REMOTE_BRANCH` or `--remote-ref`) | `full`, whatever changed, with or without a selector; `passed` when the tree already passed |
 | a zero or missing ref, an unknown commit, a folder that is not a repository, git not found | `full` |
@@ -52,4 +50,3 @@ Also prove the recorder: a whole-suite run that passes with nothing skipped reco
 | the hook fails, or changes a file (even when it exits 0) | the commit fails, the shared tree, index and HEAD are unchanged, a patch and the apply command are printed, no snapshot is left |
 | the commit uses a temporary `GIT_INDEX_FILE` | the hook sees that index's content |
 | clean tree | the backed-up pre-commit hook (or `pre-commit run`) runs in the shared tree and its exit code decides |
-| `install` twice, `uninstall`, a foreign hook, `core.hooksPath`, a linked worktree | the original hook is restored byte for byte; a foreign hook is refused; the hook lands where git looks for it |

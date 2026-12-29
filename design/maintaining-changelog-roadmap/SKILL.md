@@ -10,7 +10,7 @@ The changelog records what changed; the roadmap records what is left and in what
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §1.3, §4.1, §4.2, §3.2.
 
 ## Project adapter
-First read the adapter (default `.agents/adapters/maintaining-changelog-roadmap/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. The adapter supplies the items under "Needs from the adapter". If an item is missing, discover it from the repository (manifests, scripts, existing files); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
+First read the adapter (default `.agents/adapters/maintaining-changelog-roadmap/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. If an item is missing, discover it from the repository (manifests, scripts, existing files); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
 - Paths of the changelog and the roadmap, and the link-reference base URL.
@@ -41,7 +41,7 @@ Added: new capability or document. Changed: existing behaviour or rule differs. 
 1. Choose the version (next section). A project without releases starts at 0.1.0.
 2. Insert `## [x.y.z] - YYYY-MM-DD` directly under an empty `## [Unreleased]` and move the sections under it.
 3. Update the link references: `[Unreleased]` compares the new tag with the branch head; each release links its compare or tag URL.
-4. Run the lint, tag the commit that holds the cut, commit.
+4. Run the lint, commit the cut, then tag that commit.
 5. When the project is hosted on a platform with releases (GitHub, Gitea, GitLab), publish a release for the tag with that version's changelog section as notes; the adapter names the command.
 6. A wrong release is never deleted or rewritten: mark its heading `[YANKED]` and say what to use instead in an entry of the next release.
 

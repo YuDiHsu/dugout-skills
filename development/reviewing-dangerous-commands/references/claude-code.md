@@ -83,15 +83,7 @@ The hook still writes grants, state, queue and log in the project's `.omp/` fold
 | Reviewed tools | `bash`, `eval`; file tools for the guard files | `Bash`, `PowerShell`, a skill's injected commands; file tools for the guard files; Claude Code's own rules and modes apply to every tool |
 
 ## Checked on a live Claude Code
-Claude Code 2.1.353, Windows, 2026-12-21.
-- The hook runs in `claude -p` (this version does not default `-p` to bare): `block` is refused and Claude reads the reason with Claude Code's prefix `PreToolUse:Bash hook error: danger-review: refused. ...`; an `ask` is not run even with `--allowedTools Bash`; an allowed command runs.
-- `DANGER_REVIEW_HEADLESS=pending` denies as pending and queues (`Queued as #N`); `defer` ends the run with `stop_reason: tool_deferred`, and `--resume` with `DANGER_REVIEW_APPROVE=<hash prefix>` runs the call; `tool_use_id` is the same before and after the resume.
-- Judge `claude-cli`: `--max-turns 1` with `--json-schema` returns the answer (`judge-verdict`), `claude.exe` on PATH starts from the hook, one judged call took about 7 s.
-- Interactive `ask`: the prompt waited more than 3 minutes without timing out and offered only Yes and No (no "don't ask again"). After No, Claude Code stops the turn ("Did not run 1 call ... Interrupted · What should Claude do instead?"), so Claude does not act on the refusal in that turn. After Yes the call ran and the log has `owner-decision` allowed.
-- `bypassPermissions` mode with `claude_code.ask_in_bypass` true: the hook's `ask` still prompted. The default stays false; set it true for a version you checked.
-- Hook start-up with `py -3`: about 200 ms per call (median of 7, run outside Claude Code).
-- The explanation (Claude Code 2.1.358, Windows, 2026-12-24, interactive session in a pseudo terminal, `claude-cli`, `zh-TW`): an `ask` of a project rule opened the permission prompt with the title, the labelled `┊` gist, then the first rule, its reason and the head of its objects above the fold (`… (+23 more lines)`); log `explain` `ok`; the `UserPromptSubmit` note was in the state file. Not seen: what lies under the fold, a broken reviewer's second call on a live session, and the explanation through the `api` backend against the real API.
-- `ANTHROPIC_API_KEY` reaches hook processes (Claude Code 2.1.353, Windows, 2026-12-21): with the variable set to a fake 26-character value, a `SessionStart` and a `UserPromptSubmit` hook saw it (present, length 26); a control run without it saw it absent. Claude Code itself then failed with `Invalid API key`, because it prefers the key to the claude.ai login. A `PreToolUse` hook was not observed (it needs a model reply); that it gets the same environment is an inference. Whether the `api` judge succeeds with a real key is not verified.
+Checked on Claude Code 2.1.353 and 2.1.358, Windows. Not seen there: what lies under the fold of a long prompt, a broken reviewer's second call, the `api` backend with a real key (judge and explanation), and `ANTHROPIC_API_KEY` in a `PreToolUse` hook (it reached `SessionStart` and `UserPromptSubmit` hooks).
 
 ## Not verified
 1. Whether managed hooks run inside a `--bare` or `--safe-mode` nested session. This needs an administrator.

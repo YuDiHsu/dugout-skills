@@ -23,13 +23,4 @@
 - Proving an existing suite: record the serial run's passed and skipped counts, run at least three times with `-n auto` and shuffling, compare the counts each time, repeat a failing order with its seed, fix the test (not the order), then add `-n auto` to the pytest options. Keep the shuffle plugin only if the project wants every run shuffled.
 
 ## Other ecosystems
-The recorder is for pytest. Other runners need their own recorder; the selector reads any store of the same shape (`version`, `fingerprint`, `tests` with `file`, `outcome`, `deps`, `dirs`, `watches`), so one could be written for another runner. These tools solve the same job in their own ways (facts from their documentation):
-
-| Tool | What it does for the same job |
-| :--- | :--- |
-| Bazel | Tests are targets with declared dependencies; `bazel query` `rdeps(universe, targets)` gives the reverse dependencies of changed targets within a universe, and the query result can over-approximate. |
-| Pants | `--changed-since=<ref>` finds changed files from git; `--changed-dependents=transitive` adds every target that depends on them. A change in a lock file counts as a change to all users of any dependency in it. |
-| Nx | `nx affected -t test` selects tasks whose declared inputs include a changed file; inputs must be declared or the task is missed; a lock-file change affects every task by default. |
-| Jest | `jest --findRelatedTests <files>` runs tests related to given source files; `--changedSince` and `--onlyChanged` run tests related to changes. |
-| Go | `go list -deps` lists the dependencies of packages; `go test` replays a cached successful package result for the same test binary and cacheable flags. |
-| pytest-testmon | Records Python dependencies per test; does not track static files or network services ([model.md](model.md)). |
+The recorder is for pytest. Other runners need their own recorder; the selector reads any store of the same shape (`version`, `fingerprint`, `tests` with `file`, `outcome`, `deps`, `dirs`, `watches`), so one could be written for another runner. Bazel, Pants, Nx, Jest and Go have their own selection; use it there.

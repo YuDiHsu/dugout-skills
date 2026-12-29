@@ -2,14 +2,7 @@
 
 This file is the decision aid. Writing or trimming the file belongs to the `writing-agents-md` skill (activate it for the writing); do not duplicate its guidance and do not generate instruction files from this skill.
 
-## The four conditions
-Add a folder-level AGENTS.md only if every one is true:
-1. The rule depends on the path (it is true here and not elsewhere).
-2. The agent cannot infer it from the folder's files, the tests or the tool messages.
-3. No lint, test or hook can enforce it. If one can, write that check instead: enforcement beats instruction.
-4. It is short and stays true for a long time.
-
-Never qualifies: folder indexes, overviews, summaries of documents, lists of file names, status, or anything the folder's README already says.
+The conditions are in SKILL.md, Folder-level AGENTS.md.
 
 ## Why so strict
 - Evidence: Gloaguen et al., [Evaluating AGENTS.md](https://arxiv.org/html/2602.11988): model-generated context files did not improve task success and raised cost by about a fifth; human-written files helped only slightly while adding steps; agents followed the instructions, but repository overviews did not help them find files; only conventions and requirements not stated elsewhere were useful. Measure before keeping a file.
