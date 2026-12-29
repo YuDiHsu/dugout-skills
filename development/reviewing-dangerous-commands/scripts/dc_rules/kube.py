@@ -76,6 +76,7 @@ class KubeArgs:
         self.output: str | None = None
         self.template = False
         self.dry_run = False
+        self.local = False
         self.pos: list[str] = []
 
 
@@ -108,6 +109,8 @@ def parse_kube(args: list[str]) -> KubeArgs:
             a.template, i = True, i + (1 if eq else 2)
         elif name == "--dry-run":
             a.dry_run, i = (not eq or val.lower() in DRY_RUN_VALUES), i + 1
+        elif t == "--local":  # not when it may be the value of the flag before it
+            a.local, i = i > 0 and not args[i - 1].startswith("-"), i + 1
         elif name in KUBE_VALUE_FLAGS:
             i += 1 if eq else 2
         elif t.startswith("-") and len(t) > 1:
@@ -115,6 +118,8 @@ def parse_kube(args: list[str]) -> KubeArgs:
         else:
             a.pos.append(t)
             i += 1
+    if a.local and a.pos[:1] and a.pos[0] in ("patch", "set", "label", "annotate") and not any(x.startswith("#") for x in args):
+        a.dry_run = True  # these work on the given file and never contact the cluster
     return a
 
 

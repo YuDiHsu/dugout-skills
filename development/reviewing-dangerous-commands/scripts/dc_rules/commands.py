@@ -516,10 +516,10 @@ def _starts_own_script(words: list[str], folder: str) -> bool:
     return False
 
 
-def _code_starts_own_script(source: str) -> bool:
+def _code_starts_own_script(source: str, whole: str = "") -> bool:
     """Code the reviewer has no view of that names a hook script and can start a program, or that gives the classifier
-    a subcommand not in READ_COMMANDS."""
-    if not _SINK_RE.search(source):
+    a subcommand not in READ_COMMANDS. whole: the text source was taken from, where the start of a program may be."""
+    if not _SINK_RE.search(whole or source):
         return False
     if _NAME_RE.search(source):
         return True
@@ -546,4 +546,4 @@ def forges_approval(tool: str, text: str, folder: Path, language: str | None = N
     else:
         reading = read(text)
         code = []
-    return any(_starts_own_script(c.words, str(folder)) for c in reading.commands) or any(_code_starts_own_script(c) for c in (*reading.code, *code))
+    return any(_starts_own_script(c.words, str(folder)) for c in reading.commands) or any(_code_starts_own_script(c) for c in reading.code) or any(_code_starts_own_script(c, text) for c in code)

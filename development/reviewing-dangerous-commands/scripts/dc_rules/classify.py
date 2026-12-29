@@ -146,7 +146,7 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
                 seg_findings += fs(words, ad, root, cwd, links, hidden)
                 seg_findings += sql(s, code, ad)
                 seg_findings += storage(s, toks, ad)
-                seg_findings += kafka(s, ad)
+                seg_findings += kafka(s, ad, python=not split)
                 seg_findings += qdrant(s, ad)
                 if code:
                     seg_findings += code_rmtree(s, ad, root, links, start)

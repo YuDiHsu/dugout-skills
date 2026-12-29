@@ -29,8 +29,8 @@ Decisions; the most severe one found anywhere in the text wins:
          omp extension as its own child process, Claude Code and Codex as their hooks)
 
 Code cells (language not js) and heredoc bodies fed to a Python interpreter are read as a Python syntax
-tree (`python_view`): only command sinks (subprocess, os.system, ...) and calls that carry string
-literals are reviewed; strings that are plain data (assignments, str.replace, print) are not.
+tree (`python_view`): only command sinks (subprocess, os.system, ...) and calls that carry strings are
+reviewed; plain data (str.replace, print, a regex) is not. In doubt the whole text is reviewed.
 
 Commands (options go before the command):
   classify       stdin JSON {"tool": "bash"|"eval", "text": ..., optional "language", "session",
