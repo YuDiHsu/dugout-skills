@@ -1,5 +1,5 @@
 # Static checks (run_checks.py, stage lint) and the packages pyright has to see to check their imports.
 -r checks.in
-anthropic==2.23.0
+anthropic==2.25.0
 ruff==0.17.8
 pyright==1.1.414
