@@ -72,6 +72,7 @@ class CliBackendTests(HookCase):
         for env in ({**self.env, "FAKE_CLAUDE_EXIT": "3"}, {**self.env}, {"PATH": str(self.bin / "nowhere")}):
             out = self.pre(JUDGE_CMD, env)
             self.assertEqual(self.decision(out)[0], None)
+            assert out.output is not None
             self.assertIn("not judged", out.output["systemMessage"])
         self.assertEqual(len(self.events("judge-error")), 3)
 
@@ -80,6 +81,7 @@ class CliBackendTests(HookCase):
         start = time.monotonic()
         out = self.pre(JUDGE_CMD, {**self.answer(0.9, 0, 0), "FAKE_CLAUDE_SLEEP": "30"})  # on Windows the sleeper is a child of the `.cmd` shim
         self.assertLess(time.monotonic() - start, 20)
+        assert out.output is not None
         self.assertIn("did not answer in 5 seconds", out.output["systemMessage"])
 
     def test_a_command_the_classifier_decides_never_reaches_the_judge(self) -> None:
@@ -130,10 +132,12 @@ class ApiBackendTests(HookCase):
         with ApiServer((200, tool_use(0.9, 0, 0))) as server:
             out = self.pre(JUDGE_CMD, {"ANTHROPIC_BASE_URL": server.url})
             self.assertEqual(server.requests, [])
+        assert out.output is not None
         self.assertIn("ANTHROPIC_API_KEY is not set", out.output["systemMessage"])
         for reply in ((500, {"error": "x"}), (200, {"content": [{"type": "text", "text": "yes"}]}), (200, tool_use(2.0, 0, 0))):
             with ApiServer(reply) as server:
                 out = self.pre(JUDGE_CMD, self.env(server))
+            assert out.output is not None
             self.assertIn("not judged", out.output["systemMessage"], reply)
         self.assertNotIn("sk-test-key-123", json.dumps(self.log()))
 

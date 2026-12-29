@@ -740,7 +740,7 @@ def permission(payload: dict[str, Any], root: Path) -> Outcome:
     raw_input = payload.get("tool_input")
     text = raw_input.get("command") if isinstance(raw_input, dict) else None
     m = GATE_RE.search(text) if isinstance(text, str) else None
-    if m and payload.get("tool_name") == "Bash":
+    if m and isinstance(text, str) and payload.get("tool_name") == "Bash":
         mark_asked(root, m.group(1), text, payload.get("session_id"))
     return NOOP
 
@@ -788,7 +788,9 @@ def post(payload: dict[str, Any], root: Path, ad: dict[str, Any], log_path: Path
         )
     if nonce not in json.dumps(payload.get("tool_response"), ensure_ascii=False):
         return refused("the gate did not print its line, so it did not run", f"danger-review: the approval gate did not run (its output is missing). {again}")
-    findings = record.get("findings") if isinstance(record.get("findings"), list) else []
+    findings = record.get("findings")
+    if not isinstance(findings, list):
+        findings = []
     ttl = ad["grants"]["ttl_minutes"]
     # an unused pass does not outlive the grant this yes stores for the same call
     minutes = min(PASS_MINUTES, ttl) if ttl > 0 and any(isinstance(g, dict) and grantable(str(g.get("rule") or ""), str(g.get("obj") or "")) for g in findings) else PASS_MINUTES

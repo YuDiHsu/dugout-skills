@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import io
 import json
 import re
 import sys
@@ -50,7 +51,7 @@ class Linter:
         self.warnings: list[str] = []
         self.exts = tuple(rules.get("extensions", [".md"]))
         self.link_exts = tuple(e.lower() for e in rules.get("link_extensions", [".md"]))
-        self.allow = [dict(a, used=False) for a in rules.get("allow", [])]
+        self.allow: list[dict] = [dict(a, used=False) for a in rules.get("allow", [])]
         self.base: dict[Path, Path] = {}
         self.generated = rules.get("generated") or {}
 
@@ -158,7 +159,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
+        if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
     opts = build_parser().parse_args()
     try:

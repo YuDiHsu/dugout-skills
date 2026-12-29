@@ -5,12 +5,12 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Optional
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -262,6 +262,7 @@ class Vendoring(unittest.TestCase):
         code, out, err = self.install(force=False, select=("beta",))  # alpha not selected: untouched
         self.assertEqual(code, 0, err)
         plan = install.plan_vendor(install.select(install.discover(), ["alpha"])[0], self.proj, None, self.lock(), {}, False, False)
+        assert plan is not None
         self.assertEqual([op for op in plan.ops if op[0] == "delete"], [])
         self.assertTrue(any("b.py" in p and "edited" in p for p in plan.problems), plan.problems)
 
@@ -468,7 +469,7 @@ class AgentTargets(unittest.TestCase):
         return self.run_cmd(install.cmd_install, "user", select=list(select), path=None, target=str(self.user / "agents-skills"), claude_target=claude_target,
                             force=force, dry_run=dry_run, allow_uncommitted=True, scaffold_adapters=False, agent=agent)
 
-    def verify_user(self, claude_target="default"):
+    def verify_user(self, claude_target: Optional[str] = "default"):
         if claude_target == "default":
             claude_target = str(self.user / "claude-skills")
         return self.run_cmd(install.cmd_verify, project=None, target=str(self.user / "agents-skills"), claude_target=claude_target, select=None, against_source=False)

@@ -60,11 +60,13 @@ def _clear_readonly(func, path, _exc) -> None:
 def remove_tree(path: Path | str) -> None:
     """Remove a test's temporary folder. On Windows git's objects are read-only, and a process the test just ended may
     hold a file a moment longer: clear the bit, and try again for a few seconds. A folder that stays is an error."""
-    options = {"onexc": _clear_readonly} if sys.version_info >= (3, 12) else {"onerror": _clear_readonly}
     end = time.monotonic() + 10
     while True:
         try:
-            shutil.rmtree(str(path), **options)
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(str(path), onexc=_clear_readonly)
+            else:
+                shutil.rmtree(str(path), onerror=_clear_readonly)
             return
         except FileNotFoundError:
             if not os.path.lexists(path):
@@ -79,6 +81,6 @@ def heredoc(body: str, head: str = "python - <<'EOF'") -> str:
     return f"{head}\n{body}\nEOF"
 
 
-def adapter_with(**sections: dict) -> dict:
+def adapter_with(**sections: object) -> dict:
     """The validated DEMO adapter with whole sections replaced."""
     return dc.validate_adapter({**DEMO, **sections})

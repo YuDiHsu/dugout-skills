@@ -89,7 +89,9 @@ class VerdictTests(HookCase):
             self.assertEqual(decision, "ask")
             self.assertIn("RuntimeError", reason)
             for kw in ({"mode": "bypassPermissions"}, {"mode": "dontAsk"}, {"env": {"DANGER_REVIEW_HEADLESS": "pending"}}):
-                decision, reason = self.decision(self.pre(ASK_CMD, kw.get("env"), mode=kw.get("mode", "default")))
+                env, mode = kw.get("env"), kw.get("mode", "default")
+                assert not isinstance(env, str) and isinstance(mode, str)
+                decision, reason = self.decision(self.pre(ASK_CMD, env, mode=mode))
                 self.assertEqual(decision, "deny", kw)  # nobody can be asked there
                 self.assertIn("pending, not refused", reason)
 
@@ -124,8 +126,10 @@ class NoDialogTests(HookCase):
         adapter = ".agents/adapters/reviewing-dangerous-commands/adapter.md"
         for tool, rel in (("Write", ".claude/settings.json"), ("Edit", adapter)):
             for kw in ({"mode": "bypassPermissions"}, {"mode": "dontAsk"}, {"env": {"DANGER_REVIEW_HEADLESS": "pending"}}, {"env": {"DANGER_REVIEW_HEADLESS": "defer"}}):
-                pay = self.payload(tool=tool, mode=kw.get("mode", "default"), tool_input={"file_path": str(self.root / rel)})
-                decision, reason = self.decision(self.call("pre", pay, kw.get("env")))
+                env, mode = kw.get("env"), kw.get("mode", "default")
+                assert not isinstance(env, str) and isinstance(mode, str)
+                pay = self.payload(tool=tool, mode=mode, tool_input={"file_path": str(self.root / rel)})
+                decision, reason = self.decision(self.call("pre", pay, env))
                 self.assertEqual(decision, "deny", (tool, kw))
                 self.assertIn("pending, not refused", reason)
 

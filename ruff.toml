@@ -1,0 +1,7 @@
+# Errors only, no style: a name that does not exist, an unused import, a redefinition, broken syntax.
+# Run by scripts/run_checks.py (stage lint) and by pre-commit; the version is pinned in .github/requirements/lint.in.
+target-version = "py39"
+extend-exclude = ["scripts/task-evals/*/*/fixture", "scripts/task-evals/*/*/solution"]
+
+[lint]
+select = ["E9", "F", "PLE"]

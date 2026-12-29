@@ -4,6 +4,16 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- SECURITY.md: how to report a security problem privately, and what counts as one.
+- run_checks: ruff (undefined names, unused imports) and pyright are required checks in CI; without them installed a local run skips both and says so. CI pins its actions to commits and its packages to hashes.
+
+### Changed
+- README: says what Dugout is for (cover what agents miss, one way of writing, fit the project) and explains adapters, with what one changes in the command review.
+
+### Fixed
+- writing-agents-md: `check_instructions_size.py` and `compile_rules.py` crashed under `python -OO`, even for `--help`.
+
 ## [0.10.0] - 2026-12-28
 
 ### Added

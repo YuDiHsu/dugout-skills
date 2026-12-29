@@ -83,8 +83,10 @@ class VerdictTests(unittest.TestCase):
         self.assertIsNone(asked({"language": "zh-TW", "explain": False}))
         for owner_dialog in ({"language": "zh-TW"}, {"language": "fr"}, {"explain": {}}):
             found = asked(owner_dialog)
+            assert found is not None, owner_dialog
             self.assertEqual((found["model"], found["timeout_seconds"]), (None, 8), owner_dialog)
         found = asked({"explain": {"model": "anthropic/claude-haiku-5-5", "timeout_seconds": 3}})
+        assert found is not None
         self.assertEqual((found["model"], found["timeout_seconds"]), ("anthropic/claude-haiku-5-5", 3))
 
     def test_wrong_owner_dialog_values_are_adapter_errors(self) -> None:
@@ -186,8 +188,8 @@ class QuotingTests(unittest.TestCase):
 
 
 class TriggerLineTests(unittest.TestCase):
-    def lines(self, text: str, tool: str = "bash", **kw: object) -> str:
-        d = classify(text, tool, adapter=zh(), **kw)["dialog"]
+    def lines(self, text: str, tool: str = "bash", language: str | None = None) -> str:
+        d = classify(text, tool, adapter=zh(), language=language)["dialog"]
         return d["findings"].partition("觸發審查的行：")[2]
 
     def test_no_line_is_searched_for_when_the_call_has_used_its_time(self) -> None:
@@ -239,7 +241,9 @@ class ExplanationTests(unittest.TestCase):
         self.assertEqual(explain.parse(json.dumps({**ANSWER, "extra": "x"})), ANSWER)
         self.assertEqual(explain.parse(f"```json\n{json.dumps(ANSWER)}\n```"), ANSWER)
         self.assertEqual(explain.parse(dict(ANSWER)), ANSWER)
-        long = explain.parse({**ANSWER, "does": "字\n" * 500})["does"]
+        parsed = explain.parse({**ANSWER, "does": "字\n" * 500})
+        assert parsed is not None
+        long = parsed["does"]
         self.assertEqual((len(long), "\n" in long), (explain.FIELDS["does"], False))
         missing = {k: v for k, v in ANSWER.items() if k != "undo"}
         for bad in (None, "", "sure, here: " + json.dumps(ANSWER), "[1]", missing, {**ANSWER, "why": ""}, {**ANSWER, "why": 3}, json.dumps(ANSWER) + " " * 5000):
@@ -298,9 +302,9 @@ class ClaudePromptTests(HookCase):
     def reply(self, value: dict) -> tuple[int, dict]:
         return 200, {"content": [{"type": "tool_use", "name": "report", "input": value}]}
 
-    def ask(self, command: str, value: dict = ANSWER, env: dict | None = None, **kw: object) -> tuple[str | None, str, list]:
+    def ask(self, command: str, value: dict = ANSWER, env: dict | None = None, mode: str = "default") -> tuple[str | None, str, list]:
         with ApiServer(self.reply(value)) as api:
-            decision, reason = self.decision(self.pre(command, {**self.ENV, "ANTHROPIC_BASE_URL": api.url, **(env or {})}, **kw))
+            decision, reason = self.decision(self.pre(command, {**self.ENV, "ANTHROPIC_BASE_URL": api.url, **(env or {})}, mode=mode))
         return decision, reason, api.requests
 
     def test_the_gist_and_the_facts_are_above_the_fold_and_the_english_reason_is_last(self) -> None:
@@ -326,12 +330,12 @@ class ClaudePromptTests(HookCase):
         self.assertEqual([(e["outcome"], e["model"]) for e in self.events("explain")], [("ok", "claude-judge")])
 
     def test_no_model_is_asked_unless_a_person_is_about_to_be_asked(self) -> None:
-        for command, env, kw in (
-            (BLOCK_CMD, {}, {}), ("oc get pods -A", {}, {}), (ASK_CMD, {}, {"mode": "dontAsk"}), (ASK_CMD, {"DANGER_REVIEW_HEADLESS": "pending"}, {}),
-            (ASK_CMD, {"CLAUDE_CODE_SESSION_ATTENDED": "0"}, {}), (ASK_CMD, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, {}), (ASK_CMD, {"DANGER_REVIEW_NESTED": "1"}, {}),
+        for command, env, mode in (
+            (BLOCK_CMD, {}, "default"), ("oc get pods -A", {}, "default"), (ASK_CMD, {}, "dontAsk"), (ASK_CMD, {"DANGER_REVIEW_HEADLESS": "pending"}, "default"),
+            (ASK_CMD, {"CLAUDE_CODE_SESSION_ATTENDED": "0"}, "default"), (ASK_CMD, {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, "default"), (ASK_CMD, {"DANGER_REVIEW_NESTED": "1"}, "default"),
         ):
-            _, reason, requests = self.ask(command, env=env, **kw)
-            self.assertEqual(requests, [], (command, env, kw))
+            _, reason, requests = self.ask(command, env=env, mode=mode)
+            self.assertEqual(requests, [], (command, env, mode))
             self.assertNotIn("AI 說明", reason or "")
 
     def test_a_bad_answer_or_a_judge_that_is_off_leaves_the_line_that_says_so(self) -> None:

@@ -5,7 +5,6 @@ Run:  python test_dc_rules.py   (add -v for one line per test). Exit status 0: a
 
 from __future__ import annotations
 
-import shutil
 import tempfile
 import unittest
 from pathlib import Path

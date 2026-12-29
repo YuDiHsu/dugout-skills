@@ -6,7 +6,6 @@ Run:  python test_dc_adapter.py   (add -v for one line per test). Exit status 0:
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 import tempfile

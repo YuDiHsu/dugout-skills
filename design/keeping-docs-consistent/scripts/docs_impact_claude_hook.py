@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
@@ -258,7 +259,7 @@ def handle(event: Dict[str, Any], map_path: Path, state_dir: Optional[Path], pro
 
 def main(argv: Optional[Sequence[str]] = None, stdin: Optional[bytes] = None) -> int:
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
+        if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0], epilog=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--map", default=DEFAULT_MAP, help="the docs-impact map, relative to the project folder")

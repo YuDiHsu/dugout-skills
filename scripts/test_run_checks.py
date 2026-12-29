@@ -62,6 +62,16 @@ class RunChecks(unittest.TestCase):
         self.assertEqual([s[1] for s in steps], ["test scripts/test_a.py", "test scripts/test_b.py"])
         self.assertEqual([s[1] for s in rc.build_steps(self.root, ["tests"])], ["test scripts/test_a.py", "test scripts/test_b.py"])
 
+    def test_a_missing_linter_is_skipped_unless_it_is_required_and_then_fails(self) -> None:
+        with mock.patch.object(rc.importlib.util, "find_spec", return_value=None):
+            self.assertEqual(rc.build_steps(self.root, ["lint"]), [])
+            steps = rc.build_steps(self.root, ["lint"], require_lint=True)
+        self.assertEqual([s[1] for s in steps], ["ruff", "pyright"])
+        for _, label, action in steps:
+            ok, output = action()
+            self.assertFalse(ok)
+            self.assertIn(f"{label} is not installed", output)
+
     def test_help_exits_zero(self) -> None:
         proc = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, encoding="utf-8")
         self.assertEqual(proc.returncode, 0)
@@ -132,7 +142,7 @@ class RunChecks(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
 
     def test_slow_steps_start_first_and_the_rest_keep_their_order(self) -> None:
-        steps = [("tests", f"test x/scripts/{name}", lambda: (True, "")) for name in ("test_a.py", "test_danger_classify.py", "test_b.py", "test_select_tests_recorder.py")]
+        steps: list[rc.Step] = [("tests", f"test x/scripts/{name}", lambda: (True, "")) for name in ("test_a.py", "test_danger_classify.py", "test_b.py", "test_select_tests_recorder.py")]
         self.assertEqual(rc.start_order(steps), [3, 1, 0, 2])
 
 

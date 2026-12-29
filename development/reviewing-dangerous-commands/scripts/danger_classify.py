@@ -82,6 +82,7 @@ Exit status: 0 done (the decision is in the output), 1 adapter or config problem
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import sys
@@ -233,6 +234,7 @@ def _queue_command(words: list[str], root: Path, adapter_path: Path, log_path: P
         if not is_call:
             print('error: queue add needs {"tool": "bash"|"eval", "text": string, optional "language": string}', file=sys.stderr)
             return 2
+        assert isinstance(tool, str) and isinstance(text, str)  # both are part of is_call
         strings = {k: [str(x) for x in payload[k]] if isinstance(payload.get(k), list) else [] for k in ("reasons", "rules", "objects")}
         waiting = {e["id"] for e in pending(path)}
         entry = enqueue(path, ad["queue"]["expiry_hours"], payload, tool, language, text, strings["reasons"], strings["rules"], strings["objects"])
@@ -243,7 +245,7 @@ def _queue_command(words: list[str], root: Path, adapter_path: Path, log_path: P
         print(json.dumps({"id": entry["id"], "expires": entry["expires"], "hash": entry["hash"]}))
         return 0
     ids = [i for i in payload["ids"] if isinstance(i, int) and not isinstance(i, bool)] if isinstance(payload.get("ids"), list) else []
-    gone = remove(path, ids, [call_hash(tool, language, text)] if is_call else [])
+    gone = remove(path, ids, [call_hash(tool, language, text)] if is_call and isinstance(tool, str) and isinstance(text, str) else [])
     for e in gone:
         log("queue-removed", e, detail="no longer waits (answered, or held by the extension)")
     print(json.dumps({"removed": [e["id"] for e in gone]}))
@@ -252,7 +254,7 @@ def _queue_command(words: list[str], root: Path, adapter_path: Path, log_path: P
 
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
+        if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=Path.cwd(), help="project root (default: the current folder)")
@@ -387,7 +389,8 @@ def main(argv: list[str] | None = None) -> int:
         except AdapterError:
             language = "en"
         labels = load_labels(language)
-        outcome = payload.get("outcome") if payload.get("outcome") in ("ok", "timeout", "error") else "error"
+        given = payload.get("outcome")
+        outcome = given if isinstance(given, str) and given in ("ok", "timeout", "error") else "error"
         fields = explanations.parse(payload.get("answer")) if outcome == "ok" else None
         if outcome == "ok" and fields is None:
             outcome = "error"

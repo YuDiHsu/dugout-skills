@@ -41,7 +41,7 @@ class Seen(NamedTuple):
     hook_texts: list[str]  # what the hooks reported to Codex's interface
     context: list[str]  # what the review told the model beside the tool results
     log: list[dict[str, Any]]
-    trust: list[str]  # Codex's trust status of each registered hook
+    trust: list[str | None]  # Codex's trust status of each registered hook
     queued: int
     passes: int
     check: tuple[int, str]  # `codex-settings --check` for the project
@@ -53,6 +53,7 @@ def play(name: str, folder: Path, script: list[Any], *, rules: bool = True, cras
         (project / live.SKILL_REL / "scripts" / "codex_hook.py").write_text("raise RuntimeError('boom')\n", encoding="utf-8")
     cwd = project / sub if sub else project
     cwd.mkdir(parents=True, exist_ok=True)
+    assert CODEX is not None  # the tests are skipped without Codex
     run = live.Session(CODEX, project, cwd=cwd, **session)
     try:
         results = run.run(script)
@@ -120,6 +121,7 @@ class LiveCodexTests(unittest.TestCase):
         rules.write_text(cx.rules_text(cx.load_adapter(self.tmp / "no-adapter")), encoding="utf-8")  # its match and not_match examples are checked on load
 
         def decision(*words: str) -> Any:
+            assert CODEX is not None  # the tests are skipped without Codex
             res = subprocess.run([*CODEX, "execpolicy", "check", "--rules", str(rules), "--", *words], capture_output=True, text=True, encoding="utf-8", timeout=120)
             self.assertEqual(res.returncode, 0, res.stderr)
             return json.loads(res.stdout).get("decision")

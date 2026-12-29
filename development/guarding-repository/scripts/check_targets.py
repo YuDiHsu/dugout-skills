@@ -147,8 +147,8 @@ def read_harnesses(root: Path, records: Dict[str, dict], problems: List[str]) ->
             problems.append(f"harness {hid!r}: the lock's facts are unusable ({'; '.join(bad)}); re-pin with install.py project --force")
             continue
         out.append(Harness(
-            hid, user if isinstance(user, str) else None, str(generate), str(file), syntax if isinstance(syntax, str) else "", depth if whole(depth) else 1,
-            str(loaded).replace("\\", "/"), max_lines if whole(max_lines) else None, max_bytes if whole(max_bytes) else None, native is True, since if isinstance(since, str) else None,
+            hid, user if isinstance(user, str) else None, str(generate), str(file), syntax if isinstance(syntax, str) else "", depth if isinstance(depth, int) and whole(depth) else 1,
+            str(loaded).replace("\\", "/"), max_lines if isinstance(max_lines, int) and whole(max_lines) else None, max_bytes if isinstance(max_bytes, int) and whole(max_bytes) else None, native is True, since if isinstance(since, str) else None,
             chain is True, str(override) if override else None, setting if isinstance(setting, str) else None,
         ))
     return out

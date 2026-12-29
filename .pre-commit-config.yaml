@@ -38,6 +38,13 @@ repos:
         language: python
         pass_filenames: false
         files: ^(scripts/test_|.*/scripts/(tests/)?test_|development/checking-test-value/scripts/check_test_value\.py)
+      - id: ruff
+        name: names that do not exist, unused imports (ruff.toml)
+        entry: ruff check
+        language: python
+        additional_dependencies: [ruff==0.17.8]
+        types: [python]
+        args: [--force-exclude]
       - id: docs-lint
         name: root documents link and term lint
         entry: python design/keeping-docs-consistent/scripts/lint_docs.py --rules .agents/adapters/keeping-docs-consistent/lint-rules.json
@@ -78,7 +85,7 @@ repos:
         name: every CI check, and the tests a change can affect
         entry: python scripts/run_checks.py --jobs 4 --selected
         language: python
-        additional_dependencies: [pytest, coverage, pytest-xdist]
+        additional_dependencies: [pytest, coverage, pytest-xdist, anthropic==2.23.0, ruff==0.17.8, pyright==1.1.414]
         pass_filenames: false
         always_run: true
         verbose: true

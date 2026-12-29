@@ -48,8 +48,10 @@ def rmtree(path) -> None:
     """Remove a temporary folder, read-only git objects included."""
     if not Path(path).exists():
         return
-    options = {"onexc": _clear_readonly} if sys.version_info >= (3, 12) else {"onerror": _clear_readonly}
-    shutil.rmtree(str(path), **options)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(str(path), onexc=_clear_readonly)
+    else:
+        shutil.rmtree(str(path), onerror=_clear_readonly)
 
 
 def git(root: Path, *args: str) -> str:
@@ -299,7 +301,9 @@ class SelectionCommandTests(RepoCase):
             if path == "full":
                 self.assertEqual(args, [])
                 self.assertIn(ref, reason)
-        pp.record_passed(pp.tree_of(self.root, head), self.root)
+        tree = pp.tree_of(self.root, head)
+        assert tree is not None
+        pp.record_passed(tree, self.root)
         self.assertEqual(self.decide(head, selector, remote_ref="refs/heads/main", full_refs=refs)[0], "passed")
 
     def test_a_full_ref_beats_a_documentation_only_push_and_the_quick_run(self):
@@ -316,7 +320,9 @@ class SelectionCommandTests(RepoCase):
 
     def test_passed_content_never_asks_the_selector(self):
         head = self.push("src/app.py")
-        pp.record_passed(pp.tree_of(self.root, head), self.root)
+        tree = pp.tree_of(self.root, head)
+        assert tree is not None
+        pp.record_passed(tree, self.root)
         self.assertEqual(self.decide(head, self.selector("print('tests/test_a.py')"))[0], "passed")
         self.assertFalse(self.calls.exists())
 

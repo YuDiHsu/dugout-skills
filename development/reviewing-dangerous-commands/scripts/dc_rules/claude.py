@@ -515,9 +515,13 @@ def settings_missing(block: dict[str, Any], have: Any) -> list[str]:
     problems: list[str] = []
     if not isinstance(have, dict):
         return ["the file is not a JSON object"]
-    hooks = have.get("hooks") if isinstance(have.get("hooks"), dict) else {}
+    hooks = have.get("hooks")
+    if not isinstance(hooks, dict):
+        hooks = {}
     for event, groups in block["hooks"].items():
-        mine = hooks.get(event) if isinstance(hooks.get(event), list) else []
+        mine = hooks.get(event)
+        if not isinstance(mine, list):
+            mine = []
         for group in groups:
             for handler in group["hooks"]:
                 found = any(
@@ -533,7 +537,9 @@ def settings_missing(block: dict[str, Any], have: Any) -> list[str]:
             problems.append(f"permissions.deny: {rule} is missing")
     if have.get("disableAllHooks") is True:
         problems.append("disableAllHooks is true: no hook of this file runs, the review is off")
-    env = have.get("env") if isinstance(have.get("env"), dict) else {}
+    env = have.get("env")
+    if not isinstance(env, dict):
+        env = {}
     for name in sorted(k for k in env if isinstance(k, str) and k.upper().startswith("DANGER_REVIEW_")):
         problems.append(f"env.{name}: a DANGER_REVIEW_ variable in a settings file reaches every session; set it only on the command line that starts `claude`")
     if block.get("allowManagedHooksOnly") and have.get("allowManagedHooksOnly") is not True:

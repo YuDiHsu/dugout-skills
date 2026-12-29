@@ -912,6 +912,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.failed:
                 ap.error("--failed does not go with --full-run")
             return full_run(root, stamp, command, None if args.map is None else (args.map if args.map.is_absolute() else root / args.map))
+        assert args.record_full_run is not None  # --full-run returned above
         return record_full_run(root, stamp, args.record_full_run, args.stamp_rev)
     if args.stamp_rev:
         ap.error("--stamp-rev goes with --record-full-run")

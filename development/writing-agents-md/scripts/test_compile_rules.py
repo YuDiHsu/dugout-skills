@@ -44,6 +44,10 @@ def run(*argv: str):
 
 
 class CompileRulesTest(unittest.TestCase):
+    def test_help_works_when_docstrings_are_stripped(self) -> None:
+        done = subprocess.run([sys.executable, "-OO", str(SCRIPT), "--help"], capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)

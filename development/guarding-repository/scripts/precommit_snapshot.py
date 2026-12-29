@@ -48,6 +48,7 @@ refused); install/uninstall 0, or 2 on a refusal.
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import re
 import shlex
@@ -442,10 +443,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(errors="replace")
-        except (AttributeError, ValueError):
-            pass
+        if isinstance(stream, io.TextIOWrapper):
+            try:
+                stream.reconfigure(errors="replace")
+            except ValueError:
+                pass
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)

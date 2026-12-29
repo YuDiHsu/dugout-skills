@@ -73,7 +73,9 @@ class CodexCase(unittest.TestCase):
         return gate
 
     def nonce(self, gate: str) -> str:
-        return cx.GATE_RE.search(gate).group(1)
+        found = cx.GATE_RE.search(gate)
+        assert found is not None, gate
+        return found.group(1)
 
     def prompt_shown(self, gate: str, **kw: Any) -> cx.Outcome:
         """Codex is about to prompt for the gate: PermissionRequest carries the rewritten command and no tool call id."""

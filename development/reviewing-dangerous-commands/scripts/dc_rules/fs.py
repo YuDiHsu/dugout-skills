@@ -133,7 +133,7 @@ def path_finding(p: str, ad: dict[str, Any], root: Path, cwd: str | None, label:
     if past and found and found.decision == "ask":
         # a link before the `..` leads elsewhere than the text: a remembered Yes is for this spelling, in this folder
         moved = cwd and not ABS_RE.match(as_written) and not as_written.startswith("~") and os.path.normpath(cwd) != os.path.normpath(str(root))
-        found.obj = verb_obj("delete", f"{Path(cwd).as_posix()}/{p}" if moved else p)
+        found.obj = verb_obj("delete", f"{Path(cwd).as_posix()}/{p}" if cwd and moved else p)
     if links and (found is None or found.decision == "judge") and past:
         return Finding("judge", "fs-link", f"{label} of {p}: the call creates a link, so `..` may lead elsewhere", p)
     return found

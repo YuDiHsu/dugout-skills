@@ -16,6 +16,7 @@ What they do:
   test depended on) are separate pytest plugins and can run together.
 """
 
+import importlib.abc
 import importlib.util
 import subprocess
 from pathlib import Path
@@ -30,7 +31,7 @@ _START_TREE = {}
 def _prepush():
     """The hook script loaded as a module, or None when it cannot be loaded."""
     spec = importlib.util.spec_from_file_location("prepush_tests_record", HOOK)
-    if not spec or not spec.loader:
+    if not spec or not isinstance(spec.loader, importlib.abc.InspectLoader):
         return None
     mod = importlib.util.module_from_spec(spec)
     try:

@@ -43,7 +43,7 @@ Denylist file: one token per line, `#` starts a comment, matching is case-insens
 from __future__ import annotations
 import argparse
 import ast
-import json
+import io
 import py_compile
 import re
 import subprocess
@@ -431,7 +431,7 @@ def validate_skill(skill_md: Path, root: Path, opts: argparse.Namespace, deny: l
 
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
+        if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
     here = Path(__file__).resolve().parent
     p = argparse.ArgumentParser(

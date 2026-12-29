@@ -17,6 +17,7 @@ Example:
 from __future__ import annotations
 
 import argparse
+import io
 import re
 import subprocess
 import sys
@@ -216,7 +217,9 @@ class Checker:
         allowed_edit = {self.canon(r) for r in o.allow_edit}
         checked = 0
         for fname in names:
-            rid = f"{o.prefix}{int(self.name_re.match(fname).group(1)):0{o.width}d}"
+            match = self.name_re.match(fname)
+            assert match is not None  # `names` holds only matching file names
+            rid = f"{o.prefix}{int(match.group(1)):0{o.width}d}"
             shown = self.git("show", f"{o.baseline}:./{fname}")
             old = parse_record(shown.stdout) if shown and shown.returncode == 0 else None
             if old is None:
@@ -309,7 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
+        if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
     opts = build_parser().parse_args()
     if not Path(opts.dir).is_dir():

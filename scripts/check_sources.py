@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import io
 import re
 import sys
 import urllib.error
@@ -175,7 +176,7 @@ def probe(url: str, timeout: float) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):
+        if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
     here = Path(__file__).resolve().parent
     p = argparse.ArgumentParser(
