@@ -87,7 +87,8 @@ def refuses(r: Removal, repo: dict[str, Skill], record: tuple[str, Path, dict[st
         dest, folder, files = record
         edited = [f"{dest}/{n}" for n, h in sorted(files.items()) if (folder / n).is_file() and file_hash(folder / n) != h]
         if edited and not force:
-            say("skip", f"{r.folders[r.present[0]] / r.name}: vendored {', '.join(edited)} was edited; pass --force to remove it with the skill")
+            copy = r.recs[(r.present or r.missing)[0]][1] / r.name  # every copy may have been deleted by hand
+            say("skip", f"{copy}: vendored {', '.join(edited)} was edited; pass --force to remove it with the skill")
             refuse = True
     return refuse
 

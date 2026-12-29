@@ -12,6 +12,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - README: says what Dugout is for (cover what agents miss, one way of writing, fit the project) and explains adapters, with what one changes in the command review.
 
 ### Fixed
+- install.py: `uninstall` crashed when every copy of a skill had been deleted by hand and one of its vendored files was edited. It now says which file was edited and asks for `--force`.
 - writing-agents-md: `check_instructions_size.py` and `compile_rules.py` crashed under `python -OO`, even for `--help`.
 
 ## [0.10.0] - 2026-12-28

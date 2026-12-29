@@ -443,6 +443,17 @@ class Vendoring(unittest.TestCase):
         self.assertEqual(self.uninstall()[0], 0)
         self.assertFalse(self.folder.exists())
 
+    def test_uninstall_keeps_an_edited_vendored_file_of_a_skill_deleted_by_hand(self):
+        self.install()
+        remove(self.proj / ".agents" / "skills" / "alpha")
+        (self.folder / "a.py").write_bytes(b"A = 'edited'\n")
+        code, out, err = self.uninstall(select=["alpha"])
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("a.py was edited", out)
+        self.assertTrue((self.folder / "a.py").exists())
+        self.assertEqual(self.uninstall(select=["alpha"], force=True)[0], 0)
+        self.assertFalse((self.folder / "a.py").exists())
+
 
 class AgentTargets(unittest.TestCase):
     """`--agent` chooses the harness folders: omp (.agents/skills, the default) and claude (.claude/skills)."""
