@@ -4,6 +4,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Fixed
+- reviewing-dangerous-commands: fewer false questions about Python that gives a file name or a search pattern to a helper through a variable; `oc|kubectl patch|set|label|annotate --local` counts as a read.
+- reviewing-dangerous-commands: a dangerous string given to a function defined in the same Python source that runs it (`def q(s): cur.execute(s)`), or passed on through a default value, a returned value or `list.append`, was allowed without a question; it is reviewed now, as is what `psql`, `bash` or `ssh` gets through `input=`.
+- reviewing-dangerous-commands: on Windows a yes given in Codex could be lost when another process had its file open for a moment, so the same call was asked about again.
+
 ## [0.11.0] - 2026-12-29
 
 ### Added

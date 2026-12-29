@@ -205,10 +205,21 @@ def _live(record: dict[str, Any], now: datetime) -> bool:
 
 def _claim(path: Path) -> dict[str, Any] | None:
     """Take the record at path out of the folder and return it: the rename succeeds for one caller only, so of several
-    hooks that run at once one gets the record and the others get None."""
+    hooks that run at once one gets the record and the others get None. Windows refuses a file another process has open
+    for a moment (a second hook, a virus scanner); without a retry the owner's yes would be lost and asked for again."""
     mine = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.used")
+
+    def patiently(step: Callable[[], Any]) -> Any:
+        for wait in (0.01, 0.02, 0.04, 0.08, 0.16):
+            try:
+                return step()
+            except PermissionError:
+                time.sleep(wait)
+        return step()
+
     try:
-        os.rename(path, mine)
+        patiently(lambda: os.rename(path, mine))
+        patiently(lambda: mine.open("rb").close())
     except OSError:
         return None
     record = _read_json(mine)

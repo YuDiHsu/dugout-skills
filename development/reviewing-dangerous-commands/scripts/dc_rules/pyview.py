@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import ast
+import copy
 import re
 
 
 # A code cell, or a heredoc body fed to a Python interpreter, is read as a syntax tree: only command sinks
 # (subprocess.run, os.system, ...) and calls that carry string literals are reviewed; a string that is plain
 # data (an assignment, str.replace, print, a regex, a commit message) is not. What the view cannot account for
-# (a command built at run time, exec or eval, a string-carrying name handed to a call it does not know, a
-# script written and then run) gives None, and the caller reviews the whole text as before.
+# (a command built at run time, exec or eval, a name handed to a call it does not know when the string in it is not
+# certain, a script written and then run) gives None, and the caller reviews the whole text. A doubt always goes
+# that way: the view may leave out only what is known to be data.
 class _NoView(Exception):
     """python_view cannot account for the source: the caller reviews the whole text."""
 
@@ -42,6 +44,11 @@ DATA_CALLS = frozenset({
     "timezone", "time", "sleep", "monotonic", "perf_counter", "total_seconds",
     "phase", "output", "env", "draft", "commit", "only",
 })
+EXCEPTION_RE = re.compile(r"[A-Z]\w*(?:Error|Exception|Exit|Warning)")
+# methods that put their arguments into the object they are called on
+MUTATORS = frozenset({"append", "appendleft", "extend", "insert", "add", "update", "setdefault"})
+# programs that run what they read on standard input
+STDIN_RUNNERS = re.compile(r"(?:\S*[/\\])?(?:psql|mysql|sqlite3|trino|bash|sh|zsh|pwsh|powershell|cmd|ssh|wsl|oc|kubectl)(?:\.exe)?(?:\s|$)")
 
 # a call that carries no string literal still reaches the review when its name is one of these (a bucket or a
 # path held in a variable is exactly what the rules for them look for)
@@ -77,6 +84,77 @@ def _has_str(node: ast.AST) -> bool:
     return any(isinstance(n, ast.JoinedStr) or (isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes))) for n in ast.walk(node))
 
 
+def _refs(node: ast.AST) -> set[str]:
+    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+
+
+def _parts(call: ast.Call) -> list[ast.expr]:
+    return [*call.args, *(kw.value for kw in call.keywords)]
+
+
+def _flows(tree: ast.AST) -> list[tuple[set[str], ast.AST]]:
+    """(names, value) for the places where a value goes into names: assignments, loops, defaults, what a function
+    returns (under its name), what a class body holds (under the class name), list.append and the like."""
+    out: list[tuple[set[str], ast.AST]] = []
+    stack: list[tuple[ast.AST, tuple[str, ...], tuple[str, ...]]] = [(tree, (), ())]
+    while stack:
+        n, functions, classes = stack.pop()
+        if isinstance(n, ast.Assign):
+            out += [(set(_names(t, True)), n.value) for t in n.targets]
+        elif isinstance(n, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) and n.value is not None:
+            out.append((set(_names(n.target, True)), n.value))
+        elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+            out.append((set(_names(n.target, True)), n.iter))
+        elif isinstance(n, ast.arguments):
+            positional = [*getattr(n, "posonlyargs", []), *n.args]
+            pairs = [*zip(reversed(positional), reversed(n.defaults)), *zip(n.kwonlyargs, n.kw_defaults)]
+            out += [({a.arg}, d) for a, d in pairs if d is not None]
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in MUTATORS:
+            out += [(set(_names(n.func.value, True)), v) for v in _parts(n)]
+        value = getattr(n, "value", None)
+        if value is not None and isinstance(n, (ast.Return, ast.Yield, ast.YieldFrom)):
+            out.append(({*functions, *classes}, value))
+        elif value is not None and classes and isinstance(n, (ast.Assign, ast.AnnAssign)):
+            out.append((set(classes), value))
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            functions = (*functions, n.name)
+        elif isinstance(n, ast.ClassDef):
+            classes = (*classes, n.name)
+        stack.extend((c, functions, classes) for c in ast.iter_child_nodes(n))
+    return out
+
+
+def _spread(start: set[str], links: dict[str, set[str]]) -> set[str]:
+    """start and every name reached from it."""
+    reached, todo = set(start), list(start)
+    while todo:
+        for t in links.get(todo.pop(), ()):
+            if t not in reached:
+                reached.add(t)
+                todo.append(t)
+    return reached
+
+
+class _Fill(ast.NodeTransformer):
+    """Put the string a name is known to hold in the place of the name."""
+
+    def __init__(self, known: dict[str, str]) -> None:
+        self.known = known
+
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        return ast.Constant(self.known[node.id]) if node.id in self.known else node
+
+
+class _Without(ast.NodeTransformer):
+    """Leave out the calls that are reviewed on their own."""
+
+    def __init__(self, calls: list[ast.Call]) -> None:
+        self.calls = {id(c) for c in calls}
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        return ast.Name("_") if id(node) in self.calls else self.generic_visit(node)
+
+
 class _View:
     def __init__(self, source: str, tree: ast.Module) -> None:
         self.tree = tree
@@ -84,7 +162,7 @@ class _View:
         self.aliases: dict[str, str] = {}
         self.defs: set[str] = set()
         self.binds: dict[str, int] = {}
-        pairs: list[tuple[set[str], ast.AST]] = []
+        params: set[str] = set()
         for n in ast.walk(tree):
             if isinstance(n, ast.Import):
                 for a in n.names:
@@ -102,27 +180,18 @@ class _View:
             elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 self.defs.add(n.name)
                 self._bind(n.name)
-                if not isinstance(n, ast.ClassDef):
-                    self._bind_args(n.args)
-            elif isinstance(n, ast.Lambda):
-                self._bind_args(n.args)
+            elif isinstance(n, ast.arguments):
+                for x in [*getattr(n, "posonlyargs", []), *n.args, *n.kwonlyargs, n.vararg, n.kwarg]:
+                    if x is not None:
+                        self._bind(x.arg)
+                        params.add(x.arg)
             elif isinstance(n, ast.Assign):
                 for t in n.targets:
                     self._bind(*_names(t, False))
-                    pairs.append((set(_names(t, True)), n.value))
-            elif isinstance(n, ast.AnnAssign):
+            elif isinstance(n, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.For, ast.AsyncFor, ast.comprehension)):
                 self._bind(*_names(n.target, False))
-                if n.value is not None:
-                    pairs.append((set(_names(n.target, True)), n.value))
-            elif isinstance(n, ast.AugAssign):
-                self._bind(*_names(n.target, False))
-                pairs.append((set(_names(n.target, True)), n.value))
-            elif isinstance(n, ast.NamedExpr):
-                self._bind(*_names(n.target, False))
-                pairs.append((set(_names(n.target, True)), n.value))
-            elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
-                self._bind(*_names(n.target, False))
-                pairs.append((set(_names(n.target, True)), n.iter))
+            elif type(n).__name__ in ("MatchAs", "MatchStar", "MatchMapping"):  # not in ast before Python 3.10
+                self._bind(*filter(None, (getattr(n, "name", None), getattr(n, "rest", None))))
             elif isinstance(n, ast.withitem) and n.optional_vars is not None:
                 self._bind(*_names(n.optional_vars, False))
             elif isinstance(n, ast.ExceptHandler) and n.name:
@@ -138,29 +207,47 @@ class _View:
                 continue
             if self.binds.get(name) == 1:
                 self.once[name] = value
-        # stringy names carry a string: a fixpoint over the assignments whose value has a string or a stringy name
-        self.stringy: set[str] = set()
-        info = [(t, _has_str(v), {x.id for x in ast.walk(v) if isinstance(x, ast.Name)}) for t, v in pairs]
-        changed = True
-        while changed:
-            changed = False
-            for targets, has_str, refs in info:
-                if not targets <= self.stringy and (has_str or refs & self.stringy):
-                    self.stringy |= targets
-                    changed = True
+        flows = _flows(tree)
+        links: dict[str, set[str]] = {}
+        for targets, value in flows:
+            for r in _refs(value):
+                links.setdefault(r, set()).update(targets)
+        # stringy names carry a string: directly, or through another name
+        self.stringy = _spread({t for targets, value in flows if _has_str(value) for t in targets}, links)
+        self.passing = self._passing(_spread(params, links))
         self.commands: list[str] = []
         self.code: list[str] = []
         self.sinks = False
         self.writes = False
+        # names that hold a string for certain: assigned once, at module level, to a plain one-line string
+        self.known: dict[str, str] = {}
+        for name, value in self.once.items():
+            if isinstance(value, ast.Constant) and isinstance(value.value, str) and value.value.isprintable():
+                self.known[name] = value.value
+        self.filled = False
 
     def _bind(self, *names: str) -> None:
         for n in names:
             self.binds[n] = self.binds.get(n, 0) + 1
 
-    def _bind_args(self, a: ast.arguments) -> None:
-        for x in [*getattr(a, "posonlyargs", []), *a.args, *a.kwonlyargs, a.vararg, a.kwarg]:
-            if x is not None:
-                self._bind(x.arg)
+    def _passing(self, given: set[str]) -> set[str]:
+        """The functions and classes of this source that hand an argument (a name in given) to a call the view does not
+        know: a string given to them is reviewed where they are called."""
+        passing: set[str] = set()
+        callers: dict[str, set[str]] = {}  # function of this source -> the functions that hand it an argument
+        stack: list[tuple[ast.AST, tuple[str, ...]]] = [(self.tree, ())]
+        while stack:
+            n, owners = stack.pop()
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                owners = (*owners, n.name)
+            elif isinstance(n, ast.Call) and owners and any(_refs(p) & given for p in _parts(n)):
+                qual, final = self.target(n, aliases=True)
+                if final in self.defs:
+                    callers.setdefault(str(final), set()).update(owners)
+                elif not self.is_data(n, qual, final) and not EXCEPTION_RE.fullmatch(final or ""):
+                    passing.update(owners)
+            stack.extend((c, owners) for c in ast.iter_child_nodes(n))
+        return _spread(passing, callers)
 
     def lit(self, node: ast.AST, depth: int = 0) -> str | None:
         """The string a literal expression gives: a str constant, an f-string or a concatenation of literals, or
@@ -205,14 +292,34 @@ class _View:
             return self.lit_cmd(self.once[node.id], depth + 1)
         return self.lit(node)
 
-    def qual(self, node: ast.AST) -> str | None:
-        """The dotted name a call goes to, with import aliases resolved; None for anything but names."""
+    def qual(self, node: ast.AST, aliases: bool = False, depth: int = 0) -> str | None:
+        """The dotted name a call goes to, with import aliases resolved, and with aliases also a name assigned once to
+        a name (`run = subprocess.run`); None for anything but names."""
+        if depth > 20:
+            return None
         if isinstance(node, ast.Name):
+            other = self.once.get(node.id) if aliases else None
+            if isinstance(other, (ast.Name, ast.Attribute)):
+                return self.qual(other, aliases, depth + 1)
             return self.aliases.get(node.id, node.id)
         if isinstance(node, ast.Attribute):
-            b = self.qual(node.value)
+            b = self.qual(node.value, aliases, depth + 1)
             return f"{b}.{node.attr}" if b else None
         return None
+
+    def target(self, call: ast.Call, aliases: bool = False) -> tuple[str | None, str | None]:
+        """(dotted name, last name) of what a call goes to."""
+        qual = self.qual(call.func, aliases)
+        return qual, qual.rsplit(".", 1)[-1] if qual else (call.func.attr if isinstance(call.func, ast.Attribute) else None)
+
+    def is_sink(self, qual: str | None) -> bool:
+        return bool(qual) and ((qual in SINK_NAMES and (qual != "sh" or "sh" not in self.defs)) or OS_EXEC_RE.fullmatch(qual or "") is not None)
+
+    def is_data(self, call: ast.Call, qual: str | None, final: str | None) -> bool:
+        """True for a call whose string arguments are data."""
+        if final == "getattr":
+            return len(call.args) > 1 and isinstance(call.args[1], ast.Constant) and isinstance(call.args[1].value, str)
+        return final in DATA_CALLS or (qual or "").startswith("os.path.")
 
     def segment(self, node: ast.AST) -> str | None:
         l0, c0, l1, c1 = (getattr(node, k, None) for k in ("lineno", "col_offset", "end_lineno", "end_col_offset"))
@@ -262,33 +369,39 @@ class _View:
         return not (isinstance(mode, ast.Constant) and isinstance(mode.value, str)) or any(c in mode.value for c in "wax")
 
     def call(self, node: ast.Call) -> bool:
-        """Handle one call; True when its source is code to review (it carries string literals)."""
-        qual = self.qual(node.func)
-        final = qual.rsplit(".", 1)[-1] if qual else (node.func.attr if isinstance(node.func, ast.Attribute) else None)
+        """Handle one call; True when its source is code to review (it carries strings)."""
+        qual, final = self.target(node)
         if qual in DANGEROUS_CALLS or (qual or "").startswith("runpy.") or final == "exec_module":
             raise _NoView
-        if qual and ((qual in SINK_NAMES and (qual != "sh" or "sh" not in self.defs)) or OS_EXEC_RE.fullmatch(qual)):
-            command = self.command_of(node, qual)
+        parts = _parts(node)
+        if self.is_sink(qual):
+            command = self.command_of(node, str(qual))
             if command is None:
                 raise _NoView
             self.sinks = True
             if command:
                 self.commands.append(command)
-            return False
-        if self.writes_file(node, qual, final):
-            self.writes = True
-        parts = [*node.args, *(kw.value for kw in node.keywords)]
-        if final == "getattr":
-            data = len(node.args) > 1 and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
+            fed = [kw.value for kw in node.keywords if kw.arg == "input"]
+            if not STDIN_RUNNERS.match(command) or not any(_has_str(v) or _refs(v) & self.stringy for v in fed):
+                return False
+            parts = fed  # `subprocess.run(["psql"], input=...)` runs its input
+        elif self.is_sink(self.qual(node.func, aliases=True)):
+            raise _NoView  # `run = subprocess.run`
         else:
-            data = final in DATA_CALLS or (qual or "").startswith("os.path.")
-        if data or final in self.defs:
-            return False
-        if any(isinstance(x, ast.Name) and x.id in self.stringy for p in parts for x in ast.walk(p)):
+            if self.writes_file(node, qual, final):
+                self.writes = True
+            # `log = cur.execute`: a data name this source binds to something else
+            rebound = isinstance(node.func, ast.Name) and self.binds.get(node.func.id, 0) > (node.func.id in self.aliases)
+            if final not in self.passing and (final in self.defs or (not rebound and self.is_data(node, qual, final))):
+                return False
+        carriers = {n for p in parts for n in _refs(p)} & self.stringy
+        if not carriers <= self.known.keys():
             raise _NoView
-        return any(_has_str(p) for p in parts) or bool(final and RISKY_CALL_RE.fullmatch(final))
+        self.filled = self.filled or bool(carriers)
+        return bool(carriers) or any(_has_str(p) for p in parts) or RISKY_CALL_RE.fullmatch(final or "") is not None
 
     def run(self) -> tuple[list[str], list[str]]:
+        calls: list[ast.Call] = []
         stack: list[tuple[ast.AST, bool]] = [(self.tree, False)]
         while stack:
             node, covered = stack.pop()
@@ -297,21 +410,44 @@ class _View:
                 if text is None:
                     raise _NoView
                 self.code.append(text)
+                calls.append(node)
                 covered = True
             stack.extend((c, covered) for c in reversed(list(ast.iter_child_nodes(node))))
-        if self.sinks and self.writes:
-            raise _NoView  # a script written, then run
+        if self.writes and (self.sinks or self.filled):
+            raise _NoView  # a script written, then run, or a file written whose name may go to a call
+        if self.filled:
+            self.code += self.rest(calls)
         return list(dict.fromkeys(self.commands)), list(dict.fromkeys(self.code))
+
+    def rest(self, calls: list[ast.Call]) -> list[str]:
+        """For source where a name stands for a string in a reviewed call: those calls with the strings put in, and
+        every other statement, one entry each. Together they hold all of the source but its comments, so the view
+        is only finer than the whole text, never blinder."""
+        joined: list[str] = []  # `with Producer(c) as p: p.produce(t, x)`: a rule may need both halves of the line
+        for n in ast.walk(self.tree):
+            if isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes)):
+                s = n.value if isinstance(n.value, str) else n.value.decode("utf-8", "replace")
+                if s.strip() and not s.isprintable():
+                    raise _NoView  # a line break or a tab in a string would be written as an escape
+            body = getattr(n, "body", None)
+            if isinstance(n, ast.stmt) and isinstance(body, list) and body[0].lineno == n.lineno:
+                joined.append(self.segment(n) or "")
+        fill = _Fill(self.known)
+        out = [ast.unparse(fill.visit(copy.deepcopy(c))) for c in calls]
+        lines = ast.unparse(_Without(calls).visit(self.tree)).splitlines()
+        return out + [f"_({s.strip()})" for s in [*joined, *lines] if s.strip()]  # `_(`: `type = ...` is not the command `type`
 
 
 def python_view(source: str) -> tuple[list[str], list[str]] | None:
     """Read Python source as a syntax tree and return (commands, code): the shell command lines of the command
     sinks (subprocess, os.system, os.popen, os.exec*, os.spawn*, asyncio.create_subprocess_*, pty.spawn, a bare
     `sh(...)`, `tool.bash({...})`) rebuilt from literal arguments, and the source text of every other call that
-    carries a string literal. Strings anywhere else (assignments, str.replace, print, regexes, commit messages)
-    are data. None when the source cannot be accounted for: it does not parse, a command is built at run time,
-    it uses exec or eval, a call the view does not know receives a name that carries a string, or it writes a
-    file and runs a command (a script written, then run). Review the whole text then."""
+    carries a string literal; a function defined here counts as such a call when it hands its arguments to one.
+    Strings anywhere else (assignments, str.replace, print, regexes, commit messages) are data. When a name that
+    holds one certain string goes to such a call, code also has the call with the string put in and every other
+    statement (_View.rest). None when the source cannot be accounted for: it does not parse, a command is built at
+    run time, it uses exec or eval, a call the view does not know receives a name that carries any other string, or
+    it writes a file and also runs a command or hands a name to a call. Review the whole text then."""
     try:
         tree = compile(source, "<code>", "exec", ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
         return _View(source, tree).run()
