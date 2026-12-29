@@ -16,7 +16,7 @@ One command runs what CI runs: every `*.py` compiles, `scripts/validate.py`, the
 python scripts/run_checks.py --jobs 4          # on Windows: uv run --no-project python scripts/run_checks.py --jobs 4
 ```
 - On Windows, run the checks in WSL: the full run took 2 min 3 s there with `--jobs 6` against 6 to 9 min on Windows (starting processes is what is slow). `wsl bash scripts/wsl_checks.sh` copies the working tree (without `.git`) into the WSL file system and runs the full checks; `wsl bash scripts/wsl_checks.sh <command>` runs one command at that copy's root. The distribution needs `git`, `rsync`, `uv` and Node 22.18 or newer on the script's `PATH`; the script's default command brings the pinned test packages, ruff and pyright. What behaves differently on Windows (paths and drive letters, the omp extension, process trees and wall-clock limits: `test_dc_rules.py`, `test_dc_extension*.py`, `test_dc_wallclock.py`) still needs a native run when you change it.
-- ruff (`ruff.toml`: names that do not exist, unused imports) and pyright (`pyrightconfig.json`) must report nothing. Without them installed the run skips both and says so; `uv run --no-project --python 3.13 --with-requirements .github/requirements/lint.txt python scripts/run_checks.py --only lint --require-lint` runs just them. Fix what they report; do not add `noqa` or `type: ignore`. After changing a version in a `.github/requirements/*.in` file, remake its `.txt` with the command in that file's head.
+- ruff (`ruff.toml`: names that do not exist, unused imports) and pyright (`pyrightconfig.json`) must report nothing. Without them installed the run skips both and says so; `uv run --no-project --python 3.13 --with-requirements .github/requirements/lint.txt python scripts/run_checks.py --only lint --require-lint` runs just them. Fix what they report; do not add `noqa` or `type: ignore`. After changing a version in a `.github/requirements/*.in` file, remake its `.txt` with the command in that file's head; to take newer versions, add `--upgrade`. Before each release is a good time: nothing updates these files by itself.
 - Before a commit only the fast checks run: `uvx pre-commit run --all-files` (seconds).
 - Before a push, the tests the change can affect: `run_checks.py --selected` (the pre-push hook runs it). The whole suite runs in CI on every pull request, and you run it before you open a pull request.
 - CI reports three checks on a pull request. A pull request that changes only `*.md` files runs the suite in the two Linux jobs and none in the Windows job, which passes at once. A push to `main` runs only the ubuntu-latest Python 3.13 job, for the README badge. `scripts/ci_scope.py` decides, and runs everything when it cannot list the changed files.
@@ -61,6 +61,17 @@ Three of the nine tasks were kept (owner, 2026-12-24):
 - `write-adapter`, `write-adapter-pipeline`: the agent writes the adapter, so no unit test covers that step, and a protected resource it leaves out is not reviewed and gives no error. The baseline cannot pass them (it has no adapter format): run them with `--mode with`, as a smoke test after a change to the skill.
 
 Dropped: the three of checking-test-value and `skip-selection-for-a-fast-suite` (the baseline passes them too), `classify-without-running` (the classifier's own tests cover it) and `set-up-selection` (its checks refused a working setup in another folder). Add a task only when it covers a step an agent does, that no unit test can check.
+
+### Task evaluations: after the skills were shortened (2026-12-29)
+
+Same command and model (`anthropic/claude-haiku-5-5`), Windows.
+
+| Question | Result |
+|---|---|
+| Did the shortening for 0.11.0 make a kept task worse? | `write-adapter`, `write-adapter-pipeline`: pass (one run each). `make-test-selectable`: 4 of 6 passed after, 3 of 3 before; its guidance in SKILL.md did not change, and the runs are too few to tell the two apart. |
+| Can the six weak forms in checking-test-value's `references/test-value.md` go from 70 lines to 12? (a new task: a suite that mixes worthless tests with tests that only look worthless) | full text 5 of 5, short text 3 of 5, no skill 4 of 5. Every failure was the same: a refusal test that accepts any reason. |
+
+So the full text stays: nothing shows that the short one is as good. The new task was not kept, because the baseline mostly passes it too.
 
 ## Adding a skill
 Create `<category>/<skill>/` with `SKILL.md` (then `python scripts/validate.py --sync-principles` adds its copy of the principles) (front matter, the `## Project adapter` section, the principles citation), `assets/adapter-template.md`, `references/sources.md` (a dated source row for every recommendation, read before it is written), `evals/triggers.json`, and tests under `scripts/` for any script. A script the using project must keep as its own copy is listed in the skill's `vendor.json`. Then add the skill to the tables in [INSTALL.md](INSTALL.md) and [README.md](README.md) and run the checks above. The skill [`writing-skills`](development/writing-skills/SKILL.md) holds the procedure; the rules are in [AGENTS.md](AGENTS.md), "Authoring rules".

@@ -4,16 +4,21 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-29
+
 ### Added
 - SECURITY.md: how to report a security problem privately, and what counts as one.
-- run_checks: ruff (undefined names, unused imports) and pyright are required checks in CI; without them installed a local run skips both and says so. CI pins its actions to commits and its packages to hashes.
+- run_checks: ruff (undefined names, unused imports) and pyright are required checks in CI; without them installed a local run skips both and says so. CI pins its actions to commits (Dependabot proposes updates) and its packages to hashes (updated by hand).
 
 ### Changed
 - README: says what Dugout is for (cover what agents miss, one way of writing, fit the project) and explains adapters, with what one changes in the command review.
 - PRINCIPLES §3.7: a skill holds only what a capable model would not reliably get right by itself, or a form that must be the same everywhere; what one project knows stays in its adapter. writing-skills and its template follow: they ask for results and what is easy to miss instead of numbered steps, and first ask whether the skill is generic or for one project.
 - Skills: about 170 lines removed that said a rule twice or recorded maintainers' tests, so an agent reads less for the same rules.
+- install.py: its code moved into `scripts/installer/`; the commands and their output are the same. A copy of `install.py` alone no longer runs: use the clone.
 
 ### Fixed
+- maintaining-changelog-roadmap: the release steps said to tag before the commit; the commit comes first.
+- writing-agents-md: a reference said the danger review covers omp only; it also covers Claude Code and the Codex CLI.
 - install.py: `uninstall` crashed when every copy of a skill had been deleted by hand and one of its vendored files was edited. It now says which file was edited and asks for `--force`.
 - writing-agents-md: `check_instructions_size.py` and `compile_rules.py` crashed under `python -OO`, even for `--help`.
 
@@ -349,7 +354,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.3...v0.10.0
 [0.9.3]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.1...v0.9.2
