@@ -15,6 +15,15 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import install  # noqa: E402
+from installer import source
+from installer.cmd_install import cmd_install
+from installer.cmd_uninstall import cmd_uninstall
+from installer.cmd_verify import cmd_verify
+from installer.core import LOCK_NAME
+from installer.files import file_hash, remove, same_path, tree_hash
+from installer.registry import check_registry, parse_agents, parse_registry, registry
+from installer.source import discover, same_source, select
+from installer.vendor import plan_vendor, read_vendor_manifest
 
 LOCK = "skills.lock.json"
 
@@ -35,14 +44,14 @@ def make_link(link: Path, target: Path) -> None:
         raise unittest.SkipTest(f"symbolic links cannot be created here: {exc}")
 
 
-def run_install(project: Path, source: str, select, force=False):
-    info = {"source": source, "commit": "abc", "dirty": False}
+def run_install(project: Path, origin: str, select, force=False):
+    info = {"source": origin, "commit": "abc", "dirty": False}
     args = argparse.Namespace(select=select, path=str(project), target=None, force=force, dry_run=False,
                               allow_uncommitted=True, scaffold_adapters=False)
     err = io.StringIO()
-    with mock.patch.object(install, "git_info", return_value=info), contextlib.redirect_stdout(io.StringIO()), \
+    with mock.patch.object(source, "git_info", return_value=info), contextlib.redirect_stdout(io.StringIO()), \
             contextlib.redirect_stderr(err):
-        code = install.cmd_install(args, "project")
+        code = cmd_install(args, "project")
     return code, err.getvalue()
 
 
@@ -51,25 +60,25 @@ class SameSource(unittest.TestCase):
         base = "https://github.com/O/R"
         for other in (base + ".git", base + "/", base + ".git/", "HTTPS://GitHub.com/O/R", "  " + base + "\n",
                       "git@github.com:O/R.git", "git@GitHub.com:O/R"):
-            self.assertTrue(install.same_source(base, other), other)
+            self.assertTrue(same_source(base, other), other)
 
     def test_different(self):
-        self.assertFalse(install.same_source("https://github.com/O/R", "https://github.com/O/R2"))
-        self.assertFalse(install.same_source("https://github.com/O/R", "https://gitlab.com/O/R"))
+        self.assertFalse(same_source("https://github.com/O/R", "https://github.com/O/R2"))
+        self.assertFalse(same_source("https://github.com/O/R", "https://gitlab.com/O/R"))
 
 
 class LockKept(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.proj = Path(self.tmp.name)
-        self.names = sorted(s.name for s in install.discover())
+        self.names = sorted(s.name for s in discover())
         self.assertGreaterEqual(len(self.names), 2)
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def lock(self):
-        return json.loads((self.proj / ".agents" / install.LOCK_NAME).read_text(encoding="utf-8"))
+        return json.loads((self.proj / ".agents" / LOCK_NAME).read_text(encoding="utf-8"))
 
     def test_select_repin_keeps_entries_across_url_forms(self):
         self.assertEqual(run_install(self.proj, "https://github.com/O/R", ["all"])[0], 0)
@@ -137,7 +146,7 @@ class Vendoring(unittest.TestCase):
         self.repo, self.proj = base / "repo", base / "proj"
         self.proj.mkdir()
         fake_repo(self.repo, V1)
-        for patch in (mock.patch.object(install, "REPO", self.repo), mock.patch.object(install, "PRINCIPLES", self.repo / "PRINCIPLES.md")):
+        for patch in (mock.patch.object(source, "REPO", self.repo), mock.patch.object(source, "PRINCIPLES", self.repo / "PRINCIPLES.md")):
             patch.start()
             self.addCleanup(patch.stop)
         self.addCleanup(self.tmp.cleanup)
@@ -148,9 +157,9 @@ class Vendoring(unittest.TestCase):
                     scaffold_adapters=False, vendor_dest=list(dest) if dest else None, adopt=False)
         opts.update(kw)
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(install, "git_info", return_value=info), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with mock.patch.object(source, "git_info", return_value=info), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
-                code = install.cmd_install(argparse.Namespace(**opts), "project")
+                code = cmd_install(argparse.Namespace(**opts), "project")
             except SystemExit as exc:
                 code = exc.code
         return code, out.getvalue(), err.getvalue()
@@ -159,7 +168,7 @@ class Vendoring(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         args = argparse.Namespace(project=str(self.proj), target=None, select=None, against_source=False)
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = install.cmd_verify(args)
+            code = cmd_verify(args)
         return code, out.getvalue(), err.getvalue()
 
     def uninstall(self, **kw):
@@ -168,7 +177,7 @@ class Vendoring(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
-                code = install.cmd_uninstall(argparse.Namespace(**opts))
+                code = cmd_uninstall(argparse.Namespace(**opts))
             except SystemExit as exc:
                 code = exc.code
         return code, out.getvalue(), err.getvalue()
@@ -192,7 +201,7 @@ class Vendoring(unittest.TestCase):
         vendor = self.lock()["skills"]["alpha"]["vendor"]
         self.assertEqual(vendor["dest"], "tools/ts")
         self.assertEqual(sorted(vendor["files"]), ["a.py", "b.py"])
-        self.assertEqual(vendor["files"]["a.py"], install.file_hash(self.folder / "a.py"))
+        self.assertEqual(vendor["files"]["a.py"], file_hash(self.folder / "a.py"))
         self.assertNotIn("vendor", self.lock()["skills"]["gamma"])
         self.assertEqual(self.verify()[0], 0)
 
@@ -261,7 +270,7 @@ class Vendoring(unittest.TestCase):
         fake_repo(self.repo, V2)
         code, out, err = self.install(force=False, select=("beta",))  # alpha not selected: untouched
         self.assertEqual(code, 0, err)
-        plan = install.plan_vendor(install.select(install.discover(), ["alpha"])[0], self.proj, None, self.lock(), {}, False, False)
+        plan = plan_vendor(select(discover(), ["alpha"])[0], self.proj, None, self.lock(), {}, False, False)
         assert plan is not None
         self.assertEqual([op for op in plan.ops if op[0] == "delete"], [])
         self.assertTrue(any("b.py" in p and "edited" in p for p in plan.problems), plan.problems)
@@ -289,11 +298,11 @@ class Vendoring(unittest.TestCase):
         for bad in ("../x.py", "scripts/../../x.py", "/etc/x.py", "C:/x.py", "scripts/missing.py", "SKILL.md"):
             fake_repo(self.repo, {"cat/alpha/vendor.json": manifest(bad)})
             with self.assertRaises(ValueError, msg=bad):
-                install.read_vendor_manifest(self.repo / "cat" / "alpha")
+                read_vendor_manifest(self.repo / "cat" / "alpha")
         (self.repo / "cat" / "alpha" / "assets" / "a.py").write_bytes(b"x = 1\n")
         fake_repo(self.repo, {"cat/alpha/vendor.json": manifest("scripts/a.py", "assets/a.py")})
         with self.assertRaisesRegex(ValueError, "two files are named"):
-            install.read_vendor_manifest(self.repo / "cat" / "alpha")
+            read_vendor_manifest(self.repo / "cat" / "alpha")
         code, out, err = self.install()
         self.assertEqual(code, 2)
         self.assertIn("two files are named", err)
@@ -320,7 +329,7 @@ class Vendoring(unittest.TestCase):
         inside.write_bytes(b"keep me too\n")
         for key, target in (("../../../victim.txt", victim), ("../../kept.txt", inside), (str(victim), victim), ("sub/a.py", self.folder / "a.py")):
             lock = self.lock()
-            lock["skills"]["alpha"]["vendor"]["files"] = {key: install.file_hash(target), "a.py": lock["skills"]["alpha"]["vendor"]["files"]["a.py"]}
+            lock["skills"]["alpha"]["vendor"]["files"] = {key: file_hash(target), "a.py": lock["skills"]["alpha"]["vendor"]["files"]["a.py"]}
             (self.proj / ".agents" / LOCK).write_bytes(json.dumps(lock).encode("utf-8"))
             for run in (lambda: self.uninstall(select=["alpha"]), lambda: self.uninstall(select=["alpha"], force=True), lambda: self.uninstall(),
                         lambda: self.install(dest=None, force=True), self.verify):
@@ -334,7 +343,7 @@ class Vendoring(unittest.TestCase):
     def test_the_same_folder_in_another_case_is_not_a_move_where_the_system_ignores_case(self):
         self.install()
         code, out, err = self.install(dest=("alpha=Tools/TS", "beta=tools/ts"))
-        if install.same_path("Tools/TS", "tools/ts"):  # Windows: the same folder, so nothing changes and the lock keeps its spelling
+        if same_path("Tools/TS", "tools/ts"):  # Windows: the same folder, so nothing changes and the lock keeps its spelling
             self.assertEqual((code, err), (0, ""), out)
             self.assertEqual(self.lock()["skills"]["alpha"]["vendor"]["dest"], "tools/ts")
         else:  # a case-sensitive system: another folder, which is a move
@@ -416,9 +425,9 @@ class Vendoring(unittest.TestCase):
             self.assertEqual(code, 2, dest)
         info = {"source": "https://github.com/O/R", "commit": "abc", "dirty": False}
         args = argparse.Namespace(select=["all"], path=None, target=str(self.proj / "u"), force=False, dry_run=False, allow_uncommitted=True, vendor_dest=["alpha=x"], adopt=False)
-        with mock.patch.object(install, "git_info", return_value=info), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(source, "git_info", return_value=info), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit) as ctx:
-                install.cmd_install(args, "user")
+                cmd_install(args, "user")
         self.assertEqual(ctx.exception.code, 2)
 
     def test_uninstall_removes_unedited_vendored_files_and_the_empty_folder(self):
@@ -434,6 +443,17 @@ class Vendoring(unittest.TestCase):
         self.assertEqual(self.uninstall()[0], 0)
         self.assertFalse(self.folder.exists())
 
+    def test_uninstall_keeps_an_edited_vendored_file_of_a_skill_deleted_by_hand(self):
+        self.install()
+        remove(self.proj / ".agents" / "skills" / "alpha")
+        (self.folder / "a.py").write_bytes(b"A = 'edited'\n")
+        code, out, err = self.uninstall(select=["alpha"])
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("a.py was edited", out)
+        self.assertTrue((self.folder / "a.py").exists())
+        self.assertEqual(self.uninstall(select=["alpha"], force=True)[0], 0)
+        self.assertFalse((self.folder / "a.py").exists())
+
 
 class AgentTargets(unittest.TestCase):
     """`--agent` chooses the harness folders: omp (.agents/skills, the default) and claude (.claude/skills)."""
@@ -444,7 +464,7 @@ class AgentTargets(unittest.TestCase):
         self.repo, self.proj, self.user = base / "repo", base / "proj", base / "user"
         self.proj.mkdir()
         fake_repo(self.repo, V1)
-        for patch in (mock.patch.object(install, "REPO", self.repo), mock.patch.object(install, "PRINCIPLES", self.repo / "PRINCIPLES.md")):
+        for patch in (mock.patch.object(source, "REPO", self.repo), mock.patch.object(source, "PRINCIPLES", self.repo / "PRINCIPLES.md")):
             patch.start()
             self.addCleanup(patch.stop)
         self.addCleanup(self.tmp.cleanup)
@@ -452,7 +472,7 @@ class AgentTargets(unittest.TestCase):
     def run_cmd(self, func, *args, **kw):
         out, err = io.StringIO(), io.StringIO()
         info = {"source": "https://github.com/O/R", "commit": "abc", "dirty": False}
-        with mock.patch.object(install, "git_info", return_value=info), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with mock.patch.object(source, "git_info", return_value=info), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 code = func(argparse.Namespace(**kw), *args)
             except SystemExit as exc:
@@ -460,36 +480,36 @@ class AgentTargets(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def install(self, agent=None, select=("all",), force=False, dest=("alpha=tools/ts", "beta=tools/ts")):
-        return self.run_cmd(install.cmd_install, "project", select=list(select), path=str(self.proj), target=None, force=force, dry_run=False,
+        return self.run_cmd(cmd_install, "project", select=list(select), path=str(self.proj), target=None, force=force, dry_run=False,
                             allow_uncommitted=True, scaffold_adapters=False, vendor_dest=list(dest) if dest else None, adopt=False, agent=agent)
 
     def install_user(self, agent=None, select=("all",), force=False, dry_run=False, claude_target="default"):
         if claude_target == "default":
             claude_target = str(self.user / "claude-skills")
-        return self.run_cmd(install.cmd_install, "user", select=list(select), path=None, target=str(self.user / "agents-skills"), claude_target=claude_target,
+        return self.run_cmd(cmd_install, "user", select=list(select), path=None, target=str(self.user / "agents-skills"), claude_target=claude_target,
                             force=force, dry_run=dry_run, allow_uncommitted=True, scaffold_adapters=False, agent=agent)
 
     def verify_user(self, claude_target: Optional[str] = "default"):
         if claude_target == "default":
             claude_target = str(self.user / "claude-skills")
-        return self.run_cmd(install.cmd_verify, project=None, target=str(self.user / "agents-skills"), claude_target=claude_target, select=None, against_source=False)
+        return self.run_cmd(cmd_verify, project=None, target=str(self.user / "agents-skills"), claude_target=claude_target, select=None, against_source=False)
 
     def uninstall_user(self, claude_target="default", **kw):
         if claude_target == "default":
             claude_target = str(self.user / "claude-skills")
         opts = dict(project=None, target=str(self.user / "agents-skills"), claude_target=claude_target, select=None, dry_run=False, force=False, agent=None)
         opts.update(kw)
-        return self.run_cmd(install.cmd_uninstall, **opts)
+        return self.run_cmd(cmd_uninstall, **opts)
 
     def verify(self, **kw):
         opts = dict(project=str(self.proj), target=None, select=None, against_source=False)
         opts.update(kw)
-        return self.run_cmd(install.cmd_verify, **opts)
+        return self.run_cmd(cmd_verify, **opts)
 
     def uninstall(self, **kw):
         opts = dict(project=str(self.proj), target=None, claude_target=None, select=None, dry_run=False, force=False, agent=None)
         opts.update(kw)
-        return self.run_cmd(install.cmd_uninstall, **opts)
+        return self.run_cmd(cmd_uninstall, **opts)
 
     def lock(self, where="proj"):
         path = self.proj / ".agents" / LOCK if where == "proj" else self.user / LOCK
@@ -510,9 +530,9 @@ class AgentTargets(unittest.TestCase):
     def test_both_writes_identical_copies_and_records_each_destination_and_hash(self):
         code, out, err = self.install("omp,claude")
         self.assertEqual((code, err), (0, ""), out)
-        self.assertEqual(install.tree_hash(self.omp()), install.tree_hash(self.claude()))
+        self.assertEqual(tree_hash(self.omp()), tree_hash(self.claude()))
         entry = self.lock()["skills"]["alpha"]
-        digest = install.tree_hash(self.claude())
+        digest = tree_hash(self.claude())
         self.assertEqual(entry["targets"], {"claude": {"dest": ".claude/skills", "sha256": digest}, "omp": {"dest": ".agents/skills", "sha256": digest}})
         self.assertEqual(entry["sha256"], digest)
         self.assertIn("Claude Code", out)
@@ -528,7 +548,7 @@ class AgentTargets(unittest.TestCase):
         self.assertIn(str(self.claude()), err)
         self.install("all", force=True)
         self.assertEqual(self.verify()[0], 0)
-        install.remove(self.claude("beta"))
+        remove(self.claude("beta"))
         code, out, err = self.verify()
         self.assertEqual(code, 1)
         self.assertIn("'beta' is missing from", err)
@@ -554,8 +574,8 @@ class AgentTargets(unittest.TestCase):
         fake_repo(self.repo, V2)
         code, out, err = self.install(force=True)  # no --agent: the claude copy is still updated
         self.assertEqual((code, err), (0, ""), out)
-        self.assertEqual(install.tree_hash(self.omp()), install.tree_hash(self.claude()))
-        self.assertEqual(self.lock()["skills"]["alpha"]["targets"]["claude"]["sha256"], install.tree_hash(self.claude()))
+        self.assertEqual(tree_hash(self.omp()), tree_hash(self.claude()))
+        self.assertEqual(self.lock()["skills"]["alpha"]["targets"]["claude"]["sha256"], tree_hash(self.claude()))
         self.assertEqual(self.verify()[0], 0)
 
     def test_a_different_folder_in_the_claude_target_blocks_the_whole_skill(self):
@@ -672,7 +692,7 @@ class AgentTargets(unittest.TestCase):
 
     def test_a_recorded_copy_deleted_by_hand_is_forgotten_by_uninstall(self):
         self.install("all")
-        install.remove(self.omp())
+        remove(self.omp())
         code, out, err = self.uninstall(select=["alpha"])
         self.assertEqual((code, err), (0, ""), out)
         self.assertIn("forget", out)
@@ -683,12 +703,12 @@ class AgentTargets(unittest.TestCase):
         self.assertEqual(self.verify()[0], 0)
         # one agent asked for, the other already gone: both leave the entry
         self.install("all", select=("alpha",))
-        install.remove(self.omp())
+        remove(self.omp())
         self.assertEqual(self.uninstall(select=["alpha"], agent="claude")[0], 0)
         self.assertNotIn("alpha", self.lock()["skills"])
 
     def test_a_dry_run_writes_nothing_for_either_agent(self):
-        code, out, err = self.run_cmd(install.cmd_install, "project", select=["all"], path=str(self.proj), target=None, force=False, dry_run=True,
+        code, out, err = self.run_cmd(cmd_install, "project", select=["all"], path=str(self.proj), target=None, force=False, dry_run=True,
                                       allow_uncommitted=True, scaffold_adapters=False, vendor_dest=None, adopt=False, agent="all")
         self.assertEqual((code, err), (0, ""), out)
         self.assertIn(".claude", out)
@@ -716,13 +736,13 @@ class AgentTargets(unittest.TestCase):
         path.write_bytes(json.dumps(lock).encode("utf-8"))
 
     def registry_entry(self, hid: str) -> dict:
-        data = json.loads(install.REGISTRY.read_text(encoding="utf-8"))["harnesses"][hid]
+        data = json.loads(source.REGISTRY.read_text(encoding="utf-8"))["harnesses"][hid]
         return {k: v for k, v in data.items() if k != "sources"}
 
     def test_the_lock_records_the_registry_version_and_the_facts_of_every_recorded_harness(self):
         self.assertEqual(self.install("omp,claude")[0], 0)
         lock = self.lock()
-        self.assertEqual(lock["registry"], {"version": 1, "sha256": install.file_hash(install.REGISTRY)})
+        self.assertEqual(lock["registry"], {"version": 1, "sha256": file_hash(source.REGISTRY)})
         self.assertEqual(lock["harnesses"], {"omp": self.registry_entry("omp"), "claude": self.registry_entry("claude")})
         self.assertNotIn("sources", lock["harnesses"]["claude"])
         self.assertEqual(self.uninstall(agent="claude")[0], 0)  # the facts of the harness that is gone leave the lock, the others stay as recorded
@@ -777,7 +797,7 @@ class AgentTargets(unittest.TestCase):
         victim = self.proj.parent / "victim"
         victim.mkdir()
         (victim / "SKILL.md").write_bytes(b"---\nname: victim\ndescription: not ours\n---\n")
-        digest = install.tree_hash(victim)
+        digest = tree_hash(victim)
         for bad in ("../../../victim", "..\\..\\..\\victim", "sub/alpha", "..", "C:victim", "alpha."):
             lock = self.lock()
             lock["skills"][bad] = {"path": "cat/x", "commit": "abc", "sha256": digest}
@@ -811,7 +831,7 @@ class AgentTargets(unittest.TestCase):
             self.assertEqual(code, 2, repr(empty))
             self.assertTrue(self.claude().is_dir() and self.omp().is_dir(), repr(empty))
         self.assertEqual(self.install("all", force=True)[0], 0)
-        self.assertEqual(self.lock()["skills"]["alpha"]["targets"]["claude"]["sha256"], install.tree_hash(self.claude()))
+        self.assertEqual(self.lock()["skills"]["alpha"]["targets"]["claude"]["sha256"], tree_hash(self.claude()))
         self.assertEqual(self.verify()[0], 0)
 
     def test_the_message_for_another_user_folder_names_the_option_of_that_harness(self):
@@ -829,11 +849,11 @@ class AgentTargets(unittest.TestCase):
         self.assertNotIn("--claude-target", err)
 
     def test_agent_takes_ids_from_the_registry_and_names_them_when_one_is_unknown(self):
-        self.assertEqual(install.parse_agents("claude,omp"), ["omp", "claude"])
-        self.assertEqual(install.parse_agents("all"), ["omp", "claude", "codex"])
-        self.assertEqual(install.parse_agents(None), ["omp"])
+        self.assertEqual(parse_agents("claude,omp"), ["omp", "claude"])
+        self.assertEqual(parse_agents("all"), ["omp", "claude", "codex"])
+        self.assertEqual(parse_agents(None), ["omp"])
         with self.assertRaises(ValueError) as caught:
-            install.parse_agents("omp,cursor")
+            parse_agents("omp,cursor")
         self.assertIn("'cursor'", str(caught.exception))
         self.assertIn("omp, claude", str(caught.exception))
         err = io.StringIO()
@@ -850,16 +870,16 @@ class RegistryValidation(unittest.TestCase):
     """A registry entry the installer or a project-side script would misread is refused, whatever else is in the file."""
 
     def entry(self) -> dict:
-        return json.loads(install.REGISTRY.read_text(encoding="utf-8"))
+        return json.loads(source.REGISTRY.read_text(encoding="utf-8"))
 
     def problems(self, mutate) -> str:
         data = self.entry()
         mutate(data["harnesses"])
-        return "\n".join(install.check_registry(data))
+        return "\n".join(check_registry(data))
 
     def test_the_shipped_registry_is_valid_and_has_one_primary_harness(self):
         data = self.entry()
-        self.assertEqual(install.check_registry(data), [])
+        self.assertEqual(check_registry(data), [])
         self.assertEqual([h for h, e in data["harnesses"].items() if e.get("primary")], ["omp"])
 
     def test_each_misread_fact_is_named(self):
@@ -903,22 +923,22 @@ class RegistryValidation(unittest.TestCase):
         for bad in (True, 1.0, "1", 2, None):
             data = self.entry()
             data["version"] = bad
-            self.assertIn("version: this installer reads version 1", "\n".join(install.check_registry(data)), repr(bad))
+            self.assertIn("version: this installer reads version 1", "\n".join(check_registry(data)), repr(bad))
 
     def test_a_key_written_twice_is_an_error_not_the_last_one_wins(self):
-        text = install.REGISTRY.read_text(encoding="utf-8")
+        text = source.REGISTRY.read_text(encoding="utf-8")
         doubled = text.replace('"version": 1,', '"version": 1, "version": 1,', 1)
         self.assertNotEqual(doubled, text)
-        self.assertEqual(install.check_registry(install.parse_registry(text)), [])
+        self.assertEqual(check_registry(parse_registry(text)), [])
         with self.assertRaises(ValueError) as caught:
-            install.parse_registry(doubled)
+            parse_registry(doubled)
         self.assertIn("'version' is written twice", str(caught.exception))
         with tempfile.TemporaryDirectory() as tmp:
             bad = Path(tmp) / "harnesses.json"
             bad.write_text(doubled, encoding="utf-8")
             err = io.StringIO()
-            with mock.patch.object(install, "REGISTRY", bad), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as exit_:
-                install.registry()
+            with mock.patch.object(source, "REGISTRY", bad), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as exit_:
+                registry()
             self.assertEqual(exit_.exception.code, 2)
             self.assertIn("written twice", err.getvalue())
 
@@ -929,8 +949,8 @@ class RegistryValidation(unittest.TestCase):
             data["harnesses"]["omp"]["skills"]["project"] = "/abs"
             bad.write_text(json.dumps(data), encoding="utf-8")
             err = io.StringIO()
-            with mock.patch.object(install, "REGISTRY", bad), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as exit_:
-                install.registry()
+            with mock.patch.object(source, "REGISTRY", bad), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as exit_:
+                registry()
             self.assertEqual(exit_.exception.code, 2)
             self.assertIn("skills.project", err.getvalue())
 

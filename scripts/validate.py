@@ -31,7 +31,7 @@ a SKILL.md it checks:
     not mention sources.md. The stale and unreachable-URL report is `scripts/check_sources.py`, not this script.
 
 It also checks `scripts/harnesses.json`, the harness registry that `install.py` and every project-side script take
-their per-harness facts from (the checks are `install.check_registry`: exactly one primary harness, a folder of its own
+their per-harness facts from (the checks are `check_registry` in installer/registry.py: exactly one primary harness, a folder of its own
 per harness, safe paths, the import syntax, caps, sources with a URL or `house convention` and a date).
 
 Exit status: 0 all skills valid (warnings may print), 1 problems found, 2 usage error.
@@ -53,7 +53,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_sources  # noqa: E402
-import install  # noqa: E402
+from installer import source
+from installer.registry import check_registry, parse_registry
+from installer.vendor import VENDOR_MANIFEST, read_vendor_manifest
 
 ALLOWED_KEYS = {"name", "description", "license", "compatibility", "metadata", "allowed-tools"}
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -263,13 +265,13 @@ def check_vendor_names(root: Path, skills: list[Path]) -> list[str]:
     errors = []
     for skill_md in skills:
         try:
-            names = install.read_vendor_manifest(skill_md.parent)
+            names = read_vendor_manifest(skill_md.parent)
         except ValueError:
             continue  # reported by validate_skill
         rel = skill_md.parent.relative_to(root).as_posix()
         for name in names:
             if name in owner:
-                errors.append(f"{rel}/{install.VENDOR_MANIFEST}: {name!r} is also vendored by {owner[name]}; use another file name")
+                errors.append(f"{rel}/{VENDOR_MANIFEST}: {name!r} is also vendored by {owner[name]}; use another file name")
             owner[name] = rel
     return errors
 
@@ -277,14 +279,14 @@ def check_vendor_names(root: Path, skills: list[Path]) -> list[str]:
 def check_registry_file() -> list[str]:
     """Problems with the harness registry next to install.py, which every installer and project-side script takes its
     facts from (not under --root: the registry belongs to the installer that is running)."""
-    path = install.REGISTRY
+    path = source.REGISTRY
     if not path.is_file():
         return ["scripts/harnesses.json is missing; it is the one home of per-harness facts (PRINCIPLES §2.5)"]
     try:
-        data = install.parse_registry(path.read_text(encoding="utf-8"))
+        data = parse_registry(path.read_text(encoding="utf-8"))
     except ValueError as exc:
         return [f"scripts/harnesses.json is not valid JSON ({exc})"]
-    return [f"scripts/harnesses.json: {p}" for p in install.check_registry(data)]
+    return [f"scripts/harnesses.json: {p}" for p in check_registry(data)]
 
 
 def validate_skill(skill_md: Path, root: Path, opts: argparse.Namespace, deny: list, seen: dict[str, Path], principles: dict[int, int]) -> tuple[list[str], list[str]]:
@@ -372,14 +374,14 @@ def validate_skill(skill_md: Path, root: Path, opts: argparse.Namespace, deny: l
 
     # Vendored files: the manifest is a separate file because the front matter has no field for a file list.
     try:
-        install.read_vendor_manifest(skill_dir)
+        read_vendor_manifest(skill_dir)
     except ValueError as exc:
         errors.append(f"{rel}: {exc}")
 
     # Files: top-level layout, denylist, references.
     if (skill_dir / "evals" / "tasks").exists():
         err("evals/tasks/ would be installed with the skill; task evals live in scripts/task-evals/<skill>/")
-    allowed_top = {"SKILL.md", "references", "scripts", "assets", "evals", install.VENDOR_MANIFEST}
+    allowed_top = {"SKILL.md", "references", "scripts", "assets", "evals", VENDOR_MANIFEST}
     for child in sorted(skill_dir.iterdir()):
         if child.name in SKIP_DIRS:
             continue

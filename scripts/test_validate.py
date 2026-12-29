@@ -350,10 +350,10 @@ class RegistryCheck(unittest.TestCase):
             bad = Path(tmp) / "harnesses.json"
             for text, message in (("not json", "not valid JSON"), ('{"version": 1, "harnesses": {}}', "non-empty object")):
                 bad.write_text(text, encoding="utf-8")
-                with mock.patch.object(validate.install, "REGISTRY", bad):
+                with mock.patch.object(validate.source, "REGISTRY", bad):
                     found = validate.check_registry_file()
                 self.assertTrue(any(message in p for p in found), found)
-            with mock.patch.object(validate.install, "REGISTRY", Path(tmp) / "missing.json"):
+            with mock.patch.object(validate.source, "REGISTRY", Path(tmp) / "missing.json"):
                 self.assertIn("is missing", validate.check_registry_file()[0])
 
 
