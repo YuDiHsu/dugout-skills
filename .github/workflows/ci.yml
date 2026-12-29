@@ -9,8 +9,8 @@ name: CI
 # reports, because branch protection requires the three check names.
 #
 # Actions are pinned to commits and Python packages to versions with hashes (.github/requirements/, made from the .in files
-# there with `uv pip compile --universal --python-version <3.9 for checks, 3.13 for lint> --generate-hashes`); Dependabot
-# proposes updates monthly.
+# there with `uv pip compile --universal --python-version <3.9 for checks, 3.13 for lint> --generate-hashes`). Dependabot
+# proposes updates of the actions monthly; the packages are updated by hand (.github/dependabot.yml says why).
 
 on:
   push:

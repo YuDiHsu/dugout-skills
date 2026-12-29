@@ -1,4 +1,6 @@
-# The workflows pin actions to commits and packages to versions with hashes; these monthly pull requests keep the pins current.
+# The workflows pin actions to commits; these monthly pull requests keep the pins current. Not the Python packages in
+# .github/requirements/: Dependabot writes one version for every Python, which breaks the Python 3.9 job. Remake those by
+# hand (CONTRIBUTING.md, Checks).
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -7,15 +9,6 @@ updates:
       interval: monthly
     groups:
       actions:
-        patterns: ["*"]
-    commit-message:
-      prefix: ci
-  - package-ecosystem: pip
-    directory: /.github/requirements
-    schedule:
-      interval: monthly
-    groups:
-      python:
         patterns: ["*"]
     commit-message:
       prefix: ci
