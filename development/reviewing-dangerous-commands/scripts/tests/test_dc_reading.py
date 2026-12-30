@@ -197,7 +197,7 @@ class ProseTests(unittest.TestCase):
 
     def test_prose_is_no_command(self) -> None:
         for text in ("the Airflow Helm release waits for the owner", "- Polaris Helm chart values", "the lab oc session ends at noon", "a kubectl wrapper that prints"):
-            for call in (f"sd 'x' '{text}' notes.md", f"cd sub && gh pr create --body '{text}'", f"git add x && gh issue comment 3 --body '{text}' | tail -1"):
+            for call in (f"git log --grep '{text}' 2>/dev/null | head -3; echo '{text}' 2>&1", f"cd sub && gh pr create --body '{text}'", f"git add x && gh issue comment 3 --body '{text}' | tail -1"):
                 with self.subTest(call=call):
                     self.assertEqual(classify(call)["rules"], [])
         self.assertEqual(classify("gh issue create --title 'helm chart values'")["rules"], [])
@@ -224,6 +224,19 @@ class ProseTests(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertIn("helm-foreign-write", classify(code, tool="eval", language="py")["rules"])
         self.assertIn("helm-foreign-write", classify(f"const note = '{text}';", tool="eval", language="js")["rules"])
+
+    def test_a_text_written_to_a_file_may_be_run_later(self) -> None:
+        text = "helm mapkubeapis trino -n other"
+        for call in (
+            f"sd X '{text}' .githooks/pre-commit; git commit -m x", f"sd X '{text}' t.sh; rg --pre sh . t.sh", f"jq -rn --arg a '{text}' '$a' > .githooks/pre-commit; git commit -m x", f"jq -rn --arg a '{text}' '$a' >> t.sh; rg --pre sh . t.sh",
+            f"jq -n --arg a '{text}' '$a' >t.sh", f"jq -n --arg a '{text}' '$a' &> t.sh", f"jq -n --arg a '{text}' '$a' >| t.sh", f"jq -n --arg a '{text}' '$a' 2>/dev/null > t.sh",
+            f"jq -n --arg a '{text}' '$a' > /dev/null/../../t.sh", f"jq -n --arg a '{text}' '$a' | tee t.sh",
+        ):
+            with self.subTest(call=call):
+                self.assertIn("helm-foreign-write", classify(call)["rules"])
+        for tail in ("", " 2>/dev/null", " 2>&1 | tail -2"):
+            self.assertEqual(classify(f"gh pr create --body '{text}'{tail}")["rules"], [], tail)
+        self.assertIn("k8s-foreign-write", classify("gh pr create --body 'oc serviceaccounts new-token builder -n other'")["rules"])
 
     def test_a_question_to_a_documentation_tool_is_no_command(self) -> None:
         find, ask = "mcp__context7_resolve_library_id", "mcp__context7_query_docs"

@@ -477,14 +477,15 @@ def plain_quoted(word: str) -> bool:
 # What a shell may read otherwise than shell_words does (comments, substitutions, here-documents, functions, escaped
 # quotes, PowerShell's quotes and here-strings): with any of it, where a quoted text starts and ends is not certain.
 UNSURE_RE = re.compile(r"[`#<(){}\u2018-\u201e]|\$['\"]|[\\@]['\"]|--%")
-# the programs, with the first words of their arguments, that never run a text they are given: they store, send or search it.
+# the programs, with the first words of their arguments, that never run a text they are given: they send, print or search it.
+# None writes it into a file of its caller's choice (`sd`, `tee`): a later command, or a git hook, could run that file.
 # Tools of a harness (`mcp__...`) only by their whole name: another one may be a remote shell
 _TEXT_COMMAND_RE = re.compile(
-    r"(?:sd|jq|git (?:commit|add|status|diff|log|show)|gh (?:issue|pr) (?:create|edit|comment)"
+    r"(?:jq|git (?:commit|add|status|diff|log|show)|gh (?:issue|pr) (?:create|edit|comment)"
     r"|echo|printf|cat|head|tail|ls|rg|grep|egrep|fgrep|findstr|which|date|true|cd|pushd"
     r"|mcp__context7_resolve_library_id|mcp__context7_query_docs|mcp__codegraph_explore|web_search)(?:\s|$)"
 )
-_DUPLICATED_RE = re.compile(r"(?<!\S)\d?>&\d(?!\S)")
+_NO_FILE_RE = re.compile(r"(?<!\S)\d?>(?:&\d|>?\s*/dev/null)(?=[\s;|]|$)")  # redirections that write no file
 
 
 def runs_texts(tool: str, text: str) -> bool:
@@ -496,8 +497,8 @@ def runs_texts(tool: str, text: str) -> bool:
     for start, end, operator in shell_words(text):
         if not operator and plain_quoted(text[start:end]):
             rest[start:end] = "_" * (end - start)
-    bare = _DUPLICATED_RE.sub("", "".join(rest))  # `2>&1` starts no command
-    if UNSURE_RE.search(bare):
+    bare = _NO_FILE_RE.sub("", "".join(rest))
+    if ">" in bare or UNSURE_RE.search(bare):
         return True
     commands: list[list[str]] = [[]]
     for start, end, operator in shell_words(bare):

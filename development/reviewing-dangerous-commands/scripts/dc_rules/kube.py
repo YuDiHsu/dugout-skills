@@ -52,7 +52,7 @@ KUBE_VALUE_FLAGS = {
 KUBE_WRITE = KUBE_POD_ACCESS | KUBE_CLUSTER_VERBS | KUBE_SUBCOMMAND | {
     "extract", "create", "apply", "delete", "replace", "patch", "edit", "scale", "autoscale", "label", "annotate", "expose", "run",
     "new-app", "new-build", "start-build", "cancel-build", "import-image", "tag", "policy", "secrets", "idle", "observe", "registry", "image",
-    "rollback", "deploy", "cancel", "replace-manager", "alpha", "ex",
+    "rollback", "deploy", "cancel", "replace-manager", "alpha", "ex", "serviceaccounts", "sa", "import",
 }
 SECRET_VALUE_OUTPUT = re.compile(r"^(?:yaml|json|jsonpath|go-template|template|custom-columns)", re.I)
 REDIRECT_RE = re.compile(r"^\d*[<>]")
