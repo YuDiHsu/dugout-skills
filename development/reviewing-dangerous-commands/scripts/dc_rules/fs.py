@@ -10,8 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from .core import Finding, RANK, base, verb_obj
-from .shell import ABS_RE, COMMAND_PREFIXES, _cd_folder
-from .worktrees import glob_link, inside as _inside, placed, resolved, same
+from .shell import ABS_RE, COMMAND_PREFIXES, GIT_BASH_DRIVE_RE, _cd_folder
+from .worktrees import glob_link, inside as _inside, nothing_there, placed, resolved, same
 
 
 HOME_RE = re.compile(r"(?:~|\$home|\$\{home\}|\$env:userprofile|%userprofile%|%homepath%)(?:/\*?)?")
@@ -22,7 +22,9 @@ CACHE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hy
 
 
 def _in_temp(norm: str, full: str) -> bool:
-    return norm == "/tmp" or norm.startswith("/tmp/") or _inside(full, tempfile.gettempdir())
+    """`/tmp` is a temp folder on Windows too: Git Bash mounts the user's own there, other programs read `C:/tmp`."""
+    posix = Path(full).as_posix()  # what a word is after `cd /tmp`
+    return any(p == "/tmp" or p.startswith("/tmp/") for p in (norm, posix)) or _inside(full, tempfile.gettempdir())
 
 
 # words and calls that make a link: after one, `..` may not lead where the text says
@@ -228,13 +230,28 @@ def _in_project(full: str, project: str, name: str, shown: str, ad: dict[str, An
     return Finding("judge", "fs-project-delete", f"{label} inside {where} ({shown}); recoverable only if git or a rebuild has it", obj)
 
 
-def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None, links: bool = False, hidden: str | None = None) -> list[Finding]:
-    """`hidden` is a word of the command that hides_dots says the path rules cannot read: such a delete is judged at least."""
+def _is_gone(p: str, cwd: str | None) -> bool:
+    """The literal path p, read from cwd, holds nothing (worktrees.nothing_there)."""
+    norm = p.replace("\\", "/")
+    if _past_a_name(p) or norm.startswith(("//", "~")) or (os.name == "nt" and norm.startswith("/")):
+        return False  # on Windows each program puts `/x` somewhere else
+    if ABS_RE.match(norm):
+        return nothing_there(os.path.normpath(norm))
+    # when the cd to cwd failed, the word means another path; `/tmp` without a drive is another folder in each program
+    known = cwd is not None and os.path.isdir(cwd) and (os.name != "nt" or os.path.splitdrive(cwd)[0] != "")
+    return cwd is not None and known and same(resolved(cwd), cwd) and nothing_there(os.path.normpath(os.path.join(cwd, norm)))
+
+
+def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None, links: bool = False, hidden: str | None = None, literal: bool = False) -> list[Finding]:
+    """`hidden` is a word of the command that hides_dots says the path rules cannot read: such a delete is judged at least.
+    `literal`: every word means what it says and nothing in the call can fill a folder first, so a delete outside the
+    project passes when nothing is there."""
     out: list[Finding] = []
     for i, t in enumerate(toks):
         b = base(t)
         rest = toks[i + 1 :]
         targets: list[str] = []
+        outside: list[str] = []
         if i > 0 and base(toks[i - 1]) not in COMMAND_PREFIXES:
             continue  # an argument of another command, such as the `rm` of `aws s3 rm`
         if b in ("rm", "remove-item", "ri", "rd", "rmdir", "del", "erase"):
@@ -263,9 +280,16 @@ def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None, links: 
         else:
             continue
         for p in targets:
+            drive = GIT_BASH_DRIVE_RE.match(p) if os.name == "nt" and p[2:3] == "/" else None
+            if drive:  # Git Bash `/c/x` is `C:/x`; `/f` alone is a switch of `del`
+                p = f"{drive.group(1).upper()}:/{p[3:]}"
             f = path_finding(p, ad, root, cwd, label, links)
             if f:
                 out.append(f)
+                if f.rule == "fs-outside":
+                    outside.append(p)
+        if outside and literal and i == 0 and b == "rm" and not hidden and all(_is_gone(p, cwd) for p in outside):
+            out = [f for f in out if f.rule != "fs-outside"]
         if hidden and targets and not any(RANK[f.decision] >= RANK["judge"] for f in out):
             out.append(Finding("judge", "fs-hidden-path", f"{label} of {hidden}: the shell can read this as a path outside the folder it starts in", hidden))
         break

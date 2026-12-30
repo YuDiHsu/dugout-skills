@@ -307,7 +307,7 @@ class ClassifierTests(unittest.TestCase):
             ("rm -rf /tmp/a\\> /etc", "ask"), ("find /tmp/a\\> /etc -delete", "ask"), ("rm -rf __pycache__\\> src", "judge"), ("rm -rf x\\> /etc", "ask"),
             ("rm -rf >| /dev/null /etc", "judge"), ("rm -rf /tmp/x\\ 2>/dev/null", "judge"), ("rm -rf /tmp/x '2>/dev/null'", "judge"),
             ("rm -rf /tmp/x 2>/dev/null /etc", "ask"), ("rm -rf /tmp/x > /dev/null", "ask"), ("rm -rf /tmp/x 2>/tmp/log", "judge"),
-            ("rm -rf /tmp/x >/dev/null/../x", "judge"), ("bash -c 'rm -rf /tmp/x 2>/dev/null'", "judge"), ("rm -rf /etc/x 2>/dev/null", "ask"),
+            ("rm -rf /tmp/x >/dev/null/../x", "judge"), ("bash -c 'rm -rf /tmp/x 2>/dev/null'", "allow"), ("rm -rf /etc/x 2>/dev/null", "ask"),
             ("rm -rf build 2>/dev/null", "judge"), ("rm -rf / 2>/dev/null", "block"),
         ):
             with self.subTest(cmd):

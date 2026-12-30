@@ -15,6 +15,7 @@ from .git import _git_run
 
 SECONDS = 2  # one question to git; no answer in time means no worktree is known and the owner is asked
 GLOB_ENTRIES = 5000  # entries a glob may match before the search for links gives up and the owner is asked
+EMPTY_FOLDERS = 500  # folders an empty tree may hold before it counts as not empty
 
 
 class Listed(NamedTuple):
@@ -100,6 +101,32 @@ def _is_link(entry: os.DirEntry[str]) -> bool:
         return True
     # a junction, which is_symlink does not name
     return os.name == "nt" and entry.stat(follow_symlinks=False).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+
+
+def nothing_there(full: str) -> bool:
+    """`full` does not exist, or is a folder whose whole tree holds only folders; no link leads to it and none is in it.
+    What cannot be read, or holds many folders, counts as something."""
+    if not same(resolved(full), full):
+        return False
+    try:
+        if not stat.S_ISDIR(os.lstat(full).st_mode):
+            return False
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    folders, seen = [full], 0
+    while folders:
+        try:
+            with os.scandir(folders.pop()) as entries:
+                for entry in entries:
+                    seen += 1
+                    if seen > EMPTY_FOLDERS or _is_link(entry) or not entry.is_dir(follow_symlinks=False):
+                        return False
+                    folders.append(entry.path)
+        except OSError:
+            return False
+    return True
 
 
 def glob_link(full: str) -> str:

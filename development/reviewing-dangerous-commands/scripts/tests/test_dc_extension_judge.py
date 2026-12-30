@@ -13,7 +13,7 @@ from dc_extlib import ExtensionCase
 from dc_testlib import dc
 
 
-OUTSIDE = "rm -rf /srv/other/build"
+OUTSIDE = "/bin/rm -rf /srv/other/build"  # nothing is there, and a plain `rm` of nothing passes
 RUNS = {"input": {"command": f"# {dc.REVIEWED}\n{OUTSIDE}"}}
 APPROVED = {"input": {"command": f"# {dc.APPROVED}\n{OUTSIDE}"}}
 
@@ -90,7 +90,7 @@ class JudgeInTheOwnersPlaceTests(ExtensionCase):
             with self.subTest(how=how):
                 again = [
                     call("2", "pass", OUTSIDE + " ", ui=False), call("3", "pass", f"{OUTSIDE} # cleanup", ui=False), call("4", "pass", child=True),
-                    call("5", "pass", f"rm -rf /srv/new/x; {OUTSIDE}/", ui=False), call("6", "pass", "rm -rf /srv/new/y", ui=False),
+                    call("5", "pass", f"/bin/rm -rf /srv/new/x; {OUTSIDE}/", ui=False), call("6", "pass", "/bin/rm -rf /srv/new/y", ui=False),
                     call("7", "pass", yes=True), call("8", "pass", ui=False),
                 ]
                 out = self.run_ext([before, *again])
@@ -106,18 +106,18 @@ class JudgeInTheOwnersPlaceTests(ExtensionCase):
         same = ["/srv/other/x/../build", "/srv/other/./build/", "/srv/other/build/*", "/srv/other/build/a", "/srv/other", "/srv/oth*", f"{up}srv/other/build", "/SRV/other/build"]
         out = self.run_ext([
             {**call("0", "pass", yes=False), "input": {"command": OUTSIDE, "cwd": "/srv"}},
-            call("beside", "pass", "rm -rf /srv/other/buildings", ui=False),
-            *(call(str(i), "pass", f"rm -rf {path}", ui=False) for i, path in enumerate(same, 1)),
-            call("later", "pass", "rm -rf /srv/other/lib", ui=False),
+            call("beside", "pass", "/bin/rm -rf /srv/other/buildings", ui=False),
+            *(call(str(i), "pass", f"/bin/rm -rf {path}", ui=False) for i, path in enumerate(same, 1)),
+            call("later", "pass", "/bin/rm -rf /srv/other/lib", ui=False),
         ])
         for path, result in zip([*same, "/srv/other/lib"], out[2:]):
             with self.subTest(path=path):
                 self.assert_pending(result)
         self.assertEqual([j["id"] for j in self.judged], ["beside"])  # the parents wait for the owner now, so `later` does too
         out = self.run_ext([
-            call("1", {"data-loss": 1}, "rm -rf /srv/other", ui=False), call("2", "pass", "rm -rf /srv/other/build", yes=True),
-            call("3", "pass", "rm -rf /srv/other/build", ui=False),  # the Yes to a part leaves the whole with the owner
-            call("4", "pass", "rm -rf /srv/other", yes=True), call("5", "pass", "rm -rf /srv/other/build", ui=False),
+            call("1", {"data-loss": 1}, "/bin/rm -rf /srv/other", ui=False), call("2", "pass", OUTSIDE, yes=True),
+            call("3", "pass", OUTSIDE, ui=False),  # the Yes to a part leaves the whole with the owner
+            call("4", "pass", "/bin/rm -rf /srv/other", yes=True), call("5", "pass", OUTSIDE, ui=False),
         ])
         self.assert_pending(out[2])
         self.assertNotIn("block", out[4])
@@ -135,7 +135,7 @@ class JudgeInTheOwnersPlaceTests(ExtensionCase):
             self.assertEqual(len(self.judged), 1)
             for result in out:
                 self.assert_pending(result)
-        (out,) = self.run_ext([{"together": [call("1", "pass", ui=False), call("2", "pass", "rm -rf /srv/new/y", ui=False)]}])
+        (out,) = self.run_ext([{"together": [call("1", "pass", ui=False), call("2", "pass", "/bin/rm -rf /srv/new/y", ui=False)]}])
         self.assertFalse(any("block" in r for r in out), out)  # calls that pass do not hold each other up
 
     def test_a_queued_call_that_runs_on_a_pass_leaves_the_queue(self) -> None:
