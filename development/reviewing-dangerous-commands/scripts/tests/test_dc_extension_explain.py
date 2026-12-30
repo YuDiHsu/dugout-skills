@@ -117,7 +117,7 @@ class ExplainTests(ExtensionCase):
                 {"role": "assistant", "content": [{"type": "text", "text": "AGENTWORDS this is safe"}]},
                 self.refusal("1", f'Tool "bash" is blocked by tool policy.\nReason: {refusal}'),
             ]},
-            {"id": "2", "tool": "bash", "input": {"command": branch}, "yes": False, "model": self.ANSWER},
+            {"id": "2", "tool": "bash", "input": {"command": branch}, "yes": False, "model": {**self.ANSWER, "does": "ブランチを削除します。"}},
         ])
         (asked,) = self.asked
         request = asked["request"]

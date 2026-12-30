@@ -5,6 +5,7 @@ Run:  python test_dc_worktrees.py   (add -v for one line per test). Exit status 
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -13,8 +14,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from dc_testlib import DEMO, dc, remove_tree
-from dc_rules import fs, worktrees
+from dc_testlib import DEMO, classify, dc, remove_tree
+from dc_rules import fs, hcsend, worktrees
 
 
 @unittest.skipUnless(shutil.which("git"), "git is not installed")
@@ -194,6 +195,17 @@ class WorktreeTests(unittest.TestCase):
         def objects(path: object) -> list:
             return dc.classify("bash", f"rm -rf {path}", self.ad, self.main)["objects"]
         self.assertNotEqual(objects("data/raw"), objects("../wt/data/raw"))
+
+    def test_an_agent_in_a_worktree_works_in_the_project(self) -> None:
+        def agent(folder: Path) -> list:
+            facts = {"address": "t1", "state": "live", "status": {"app": "omp", "state": "idle"}, "foreground": {"name": "omp", "argv": ["omp"], "cwd": str(folder)}}
+            with mock.patch.object(hcsend, "terminal_facts", return_value=json.dumps(facts)):
+                return classify("hc send t1 'deploy.sh --env prod'", root=self.main)["rules"]
+
+        self.assertEqual([agent(f) for f in (self.main, self.main / "sub", self.wt, self.wt / "sub")], [[], [], [], []])
+        for stranger in ("wt-not", "swapped"):
+            self.assertEqual(agent(self.base / stranger), ["no-prod-deploy"], stranger)
+        self.assertEqual(agent(self.base / "other"), ["no-prod-deploy"])
 
     def test_git_that_cannot_answer_leaves_the_owner(self) -> None:
         for answer in (None, (128, "")):

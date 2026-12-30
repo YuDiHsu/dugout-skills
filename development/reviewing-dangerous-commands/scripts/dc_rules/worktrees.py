@@ -131,6 +131,15 @@ def glob_link(full: str) -> str:
     return ""
 
 
+def in_repository(folder: str, root: str) -> bool:
+    """`folder` lies in the project or in a worktree of its repository, whatever way either is written."""
+    real = os.path.realpath(folder)
+    if inside(real, os.path.realpath(root)):
+        return True
+    listed = _listed(root)
+    return any(inside(real, os.path.realpath(f)) and _still_ours(f, listed.common) for f in listed.live)
+
+
 def _takes(full: str, folder: str) -> bool:
     """Deleting `full`, which may be a glob, may take `folder` with it: it is that folder or holds it."""
     words, names = _norm(full).rstrip(os.sep).split(os.sep), _norm(folder).split(os.sep)

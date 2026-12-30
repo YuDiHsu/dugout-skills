@@ -59,6 +59,7 @@ from .harness import (
     merge_findings, norm, note_prompt, pending_reason, pinned_folders, queue_call, record_yes, review_files,
     skill_file_patterns, skill_folders, who_of, within,
 )
+from .hcsend import without_agent_messages
 from .judge import prefilter_pattern
 from .log import log_entry, redact
 from .shell import SHELLS
@@ -683,10 +684,17 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
             "danger-review: the approval gate, its nonces and the hook's state folder belong to the review; a command may not name them. "
             "Only the hook starts the gate, and only for a call the owner is to be asked about. Remove it from the call."
         ))
+
+    def own(source: str) -> list[dict[str, str]]:
+        commands = read(source).commands
+        return codex_findings(source, ad, commands) + review_file_findings(source, root, cwd, adapter_path, skill_dir, env) + stdin_findings(source, commands)
+
     extra: list[dict[str, str]] = []
     for view in views:
-        commands = read(view).commands
-        found = codex_findings(view, ad, commands) + review_file_findings(view, root, cwd, adapter_path, skill_dir, env) + stdin_findings(view, commands)
+        found = own(view)
+        if found:
+            data = without_agent_messages(view, root)
+            found = own(data) if data != view else found
         extra += [f for f in found if f["rule"] not in {e["rule"] for e in extra}]
     # the cheap prefilter the omp extension uses too, over the text the adapter's rules read: a command with none of the
     # words the rules look for is not classified

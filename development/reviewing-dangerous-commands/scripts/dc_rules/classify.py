@@ -24,11 +24,12 @@ from .explain import request
 from .fs import LINK_RE, code_rmtree, fs, hides_dots
 from .git import GIT_VALUE_FLAGS, git
 from .grants import GRANTS_NAME, grantable, live_grants
+from .hcsend import answers, calls_of, code_commands, folder_of, forget as forget_terminals, runs_in_shell, same_terminal, typed, without_agent_messages
 from .judge import JUDGE_CHARS, JUDGE_IDS, judge_pattern, judge_request, prefilter_pattern
 from .kube import helm, kube
 from .log import redact
 from .pyview import python_view
-from .shell import ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _cd_folder, _cd_target, _heredocs, own_cli_text, shell_words, split_segments, texts_of, tokenize, tool_word, until_operator
+from .shell import ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _cd_folder, _cd_target, _heredocs, own_cli_text, plain_quoted, runs_texts, shell_words, split_segments, texts_of, tokenize, tool_word, until_operator
 from .unknown import unknown_tool
 from .worktrees import forget as forget_worktrees
 
@@ -102,6 +103,7 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
     pushed: list[str | None] = []
     cd_unseen = False  # a cd the tracking missed (`{ cd x; ...}`, `bash -c "cd x && ..."`): git then runs in an unknown folder
     git_env = False  # GIT_DIR or GIT_WORK_TREE was set on this line: git then works on a repository we cannot name
+    runs: bool | None = None  # something here may run a text it holds; read once, when a text names helm, oc or kubectl
     moved: set[str] = set()  # branch names an earlier command of this line renamed, copied or moved
     for seg in split_segments(text) if split else ([text.strip()] if text.strip() else []):
         toks0 = tokenize(seg)
@@ -136,10 +138,14 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
                         continue
                     for i in range(len(ptoks)):
                         b = tool_word(ptoks, i)
-                        if b in ("kubectl", "oc"):
-                            seg_findings += kube(b, until_operator(ptoks[i + 1 :]), ad, cwd)
-                        elif b == "helm":
-                            seg_findings += helm(until_operator(ptoks[i + 1 :]), ad)
+                        if b not in ("kubectl", "oc", "helm"):
+                            continue
+                        runs = runs_texts(tool, text) if runs is None else runs
+                        prose = not runs and s != seg  # the words of the line itself are no prose
+                        if b == "helm":
+                            seg_findings += helm(until_operator(ptoks[i + 1 :]), ad, prose)
+                        else:
+                            seg_findings += kube(b, until_operator(ptoks[i + 1 :]), ad, cwd, prose)
                     gtoks = tokenize(part, True, True) if "git" in part.lower() else []
                     for i in range(len(gtoks)):
                         if tool_word(gtoks, i) == "git":
@@ -171,7 +177,28 @@ def _scan_view(view: tuple[list[str], list[str]], ad: dict[str, Any], root: Path
     return findings
 
 
-def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None, start: str | None) -> tuple[list[Finding], str]:
+def _elsewhere(texts: list[str], ad: dict[str, Any], root: Path, depth: int) -> list[Finding]:
+    """The findings of what the `hc` calls of command texts do in another terminal: a text a shell gets there runs like a
+    command typed here, in that terminal's folder and behind what was sent there before. hc is asked only about a text
+    that raises something."""
+    calls = calls_of(texts) if depth < 4 else []
+    findings = answers(calls, "\n".join(texts))
+    sent: list[tuple[str, str, bool]] = []
+    for command, terminal, always in typed(calls):
+        # `cd -`: paths mean nothing until the terminal's folder is known
+        alone = _review("bash", "cd -\n" + command, ad, root, None, None, depth + 1)[0]
+        if alone and (always or runs_in_shell(terminal)):
+            before = [c for c, name, how in sent if how == always and same_terminal(name, terminal)]
+            folder = folder_of(terminal)
+            if folder:
+                findings += _review("bash", "\n".join([*before, command]), ad, root, None, folder, depth + 1)[0]
+            if before or not folder:
+                findings += alone
+        sent.append((command, terminal, always))
+    return findings
+
+
+def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None, start: str | None, depth: int = 0) -> tuple[list[Finding], str]:
     """(findings, reviewed): the generic findings of text, and the text the adapter's ask and judge rules run
     over: for bash the text without data heredoc bodies and without parsed Python bodies, plus each parsed
     body's view; for an eval cell with a view, the view."""
@@ -179,10 +206,11 @@ def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str 
     if tool == "eval":
         view = None if language == "js" else python_view(text)
         if view is None:
-            return _scan("eval", text, ad, root, links=links, start=start), text
-        return _scan_view(view, ad, root, links, start), "\n".join([*view[0], *view[1]])
+            return _scan("eval", text, ad, root, links=links, start=start) + _elsewhere(code_commands(text), ad, root, depth), text
+        elsewhere = _elsewhere(["\n".join(view[0]), *code_commands("\n".join(view[1]))], ad, root, depth)
+        return _scan_view(view, ad, root, links, start) + elsewhere, "\n".join([*view[0], *view[1]])
     kept, bodies = _heredocs(text)
-    findings = _scan("bash", kept, ad, root, links=links, start=start)
+    findings = _scan("bash", kept, ad, root, links=links, start=start) + _elsewhere([text], ad, root, depth)
     reviewed = [kept]
     for body, view in bodies:  # `python - <<EOF`, `psql <<EOF`: the body is code
         if view is None:
@@ -200,35 +228,12 @@ GH_MESSAGE_ALONE_RE = re.compile(r"--(?:title|body)")
 GH_MESSAGE_ATTACHED_RE = re.compile(r"--(?:title|body)=([\"'].*)", re.S)
 
 
-def _plain_quoted(word: str) -> bool:
-    """True for a word that is exactly one quoted string whose content shell does not expand: single-quoted, or
-    double-quoted with no `$` and no backtick (so also no `\\$`). `"x"$(cat .env)` and `'a'b` are not."""
-    if len(word) < 2 or word[-1] != word[0] or word[0] not in "'\"":
-        return False
-    inner = word[1:-1]
-    if word[0] == "'":
-        return "'" not in inner
-    if "$" in inner or "`" in inner:
-        return False
-    i = 0
-    while i < len(inner):
-        if inner[i] == "\\":
-            i += 2
-            if i > len(inner):  # the backslash escapes the closing quote
-                return False
-        elif inner[i] == '"':
-            return False
-        else:
-            i += 1
-    return True
-
-
 def strip_message_values(text: str) -> str:
     """text with the message values of commands that only record a message emptied (`''`), so a block rule does
     not read a commit message as if it were a command. Covers `git commit|tag|notes|merge|revert` with
     `-m VALUE`, `-mVALUE`, `-am VALUE`, `--message VALUE`, `--message=VALUE` and `gh pr|issue create|edit` with
     `--title`/`--body` (VALUE or `=VALUE`), up to the next `;`, `&&`, `||`, `|` or line end. A value is removed
-    only when it is one quoted string the shell does not expand (see `_plain_quoted`): `"$(cat .env)"` runs, so
+    only when it is one quoted string the shell does not expand (see `plain_quoted`): `"$(cat .env)"` runs, so
     it stays; `-F file` reads a file and stays; a heredoc body is not touched."""
     words = shell_words(text)
     spans: list[tuple[int, int]] = []
@@ -261,12 +266,12 @@ def strip_message_values(text: str) -> str:
         while is_word(k):
             w = raw(k)
             if alone.fullmatch(w) and is_word(k + 1):
-                if _plain_quoted(raw(k + 1)):
+                if plain_quoted(raw(k + 1)):
                     spans.append((words[k + 1][0], words[k + 1][1]))
                 k += 2
                 continue
             m = attached.fullmatch(w)
-            if m and _plain_quoted(m.group(1)):
+            if m and plain_quoted(m.group(1)):
                 spans.append((words[k][0] + m.start(1), words[k][1]))
             k += 1
         i = max(k, i + 1)
@@ -372,6 +377,10 @@ def from_folder(text: str, root: Path, cwd: Path | None) -> str:
     except ValueError:
         shown = folder.as_posix()
     return f"cd {shlex.quote(shown)}\n{text}"
+
+
+# the rules that read all of a call, a message to an agent included
+GUARDS = frozenset(("approval-forgery", "approval-marker", "grants-file", "queue-file"))
 
 
 def analyse(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, cwd: Path | None = None) -> list[Finding]:
@@ -487,19 +496,20 @@ def _context_line(result: dict[str, Any]) -> str:
     return line if len(line) <= 400 else line[:397] + "..."
 
 
-def owner_dialog(findings: list[Finding], tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, until: float | None = None, broken: bool = False, cwd: Path | None = None) -> dict[str, Any] | None:
+def owner_dialog(findings: list[Finding], tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, until: float | None = None, broken: bool = False, cwd: Path | None = None, read: str | None = None) -> dict[str, Any] | None:
     """What the owner is shown about these findings (dialog.py), with the request for a model's explanation of them
     (explain.py) when the adapter asks for one, or None when it cannot be built: the plain English reasons are shown
     then. Display only, so no failure here may reach the decision. The triggering lines of a multi-line call are
     searched for until the time.monotonic() `until`; None searches for none. `broken`: the findings are failures of
-    the review itself, which the dialog says and no model is asked about."""
+    the review itself, which the dialog says and no model is asked about. `read` is the text the findings come from when
+    that is not `text` itself: the same lines with a message to an agent emptied."""
     try:
         labels = load_labels(ad["owner_dialog"]["language"])
         shown = sorted(findings, key=lambda f: -RANK[f.decision])
         lines: dict[tuple[str, str, str, str], list[int]] = {}
         if until is not None and "\n" in text:
             try:
-                lines = locate(tool, text, shown, lambda source: analyse(tool, source, ad, root, language, cwd), re.compile(prefilter_pattern(ad), re.I), until)
+                lines = locate(tool, text if read is None else read, shown, lambda source: analyse(tool, source, ad, root, language, cwd), re.compile(prefilter_pattern(ad), re.I), until)
             except Exception:  # noqa: BLE001 - no line is named
                 lines = {}
         dialog = compose(items_of(shown, lines), labels, ad["owner"], tool, text, broken)
@@ -544,12 +554,28 @@ def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str
       dialog    only for ask and judge: what the owner dialog shows (dialog.py); absent when it cannot be built
     A project hook (adapter key `hook`) adds findings; it can raise a decision, never lower it.
     `cwd` is the folder the call starts in when the harness says it (relative paths are read from there); a project hook
-    then gets the text behind a `cd` to it."""
+    then gets the text behind a `cd` to it.
+    When something is found, the message of a `hc send` to a coding agent is emptied and the rest reviewed again
+    (hcsend.py): hc is asked who receives it only then."""
     owner = ad.get("owner", DEFAULTS["owner"]) if isinstance(ad, dict) else DEFAULTS["owner"]
     started = time.monotonic()
     forget_worktrees()
+    forget_terminals()
+
+    def with_hook(source: str, found: list[Finding]) -> list[Finding]:
+        if not ad.get("hook") or any(f.decision == "block" for f in found):
+            return found
+        return found + hook_findings(ad, root, tool, from_folder(source, root, cwd) if tool == "bash" else source, hook_context)
+
+    read = text
     try:
         findings = analyse(tool, text, ad, root, language, cwd)
+        fast = time.monotonic() - started < 1.0  # a slow reading (git probes) is not repeated to find lines
+        findings = with_hook(text, findings)
+        if findings and tool == "bash" and not any(f.rule in GUARDS for f in findings):
+            read = without_agent_messages(text, root)
+            if read != text:
+                findings = with_hook(read, analyse(tool, read, ad, root, language, cwd))
     except UNREADABLE as exc:
         # fail closed: a text the reviewer cannot read goes to the owner
         failed = [Finding("ask", "classifier-error", f"classifier error, the owner decides: {type(exc).__name__}: {exc}", review_error=True)]
@@ -558,9 +584,6 @@ def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str
         if dialog:
             result["dialog"] = dialog
         return result
-    fast = time.monotonic() - started < 1.0  # a slow reading (git probes) is not repeated to find lines
-    if ad.get("hook") and not any(f.decision == "block" for f in findings):
-        findings += hook_findings(ad, root, tool, from_folder(text, root, cwd) if tool == "bash" else text, hook_context)
     result = _result(findings, owner)
     decision = result["decision"]
     ttl = ad.get("grants", {}).get("ttl_minutes", 0)
@@ -576,7 +599,7 @@ def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str
     elif decision == "allow" and re.search(judge_pattern(ad), text, re.I):
         result["mark"] = "reviewed"
     if decision in ("ask", "judge"):
-        dialog = owner_dialog(findings, tool, text, ad, root, language, search_until(started) if fast else None, "review_error" in result, cwd)
+        dialog = owner_dialog(findings, tool, text, ad, root, language, search_until(started) if fast else None, "review_error" in result, cwd, read)
         if dialog:
             result["dialog"] = dialog
     return result

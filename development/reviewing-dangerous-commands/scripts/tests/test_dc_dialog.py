@@ -249,10 +249,34 @@ class ExplanationTests(unittest.TestCase):
         for bad in (None, "", "sure, here: " + json.dumps(ANSWER), "[1]", missing, {**ANSWER, "why": ""}, {**ANSWER, "why": 3}, json.dumps(ANSWER) + " " * 5000):
             self.assertIsNone(explain.parse(bad), bad)
 
+    def test_an_answer_in_another_language_is_no_explanation(self) -> None:
+        japanese = {"title": "他の namespace の pod を削除", "does": "pod x を削除します。", "why": "対象外です。", "undo": "不明。", "check": "所有者を確認。"}
+        english = {"title": "Delete a pod", "does": "Deletes pod x.", "why": "Not owned.", "undo": "Cannot tell.", "check": "Whose pod it is."}
+        for tag, answer, want in (
+            ("zh-TW", ANSWER, "ok"), ("zh-TW", japanese, "language"), ("zh-TW", english, "language"), ("zh-Hans", ANSWER, "ok"), ("ZH-tw", english, "language"),
+            ("zh-TW", {**ANSWER, "check": "確認ﾃｽﾄ"}, "language"), ("zh-TW", {**ANSWER, "check": "確認約翰・史密斯"}, "ok"),
+            ("ja", japanese, "ok"), ("ja", ANSWER, "language"), ("ja", english, "language"),
+            ("en", english, "ok"), ("en", japanese, "ok"), ("fr", english, "ok"), ("zh-TW", {"title": "x"}, "error"),
+        ):
+            with self.subTest(tag=tag, title=answer["title"], check=answer.get("check")):
+                fields, outcome = explain.accept(json.dumps(answer), adapter_with(owner_dialog={"language": tag}))
+                self.assertEqual((outcome, fields is not None), (want, want == "ok"))
+
+    def test_the_request_names_a_language_that_is_easily_taken_for_another(self) -> None:
+        for tag, words in (
+            ("zh-TW", "Traditional Chinese as used in Taiwan, not Japanese and not Simplified"), ("zh-Hant", "Traditional Chinese as used in Taiwan"),
+            ("zh-CN", "Simplified Chinese"), ("zh-Hans", "Simplified Chinese"), ("zh-Hant-HK", "used in Hong Kong"), ("ja", "that is Japanese, not Chinese"), ("fr", "tag fr, with"),
+        ):
+            system = classify("terraform destroy", adapter=adapter_with(owner_dialog={"language": tag}))["dialog"]["explain"]["system"]
+            self.assertIn(f"BCP 47 tag {tag}, ", system)
+            self.assertIn(words, system)
+            self.assertNotRegex(system, r"[\"'`$\\\n&|<>%^!]")  # it is a command-line argument of the claude-cli backend
+
     def test_the_command_reads_the_answer_and_logs_the_outcome_without_the_text(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project(tmp, ZH)
-            for outcome, answer, want in (("ok", json.dumps(ANSWER), "ok"), ("ok", "no json", "error"), ("timeout", "", "timeout"), ("error", None, "error")):
+            other = json.dumps({**ANSWER, "does": "pod x を削除します。"})
+            for outcome, answer, want in (("ok", json.dumps(ANSWER), "ok"), ("ok", "no json", "error"), ("timeout", "", "timeout"), ("error", None, "error"), ("ok", other, "language")):
                 stdin = {"outcome": outcome, "answer": answer, "model": "p/m", "ms": 42, "tool": "bash", "tool_call_id": "1", "text": "SECRET CALL"}
                 out = json.loads(cli("explanation", stdin=stdin, root=tmp))
                 self.assertEqual(out["ok"], want == "ok", outcome)
@@ -261,6 +285,8 @@ class ExplanationTests(unittest.TestCase):
                 self.assertEqual((line["event"], line["outcome"], line["model"], line["ms"]), ("explain", want, "p/m", 42))
                 self.assertNotIn("SECRET CALL", json.dumps(line))
                 self.assertNotIn(ANSWER["title"], json.dumps(line, ensure_ascii=False))
+            (Path(tmp) / dc.ADAPTER_REL).write_text("no adapter", encoding="utf-8")  # broken between the question and its answer
+            self.assertTrue(json.loads(cli("explanation", stdin={"outcome": "ok", "answer": json.dumps(ANSWER)}, root=tmp))["ok"])
 
     def test_the_claude_model_follows_the_key_only_where_the_backend_takes_it(self) -> None:
         def model(explain_model: str | None, judge: dict) -> str:
@@ -412,6 +438,14 @@ class ClaudePromptTests(HookCase):
         self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--tools") + 1]), ("claude-haiku-5-5", ""))
         self.assertIn("--no-session-persistence", argv)
         self.assertEqual(json.loads(record["stdin"])["call"], ASK_CMD)
+
+    def test_an_answer_in_another_language_leaves_the_findings(self) -> None:
+        self.write_adapter({**DEMO, "owner_dialog": {"language": "zh-TW"}})
+        decision, reason = self.decision(self.pre(ASK_CMD, self.claude({**ANSWER, "does": "pod x を削除します。"})))
+        self.assertEqual(decision, "ask")
+        self.assertIn("（無法取得 AI 說明。）", reason)
+        self.assertNotIn("を", reason)
+        self.assertEqual(self.events("explain")[0]["outcome"], "language")
 
     def test_a_model_that_hangs_is_ended_at_the_timeout_and_the_owner_is_still_asked(self) -> None:
         self.write_adapter({**DEMO, "owner_dialog": {"language": "zh-TW", "explain": {"timeout_seconds": 2}}})

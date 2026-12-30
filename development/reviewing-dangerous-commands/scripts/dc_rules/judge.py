@@ -27,6 +27,7 @@ PREFILTER = (
     r"|put_object|upload_file|copy_object|fput_object|create_bucket|make_bucket"
     r"|kafka|--bootstrap|NewTopic|AdminClient|delete_topics|alter_configs|create_partitions|delete_records"
     r"|6333|qdrant|delete_collection|recreate_collection|collection_aliases|create_alias|delete_alias|collection_name\s*="
+    r"|(?<![\w-])(?:hc|herdr-core)(?:\.exe)?\b[\s\S]{0,80}?\b(?:keys|connect)\b"
     r"|danger-review-grants"
     r"|^\s*%load\b"
 )
@@ -77,11 +78,11 @@ def _alt(words: Any) -> str:
     return "|".join(re.escape(w) for w in sorted(set(words), key=lambda w: (-len(w), w)))
 
 
-# where a command starts: the text start, a separator, `(`, or the quoted command of `bash -c` or `ssh host`;
+# where a command starts: the text start, a separator, `(`, or the quoted command of `bash -c`, `ssh host` or `hc send`;
 # then VAR=value words and wrappers with their flags
 _CMD_START = (
     rf"(?:^|[\n;&|(]|\b(?:{_alt(SHELLS)}){_EXT}\s+(?:[-/]\S*\s+)*?(?:-[a-z]*c|/c|/k|-command)\s+[\"']"
-    r"|\bssh(?:\.exe)?\s[^\n;&|\"']*[\"'])\s*(?:\w+=\S*\s+)*"
+    r"|\bssh(?:\.exe)?\s[^\n;&|\"']*[\"']|\b(?:hc|herdr-core)(?:\.exe)?\s[^\n;&|\"']*[\"']!*)\s*(?:\w+=\S*\s+)*"
     rf"(?:{_PATH}(?:{_alt(WRAPPERS)}){_EXT}(?:\s+(?:-\S*|\w+=\S*))*\s+)*"
 )
 

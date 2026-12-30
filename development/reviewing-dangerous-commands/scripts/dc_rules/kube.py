@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .core import Finding, glob_any, verb_obj
+from .unknown import UNKNOWN_KEYWORDS
 
 
 KIND_ALIAS = {
@@ -46,6 +47,12 @@ KUBE_VALUE_FLAGS = {
     "--field-selector", "--sort-by", "--subresource", "--to-revision", "--grace-period", "-L", "--label-columns",
     "--from", "--from-file", "--from-literal", "--port", "--address", "--request-timeout", "--revision",
     "--image-pull-policy", "--env", "-e", "--param", "--as-uid", "--since", "--tail", "--since-time",
+}
+# every other verb of kubectl and oc: in prose only these make `oc` or `kubectl` a command ("the oc session ends")
+KUBE_WRITE = KUBE_POD_ACCESS | KUBE_CLUSTER_VERBS | KUBE_SUBCOMMAND | {
+    "extract", "create", "apply", "delete", "replace", "patch", "edit", "scale", "autoscale", "label", "annotate", "expose", "run",
+    "new-app", "new-build", "start-build", "cancel-build", "import-image", "tag", "policy", "secrets", "idle", "observe", "registry", "image",
+    "rollback", "deploy", "cancel", "replace-manager", "alpha", "ex", "serviceaccounts", "sa", "import",
 }
 SECRET_VALUE_OUTPUT = re.compile(r"^(?:yaml|json|jsonpath|go-template|template|custom-columns)", re.I)
 REDIRECT_RE = re.compile(r"^\d*[<>]")
@@ -171,12 +178,22 @@ def _manifest_scan(files: list[str], cwd: str | None) -> tuple[set[str], set[str
     return kinds, namespaces, True
 
 
-def kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None) -> list[Finding]:
+def _only_named(args: list[str], verbs: set[str]) -> bool:
+    """In prose: the program is only mentioned. No flag stands right behind it and no later word is a verb that writes
+    or deletes, as a plugin's may be."""
+    words = {w for a in args for w in re.split(r"[^\w-]+", a.lower())}
+    return not args[0].startswith("-") and words.isdisjoint(verbs) and words.isdisjoint(UNKNOWN_KEYWORDS)
+
+
+def kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose: bool = False) -> list[Finding]:
+    """`prose`: the words stand in a text that nothing on the line runs, where the program may only be mentioned (_only_named)."""
     k8s = ad["kubernetes"]
     a = parse_kube(args)
     if a.dry_run or not a.pos:  # --dry-run, =client, =server: nothing changes
         return []
     verb, rest = a.pos[0], a.pos[1:]
+    if prose and verb not in KUBE_READ and _only_named(args, KUBE_WRITE):
+        return []
     sub = rest[0] if rest else ""
     owned_ns = k8s["owned_namespaces"]
     owned = a.ns is not None and not a.all_ns and glob_any(owned_ns, a.ns)
@@ -269,13 +286,16 @@ HELM_READ = {
     "env", "lint", "diff", "dependency", "dep", "pull", "fetch", "verify", "help", "completion", "plugin",
     "package", "create",
 }
+# helm's own commands that change a release, a registry or the login to one, aliases included
+HELM_WRITE = {"install", "upgrade", "uninstall", "delete", "del", "un", "rollback", "test", "push", "registry"}
 HELM_VALUE_FLAGS = {
     "--kube-context", "--kubeconfig", "-f", "--values", "--set", "--set-string", "--set-file", "--set-json",
     "--version", "--timeout", "-o", "--output", "--repo", "--description", "--post-renderer", "--max", "--revision",
 }
 
 
-def helm(args: list[str], ad: dict[str, Any]) -> list[Finding]:
+def helm(args: list[str], ad: dict[str, Any], prose: bool = False) -> list[Finding]:
+    """An unknown subcommand may be a plugin that writes, except where `prose` (as in kube) only mentions helm."""
     ns: str | None = None
     all_ns = False
     pos: list[str] = []
@@ -297,7 +317,7 @@ def helm(args: list[str], ad: dict[str, Any]) -> list[Finding]:
         else:
             pos.append(t)
             i += 1
-    if dry_run or not pos or pos[0] in HELM_READ:
+    if dry_run or not pos or pos[0] in HELM_READ or (prose and _only_named(args, HELM_WRITE)):
         return []
     owned = ns is not None and not all_ns and glob_any(ad["kubernetes"]["owned_namespaces"], ns)
     where = f"namespace {ns}" if ns else "the current namespace (no -n)"

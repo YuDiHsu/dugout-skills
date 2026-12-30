@@ -45,7 +45,8 @@ Commands (options go before the command):
                  of this script (and whose payload says "bare": true) is allowed, so the adapter can be repaired.
   explanation    stdin JSON {"outcome": "ok"|"timeout"|"error", "answer": the model's text, "model", "ms", ...}
                  -> {"section", "brief", "ok"}: the dialog rows of that answer (or the line that says there is
-                 none) and a log line `explain` with the outcome, the model and the time, not the text
+                 none, as for an answer that is not in the owner's language) and a log line `explain` with the
+                 outcome (also `language`), the model and the time, not the text
   grant          stdin JSON {"findings": [...], "session", "agent", "tool_call_id"}: store the owner's
                  Yes for each grantable `ask` finding for the adapter's grants.ttl_minutes (0 = off). The omp
                  extension runs it after the owner's Yes; a call from an agent that runs it is refused
@@ -108,8 +109,8 @@ try:
         MARKER_GUARD_RE, QUEUE_REL, RANK, REVIEWED, SKILL, base, glob_any, verb_obj,
     )
     from dc_rules.adapter import (  # noqa: F401
-        AdapterError, DEFAULTS, FENCE_RE, NOT_PORTABLE_RE, PLACEHOLDER_RE, SECTIONS, load_adapter, parse_adapter,
-        unmatched_ids, validate_adapter,
+        AdapterError, DEFAULTS, FENCE_RE, NOT_PORTABLE_RE, PLACEHOLDER_RE, SECTIONS, _copy_defaults, load_adapter,
+        parse_adapter, unmatched_ids, validate_adapter,
     )
     from dc_rules.judge import (  # noqa: F401
         CONTEXT_NOTE, DRY_RUN, JUDGE, PREFILTER, judge_pattern, judge_rule, prefilter_pattern, unknown_prefilter,
@@ -390,15 +391,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.command == "explanation":
         try:
-            language = load_adapter(adapter_path)["owner_dialog"]["language"]
+            ad = load_adapter(adapter_path)
         except AdapterError:
-            language = "en"
-        labels = load_labels(language)
+            ad = _copy_defaults()
+        labels = load_labels(ad["owner_dialog"]["language"])
         given = payload.get("outcome")
         outcome = given if isinstance(given, str) and given in ("ok", "timeout", "error") else "error"
-        fields = explanations.parse(payload.get("answer")) if outcome == "ok" else None
-        if outcome == "ok" and fields is None:
-            outcome = "error"
+        fields = None
+        if outcome == "ok":
+            fields, outcome = explanations.accept(payload.get("answer"), ad)
         if not a.no_log:
             ms = payload.get("ms")
             append_log(log_path, explanations.entry(payload, outcome, str(payload.get("model") or ""), ms if isinstance(ms, int) else 0))

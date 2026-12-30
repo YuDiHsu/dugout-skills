@@ -451,6 +451,64 @@ def _quoted(raw: str) -> bool:
     return len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'"
 
 
+def plain_quoted(word: str) -> bool:
+    """True for a word that is exactly one quoted string whose content shell does not expand: single-quoted, or
+    double-quoted with no `$` and no backtick (so also no `\\$`). `"x"$(cat .env)` and `'a'b` are not."""
+    if len(word) < 2 or word[-1] != word[0] or word[0] not in "'\"":
+        return False
+    inner = word[1:-1]
+    if word[0] == "'":
+        return "'" not in inner
+    if "$" in inner or "`" in inner:
+        return False
+    i = 0
+    while i < len(inner):
+        if inner[i] == "\\":
+            i += 2
+            if i > len(inner):  # the backslash escapes the closing quote
+                return False
+        elif inner[i] == '"':
+            return False
+        else:
+            i += 1
+    return True
+
+
+# What a shell may read otherwise than shell_words does (comments, substitutions, here-documents, functions, escaped
+# quotes, PowerShell's quotes and here-strings): with any of it, where a quoted text starts and ends is not certain.
+UNSURE_RE = re.compile(r"[`#<(){}\u2018-\u201e]|\$['\"]|[\\@]['\"]|--%")
+# the programs, with the first words of their arguments, that never run a text they are given: they send, print or search it.
+# None writes it into a file of its caller's choice (`sd`, `tee`): a later command, or a git hook, could run that file.
+# Tools of a harness (`mcp__...`) only by their whole name: another one may be a remote shell
+_TEXT_COMMAND_RE = re.compile(
+    r"(?:jq|git (?:commit|add|status|diff|log|show)|gh (?:issue|pr) (?:create|edit|comment)"
+    r"|echo|printf|cat|head|tail|ls|rg|grep|egrep|fgrep|findstr|which|date|true|cd|pushd"
+    r"|mcp__context7_resolve_library_id|mcp__context7_query_docs|mcp__codegraph_explore|web_search)(?:\s|$)"
+)
+_NO_FILE_RE = re.compile(r"(?<!\S)\d?>(?:&\d|>?\s*/dev/null)(?=[\s;|]|$)")  # redirections that write no file
+
+
+def runs_texts(tool: str, text: str) -> bool:
+    """False only when every command of this line is one that surely runs no text it holds, written out by its plain name.
+    Code (tool `eval`) that is not read as Python may always run its texts."""
+    if tool == "eval":
+        return True
+    rest = list(text)
+    for start, end, operator in shell_words(text):
+        if not operator and plain_quoted(text[start:end]):
+            rest[start:end] = "_" * (end - start)
+    bare = _NO_FILE_RE.sub("", "".join(rest))
+    if ">" in bare or UNSURE_RE.search(bare):
+        return True
+    commands: list[list[str]] = [[]]
+    for start, end, operator in shell_words(bare):
+        if operator:
+            commands.append([])
+        else:
+            commands[-1].append(bare[start:end])
+    return not all(_TEXT_COMMAND_RE.match(" ".join(c)) for c in commands if c)
+
+
 def _tool_name(raw: str) -> str:
     """Base name of a command word: lowercase, no quotes, path, `$(` or .exe/.sh/.cmd/.bat suffix."""
     t = raw[1:-1] if _quoted(raw) else raw.lstrip("$(")

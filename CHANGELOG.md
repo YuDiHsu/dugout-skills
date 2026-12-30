@@ -11,6 +11,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - writing-selectable-tests: what a helper read for one test counts for the other tests that use the helper only when a result can have stayed behind (a cache, a global, a fixture value, a file, the environment), so a small change selects far fewer tests. The recorder version is 4: the first run records everything again.
 
 ### Fixed
+- reviewing-dangerous-commands: a message sent with `hc send` to a terminal where omp, Claude Code or Codex works in this project is no longer reviewed as a command because of the words in it. A text to a shell, with `--force`, or one the agent would run itself (`!`, `$`, `/command`) is reviewed as before.
+- reviewing-dangerous-commands: prose that only mentions Helm, `oc` or `kubectl` ("the Airflow Helm release waits") no longer asks the owner when it is given to a program that only takes text, such as `gh pr create` or the documentation lookups of Context7 and CodeGraph.
+- reviewing-dangerous-commands: a command sent with `hc send` to a shell (`"cd x; rm -rf ..."`), or to an agent behind a `!`, was not seen; it is now reviewed like a command typed here. The generated judge rule reads such texts too: regenerate it.
+- reviewing-dangerous-commands: `hc keys` and `hc send --force` to a terminal that waits for an answer, or whose status is not known, and `hc connect` ask the owner (rule `hc-answers-dialog`), because an agent could answer another session's question to the owner.
+- reviewing-dangerous-commands: the model's explanation in the owner dialog could come in Japanese for `zh-TW`. The request now names the language in words, and an answer in the wrong language (checked for Chinese and Japanese) is not shown.
 - writing-selectable-tests: a script one test module loads by its path is no longer a dependency of every test, a result cached in a `conftest.py` global counts for the tests that receive it, and recording asks the file system less.
 
 ## [0.12.0] - 2026-12-30

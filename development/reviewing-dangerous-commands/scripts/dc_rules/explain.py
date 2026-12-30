@@ -20,6 +20,9 @@ CALL_CHARS = 6000  # characters of the call the model reads
 FINDINGS_SENT = 20
 MARKS = ("\u250a ", "\u250a ")  # every row of the model's words
 ROWS = 8  # per field
+# hiragana and katakana, without the middle dot and the length mark, which other text can hold too
+_KANA_RE = re.compile("[\u3041-\u3096\u309d-\u309f\u30a1-\u30fa\u30fd-\u30ff\u31f0-\u31ff\uff66-\uff6f\uff71-\uff9d]")
+_HAN_RE = re.compile("[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]")
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.S)
 
 # One line without quotes or shell metacharacters: the Claude Code backend passes it as a command-line argument.
@@ -36,6 +39,22 @@ SYSTEM = (
     "Write every value in the language with the BCP 47 tag {language}, with the punctuation normal in that language (full-width "
     "punctuation for Chinese). Keep command names, paths and identifiers as they are."
 )
+
+
+def _named(tag: str) -> str:
+    """The tag, followed by the language in words where a model may take it for a neighbour's."""
+    first, *more = tag.lower().split("-")
+    if first == "ja":
+        return f"{tag}, that is Japanese, not Chinese"
+    if first != "zh":
+        return tag
+    if "hans" in more or ("hant" not in more and any(r in more for r in ("cn", "sg", "my"))):
+        return f"{tag}, that is Simplified Chinese as used in mainland China, not Japanese and not Traditional Chinese"
+    if "hk" in more or "mo" in more:
+        return f"{tag}, that is Traditional Chinese as used in Hong Kong, not Japanese and not Simplified Chinese"
+    if "hant" in more or "tw" in more:
+        return f"{tag}, that is Traditional Chinese as used in Taiwan, not Japanese and not Simplified Chinese"
+    return f"{tag}, that is Chinese, not Japanese"
 
 
 def _clean(text: str) -> str:
@@ -68,7 +87,7 @@ def request(ad: dict[str, Any], tool: str, text: str, items: list[dict[str, Any]
     return {
         **settings,
         "timeout_seconds": settings["timeout_seconds"] or 8,
-        "system": SYSTEM.format(language=ad["owner_dialog"]["language"]),
+        "system": SYSTEM.format(language=_named(ad["owner_dialog"]["language"])),
         "prompt": json.dumps(payload, ensure_ascii=False),
         "judge": {qid: f"\nThe judge model refused this call, answering yes to this question: {q}" for qid, q in zip(JUDGE_IDS, judge_questions(ad))},
     }
@@ -96,6 +115,25 @@ def parse(answer: Any) -> dict[str, str] | None:
         one = " ".join(value.split())
         out[key] = one if len(one) <= cap else one[: cap - 1] + "\u2026"
     return out
+
+
+def _in_language(fields: dict[str, str], tag: str) -> bool:
+    """False when the values cannot be in the owner's language: Chinese with kana or without any Han character, Japanese
+    without kana. No other language is checked."""
+    first, text = tag.lower().split("-")[0], "".join(fields.values())
+    kana = _KANA_RE.search(text) is not None
+    if first == "zh":
+        return not kana and _HAN_RE.search(text) is not None
+    return kana or first != "ja"
+
+
+def accept(answer: Any, ad: dict[str, Any]) -> tuple[dict[str, str] | None, str]:
+    """(fields, outcome) of a model's answer, the one way into a dialog: the fields and `ok`, or None with `error` (not the
+    asked-for object) or `language` (not the owner's language), which leaves the dialog without an explanation."""
+    fields = parse(answer)
+    if fields is None:
+        return None, "error"
+    return (fields, "ok") if _in_language(fields, ad["owner_dialog"]["language"]) else (None, "language")
 
 
 def section(fields: dict[str, str] | None, labels: dict[str, str]) -> str:
@@ -134,6 +172,6 @@ def brief(fields: dict[str, str] | None, labels: dict[str, str]) -> str:
 
 
 def entry(payload: dict[str, Any], outcome: str, model: str, ms: int) -> dict[str, Any]:
-    """The log line `explain`: who asked, the outcome (ok, timeout, error), the model and the time; no text."""
+    """The log line `explain`: who asked, the outcome (ok, timeout, error, language), the model and the time; no text."""
     who = {k: payload.get(k) for k in ("tool", "tool_call_id", "session", "agent")}
     return {**log_entry("explain", who), "outcome": outcome, "model": model, "ms": ms}
