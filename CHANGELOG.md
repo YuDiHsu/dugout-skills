@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-30
+
 ### Added
 - reviewing-dangerous-commands: `judge_instead_of_ask` in the adapter lets a judge model answer chosen questions in the owner's place, also for subagents, which have no dialog. It is off by default and takes only a few built-in rules and the project's own; Secrets, protected and foreign objects and history rewrites always stay with the owner. When the judge refuses or cannot answer, the owner is asked, and in omp the judge is not asked about the same thing again until the owner says yes. omp needs `modelRoles.judge` set.
 
@@ -370,7 +372,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.3...v0.10.0
 [0.9.3]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.2...v0.9.3
