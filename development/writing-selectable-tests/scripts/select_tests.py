@@ -50,7 +50,8 @@ folders, a glob without `/` matches at any depth):
         "*"; without "*" the whole repository except `docs_only`. Files named in its argv always count.
    "untraced": [{"tests": ["tests/spark/**"], "sources": ["src/**/*.py"]}],
         tests that run Python the recorder cannot see (JVM workers, containers, remote): they depend on the sources
-   "groups": {"slow": ["tests/integration/**"]}, "all_args": ["tests"]}
+   "groups": {"slow": ["tests/integration/**"]}, "all_args": ["tests"],
+   "slow_test_seconds": 10}            the recorder names the tests slower than this after a run (absent: off)
 """
 
 from __future__ import annotations
@@ -70,11 +71,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-RECORDER_VERSION = 3
+RECORDER_VERSION = 4
 STORE_VERSION = 1
 MAP_KEYS = {
     "version", "test_roots", "test_globs", "test_exclude", "exclude", "always_all", "docs_only", "store", "external_reads",
-    "untraced", "groups", "all_args",
+    "untraced", "groups", "all_args", "slow_test_seconds",
 }
 DEFAULT_TEST_GLOBS = ["test_*.py", "*_test.py"]
 DEFAULT_STORE = ".select-tests/store.json"
@@ -206,6 +207,9 @@ def load_map(path: Path, data: Optional[bytes] = None) -> dict:
         )
     if raw.get("version", 1) != 1:
         raise MapError("unsupported map version (this script reads version 1)")
+    slow = raw.get("slow_test_seconds")
+    if "slow_test_seconds" in raw and (isinstance(slow, bool) or not isinstance(slow, (int, float)) or not 0 < slow < math.inf):
+        raise MapError(f"map key 'slow_test_seconds' must be a positive number of seconds (leave it out to switch the notice off), not {json.dumps(slow)}")
     cfg = {
         "test_roots": [norm_rel(r) for r in _str_list(raw, "test_roots")],
         "test_globs": _str_list(raw, "test_globs", DEFAULT_TEST_GLOBS),
@@ -218,6 +222,7 @@ def load_map(path: Path, data: Optional[bytes] = None) -> dict:
         "untraced": [],
         "groups": {},
         "all_args": _str_list(raw, "all_args"),
+        "slow_test_seconds": slow,
     }
     if not cfg["test_roots"]:
         raise MapError("map key 'test_roots' is required: the folders that hold tests, for example [\"tests\"]")

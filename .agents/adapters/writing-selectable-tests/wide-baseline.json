@@ -17,6 +17,11 @@
       "count": 43
     },
     {
+      "test": "development/writing-selectable-tests/scripts/test_select_tests_recorder_kept.py",
+      "cause": "untraced process",
+      "count": 25
+    },
+    {
       "test": "development/writing-selectable-tests/scripts/test_select_tests_recorder_processes.py",
       "cause": "untraced process",
       "count": 12
@@ -49,6 +54,7 @@
     {
       "tests": [
         "development/writing-selectable-tests/scripts/test_select_tests_recorder.py",
+        "development/writing-selectable-tests/scripts/test_select_tests_recorder_kept.py",
         "development/writing-selectable-tests/scripts/test_select_tests_recorder_processes.py",
         "development/writing-selectable-tests/scripts/test_select_tests_recorder_runs.py",
         "development/writing-selectable-tests/scripts/test_select_tests_recorder_shared.py"
