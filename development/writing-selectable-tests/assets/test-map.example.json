@@ -25,5 +25,6 @@
   "groups": {
     "slow": ["tests/integration/**"]
   },
-  "all_args": ["tests"]
+  "all_args": ["tests"],
+  "slow_test_seconds": 10
 }

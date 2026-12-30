@@ -73,6 +73,19 @@ class MapChecks(CheckCase):
             self.assertIn(expected, texts)
         self.assertEqual(len(texts), 4)
 
+    def test_slow_test_seconds_is_a_positive_number_or_left_out(self):
+        root = self.project()
+        for value in (10, 0.5):
+            write(root, "tests/test-map.json", json.dumps({**CFG, "slow_test_seconds": value}))
+            code, out, err = run(root)
+            self.assertEqual(code, 0, out + err)
+        for value in (0, -1, "5", True, None, [1], float("inf"), float("nan")):
+            with self.subTest(value=value):
+                write(root, "tests/test-map.json", json.dumps({**CFG, "slow_test_seconds": value}))
+                code, out, err = run(root)
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("slow_test_seconds", err)
+
     def test_a_test_root_that_is_not_a_folder_is_a_finding(self):
         root = self.project(cfg={**CFG, "test_roots": ["tests", "missing"]})
         code, out, err = run(root)

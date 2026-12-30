@@ -42,6 +42,8 @@ theirs (one leaves only when its file was collected whole and the test is gone),
 failed, and a run under another environment fingerprint (Python version, operating system, recorder version, the files
 matched by the map's `always_all`, the map) starts a new store. The hash stored for a file is the one it had when the
 run first touched it. Under pytest-xdist the workers write results and the controller writes the store.
+Each entry also holds the test's seconds (setup, call and teardown as pytest reports them). With the map key
+`slow_test_seconds`, the process that wrote the store ends the run by naming the tests over it (slow_notice).
 `--select-record off` (or SELECT_TESTS_RECORD=off) turns recording off for a run; entries stay as they were, so the
 tests that ran are selected again next time.
 
@@ -82,6 +84,7 @@ ENV_DIR = "SELECT_TESTS_REC_DIR"
 ENV_KEY = "SELECT_TESTS_REC_KEY"
 ENV_ROOT = "SELECT_TESTS_REC_ROOT"
 ENV_RESULTS = "SELECT_TESTS_REC_RESULTS"
+SLOW_LINES = 10  # the most the notice about slow tests prints
 ENV_MAP = "SELECT_TESTS_MAP"  # the map file, for a caller that cannot write --select-map=PATH as one word
 ENV_SPAWN = "SELECT_TESTS_REC_SPAWN"  # the id of the spawn that started a child: it tells which code the child's work belongs to
 IGNORED = {
@@ -1601,6 +1604,30 @@ def moved_rootdir(config, root_option) -> Optional[str]:  # type: ignore[no-unty
     return None
 
 
+def slow_notice(limit: float, ran: Dict[str, dict], before: Dict[str, dict]) -> List[str]:
+    """At most SLOW_LINES lines on the tests of this run that took more than `limit` seconds: those the store did not have
+    over it `before` the run, slowest first, then the ones it did as one sum."""
+    fresh: List[Tuple[float, str]] = []
+    known: List[float] = []
+    for nodeid, rec in ran.items():
+        seconds = rec.get("seconds", 0)
+        if seconds > limit:
+            if before.get(nodeid, {}).get("seconds", 0) > limit:
+                known.append(seconds)
+            else:
+                fresh.append((seconds, nodeid))
+    fresh.sort(key=lambda pair: (-pair[0], pair[1]))
+    room = SLOW_LINES - bool(known)
+    shown = fresh if len(fresh) <= room else fresh[:room - 1]
+    lines = [f"new slow test, over {limit:g} s: {seconds:.1f} s {nodeid}" for seconds, nodeid in shown]
+    rest = fresh[len(shown):]
+    if rest:
+        lines.append(f"new slow tests, over {limit:g} s: {len(rest)} more, {sum(s for s, _ in rest):.1f} s together")
+    if known:
+        lines.append(f"known slow tests, over {limit:g} s: {len(known)}, {sum(known):.1f} s together")
+    return lines
+
+
 def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-def]
     import pytest  # noqa: PLC0415
 
@@ -1647,6 +1674,8 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
             self.xdist_controller = False
             self.partials: Dict[str, tuple] = {}
             self.outcomes: Dict[str, str] = {}
+            self.seconds: Dict[str, Dict[str, float]] = {}  # test id -> setup, call, teardown as pytest reports them
+            self.notice: List[str] = []  # about the slow tests, printed with the terminal summary
             self.seen: Set[str] = set()  # every test id collected, before -k, -m and --deselect took some out
             self.global_roots: Set[str] = set()
             self.test_files: Set[str] = set()
@@ -2010,12 +2039,17 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
             }
 
         def pytest_runtest_logreport(self, report):  # type: ignore[no-untyped-def]
+            self.seconds.setdefault(report.nodeid, {})[report.when] = report.duration  # by phase: a rerun or a subtest replaces
             if report.failed:
                 self.outcomes[report.nodeid] = "failed"
             else:
                 self.outcomes.setdefault(report.nodeid, "passed")
 
         # ---- the end
+        def pytest_terminal_summary(self, terminalreporter):  # type: ignore[no-untyped-def]
+            for line in self.notice:  # only the process that wrote the store has any: under xdist, the controller
+                terminalreporter.write_line(line)
+
         @hookimpl(trylast=True)
         def pytest_sessionfinish(self, session, exitstatus):  # type: ignore[no-untyped-def]
             Rec.muted += 1
@@ -2174,6 +2208,8 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                     "dirs": [[d, listing.hash(d)] for d in rec["dirs"]], "watches": final_watches, "programs": rec["programs"],
                     "incomplete": rec["incomplete"],
                 }
+                if nodeid in self.seconds:
+                    new[nodeid]["seconds"] = round(sum(self.seconds[nodeid].values()), 1)
             store_path = Path(self.root) / self.cfg["store"]
             old = st.load_store(store_path)
             tests: Dict[str, dict] = {}
@@ -2192,5 +2228,8 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
             tests.update(new)
             st.write_store(store_path, {"version": st.STORE_VERSION, "fingerprint": self.fingerprint, "tests": tests})
             self.disk.close()
+            limit = self.cfg["slow_test_seconds"]
+            if limit is not None:
+                self.notice = slow_notice(limit, new, old["tests"] if old is not None else {})
 
     return Plugin()
