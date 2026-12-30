@@ -22,7 +22,7 @@ from .claude_judge import NESTED_ENV, JudgeError, JudgeTimeout, explain_model
 from .core import ADAPTER_REL, Finding, QUEUE_GIT_READERS, QUEUE_READERS, RANK, SKILL, base
 from .dialog import compose, items_of, load_labels, visible
 from .grants import TIME_FORMAT, store_grants
-from .judge import JUDGE_IDS, judge_questions
+from .judge import JUDGE_CHARS, JUDGE_IDS
 from .log import append_log, log_entry
 from .queue import bound_digest, enqueue, queue_path, remove
 from .shell import ASSIGN_RE, CD_WORDS, PYTHON_RE, UV_VALUE_FLAGS, WRAPPERS, _heredocs, _tool_name, split_segments, tokenize
@@ -305,7 +305,8 @@ class Judged(NamedTuple):
 def judge_step(judge_call: Callable[..., Any], ad: dict[str, Any], res: dict[str, Any], text: str, env: dict[str, str],
                key: str, who: dict[str, Any], log_path: Path, missing: str = "") -> Judged:
     """A `judge` verdict: the adapter's judge answers. It lets the call through (also, fail open, when it cannot answer),
-    or the owner is asked: a refusal, or no judge (backend off, or inside the judge's own session, so no recursion).
+    or the owner is asked: a refusal, or no judge (backend off, or inside the judge's own session, so no recursion). A
+    `strict` verdict (the judge stands in for the owner) never fails open: a judge that cannot answer leaves the owner's ask.
     `missing` says that the judge's program is not installed: the harness then asks the owner instead of the judge."""
     dialog = res.get("dialog")
     verdict = None
@@ -318,10 +319,15 @@ def judge_step(judge_call: Callable[..., Any], ad: dict[str, Any], res: dict[str
         said = "judge_nested"
     else:
         try:
+            if res.get("strict") and len(text) > JUDGE_CHARS:
+                raise JudgeError("the call is longer than the judge reads")
             verdict = judge_call(ad, text, res.get("context"), env)
         except JudgeError as exc:
-            log_call(log_path, "judge-error", who, key, text, detail=f"not judged (fail open): {exc}")
-            return Judged(Outcome({"systemMessage": f"danger-review: the judge could not answer ({exc}); this call was not judged."}), "", None, (), ())
+            if not res.get("strict"):
+                log_call(log_path, "judge-error", who, key, text, detail=f"not judged (fail open): {exc}")
+                return Judged(Outcome({"systemMessage": f"danger-review: the judge could not answer ({exc}); this call was not judged."}), "", None, (), ())
+            log_call(log_path, "judge-error", who, key, text, detail=f"not judged, the owner decides: {exc}")
+            judged, said = f"the judge model could not answer ({exc}), so the owner decides", "judge_failed"
     yes: list[str] = []
     notes: list[str] = []
     if verdict is not None:
@@ -330,7 +336,8 @@ def judge_step(judge_call: Callable[..., Any], ad: dict[str, Any], res: dict[str
             log_call(log_path, "judge-verdict", who, key, text, decision="allowed", detail=f"{verdict.backend}: answers {answers}")
             return Judged(NOOP, "", None, (), ())
         judged = f"the judge model ({verdict.backend}) refused this call: {verdict.reason or 'no reason given'} (answers {answers})"
-    log_call(log_path, "judge-verdict", who, key, text, decision="refused" if verdict else "no-judge", detail=judged)
+    if said != "judge_failed":
+        log_call(log_path, "judge-verdict", who, key, text, decision="refused" if verdict else "no-judge", detail=judged)
     if verdict is not None:
         yes = [q for q, p in zip(JUDGE_IDS, verdict.probabilities) if p >= ad["judge"]["threshold"]]
     if dialog:
@@ -341,8 +348,7 @@ def judge_step(judge_call: Callable[..., Any], ad: dict[str, Any], res: dict[str
             else:
                 said_why = visible(" ".join(verdict.reason.split())) if verdict.reason else labels["no_reason"]
                 notes.append(labels["judged"].format(backend=verdict.backend, reason=said_why))
-                asked: dict[str, str] = dict(zip(JUDGE_IDS, judge_questions(ad)))
-                notes += [labels["judged_answered"].format(question=asked[q]) for q in yes]
+                notes += [labels["judged_answered"].format(question=labels[f"question_{q}"]) for q in yes]
         except Exception:  # noqa: BLE001 - display only: the English reason says the same
             dialog = None
     return Judged(None, judged, dialog, tuple(notes), tuple(yes))
@@ -438,6 +444,8 @@ def merge_findings(res: dict[str, Any], extra: list[dict[str, str]], text: str, 
         out["dialog"] = dialog
     if RANK[res["decision"]] < RANK["ask"]:
         out.update(decision="ask", mark=None, context=None, granted=[])
+        for key in ("strict", "delegated", "judge_request"):  # no judge stands in for the owner here
+            out.pop(key, None)
     return out
 
 

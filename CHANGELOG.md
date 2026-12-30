@@ -4,11 +4,29 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- writing-selectable-tests: with `slow_test_seconds` in the map a recorded run ends with a notice about tests over that time, new ones first. It never fails the run.
+
 ### Changed
 - writing-selectable-tests: what a helper read for one test counts for the other tests that use the helper only when a result can have stayed behind (a cache, a global, a fixture value, a file, the environment), so a small change selects far fewer tests. The recorder version is 4: the first run records everything again.
 
 ### Fixed
 - writing-selectable-tests: a script one test module loads by its path is no longer a dependency of every test, a result cached in a `conftest.py` global counts for the tests that receive it, and recording asks the file system less.
+
+## [0.12.0] - 2026-12-30
+
+### Added
+- reviewing-dangerous-commands: `judge_instead_of_ask` in the adapter lets a judge model answer chosen questions in the owner's place, also for subagents, which have no dialog. It is off by default and takes only a few built-in rules and the project's own; Secrets, protected and foreign objects and history rewrites always stay with the owner. When the judge refuses or cannot answer, the owner is asked, and in omp the judge is not asked about the same thing again until the owner says yes. omp needs `modelRoles.judge` set.
+
+### Changed
+- reviewing-dangerous-commands: the judge is asked six short questions instead of three. With jev-1.16 at threshold 0.7 it refused 43 of 701 real calls instead of 217 and caught 94 instead of 82 of 124 commands that must be stopped. Regenerate the judge rule (`judge-rule`) and copy the omp extension again.
+- reviewing-dangerous-commands: the omp judge rule takes `judge.threshold` from the adapter (default 0.7, as before).
+- reviewing-dangerous-commands: deleting a path inside another git worktree of the project's repository is judged like one inside the project instead of asking the owner, when that worktree holds the adapter. The worktree folder itself still asks.
+- reviewing-dangerous-commands: `git worktree repair` asks the owner, because it can register any folder as a worktree. A delete through a link that leads out of the project, or with a glob that can match a link, asks too.
+- reviewing-dangerous-commands: `judge.threshold` must be below 1; a value of 1 is now an adapter error.
+- reviewing-dangerous-commands: the Claude Code and Codex judge reads up to 20000 characters of a call instead of 6000.
+
+### Fixed
 - reviewing-dangerous-commands: fewer false questions about Python that gives a file name or a search pattern to a helper through a variable; `oc|kubectl patch|set|label|annotate --local` counts as a read.
 - reviewing-dangerous-commands: a dangerous string given to a function defined in the same Python source that runs it (`def q(s): cur.execute(s)`), or passed on through a default value, a returned value or `list.append`, was allowed without a question; it is reviewed now, as is what `psql`, `bash` or `ssh` gets through `input=`.
 - reviewing-dangerous-commands: on Windows a yes given in Codex could be lost when another process had its file open for a moment, so the same call was asked about again.
@@ -363,7 +381,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.3...v0.10.0
 [0.9.3]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.2...v0.9.3

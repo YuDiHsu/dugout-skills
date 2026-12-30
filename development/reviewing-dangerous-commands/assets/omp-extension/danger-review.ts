@@ -22,6 +22,12 @@
 //          before": the owner decides in a dialog, so an owner's chat approval has a way to unlock a refused
 //          command (the refusal message tells the agent to run it once more unchanged). `block` is never
 //          lowered or touched by this.
+//          A verdict with `strict: true` is an `ask` the adapter's `judge_instead_of_ask` hands to the judge. The
+//          interceptor fails open, so this handler asks the `judge` model itself (askNative) and waits: every
+//          probability below the threshold runs the call with `danger-review: reviewed` as its first line; anything
+//          else (a refusal, no model, a timeout, an error, a missing or odd answer) is the `ask` it was, below. The
+//          classifier gives such a verdict only to a caller that says it can do this (`strict_judge`), so an older
+//          copy of this file gets `ask`.
 //   ask    the owner decides in a dialog with three answers, the first preselected: "Defer, wait for me", Yes, No.
 //          Only an explicit No refuses. No answer is pending, never a refusal: Esc, "Defer", a dialog that fails,
 //          no dialog at all (headless, print mode, a subagent) and no answer within the adapter's
@@ -72,7 +78,8 @@
 // the exact call and request (other findings or another language ask again) until the owner answers Yes or No; the
 // batch dialog shows what the call's own dialog showed. Display only.
 // The factory is also bound to subagent sessions, so a subagent cannot skip the review.
-// The second parameter of the factory replaces the explanation's model call (tests); omp passes one argument.
+// The second and third parameter of the factory replace the explanation's and the judge's model call (tests); omp
+// passes one argument.
 //
 // Documented API only: the `tool_call` / `tool_result` events (toolName, toolCallId, input.command for bash,
 // input.code and input.language for eval, input.path for file tools), returning { input } to revise what runs,
@@ -84,10 +91,12 @@
 // registrations (omp docs, extensions), so the state inside the factory is per session. Not type-checked by omp
 // at load time.
 // Also: pi.pi (createAgentSession, SessionManager, Settings, AgentRegistry, settings), ctx.models.resolve,
-// ctx.modelRegistry and `lookup` of @oh-my-pi/pi-coding-agent/config/registry.
+// ctx.modelRegistry (find, resolver, resolveModelHeaders), `lookup` of @oh-my-pi/pi-coding-agent/config/registry, and
+// isJudgmentApi and createNativeJudge of @oh-my-pi/pi-ai.
 import { execFile } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve, sep } from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 const SCRIPT = join(".agents", "skills", "reviewing-dangerous-commands", "scripts", "danger_classify.py");
@@ -103,6 +112,7 @@ const LAUNCHERS: string[][] = process.env.DANGER_REVIEW_PYTHON
 // Must equal APPROVED in scripts/dc_rules/core.py; the judge rule skips text that starts with `# ` or `// ` and it
 // (or `danger-review: reviewed`, which the classifier's `mark` carries).
 const APPROVED = "danger-review: owner-approved";
+const REVIEWED = "danger-review: reviewed";
 const GRANTS_FILE = "danger-review-grants.json";
 // The English texts of a dialog the classifier gave no `dialog` data for. The answers of every approval dialog are
 // matched by identity; the first is the preselected one: no answer is pending, never a refusal.
@@ -124,6 +134,9 @@ const ENGLISH = {
 	void_expired: "it expired",
 	void_changed: "the call's rules, objects or the files it names changed after the approval",
 	ai_unavailable: "(The AI explanation was not available.)",
+	judge_refused: "The judge model was asked first and refused this call. It answered yes to: {question}",
+	judge_failed: "The judge model was asked first and could not answer, so you decide.",
+	judge_skipped: "The judge model was not asked: this already waits for you, or you decided on it before.",
 	broken_title: "Needs {owner}: the review itself is broken",
 	broken: "The review failed, so this is not a judgement of the call. Fix the review (run check-adapter; repair the adapter or the project hook). Yes runs only this call; the same error does not open this dialog again before your next message.",
 };
@@ -132,12 +145,17 @@ type Labels = typeof ENGLISH;
 const REPAIR_HINT = "The review itself is broken: repair it (check-adapter; edit the adapter or the project hook it names)";
 // the inputs of a bash call that change neither where nor how its command runs
 const BARE_INPUTS: Record<string, true> = { command: true, i: true, timeout: true };
+// the inputs that change nothing the judge would have to know about a call; with any other one (`cwd`, `env`) the judge
+// does not see the whole call, and the owner is asked
+const PLAIN_INPUTS: Record<string, true> = { command: true, code: true, language: true, i: true, title: true, timeout: true, pty: true, async: true, name: true, notify: true, ready: true, reset: true };
 const BATCH_TIMEOUT_MS = 60_000; // the batch dialog is offered when the owner is there; without an answer it comes again
 const ITEM_TIMEOUT_MS = 300_000; // each call of "choose one by one"
 // omp blocks a call whose tool_call handler runs longer than extensionHandlers.toolCallTimeoutMs (default 30 s)
 // outside dialogs: the explanation takes only what is left of that, with room for the classifier calls after the dialog
 const HANDLER_BUDGET_MS = 30_000;
 const AFTER_DIALOG_MS = 8_000;
+const JUDGE_MS = 8_000; // the longest wait for the judge model; less when the handler's budget has less left
+const EXPLAIN_MS = 8_000; // what the judge leaves for the dialog's explanation, at most
 const ONE_LINE = 300; // a one-line call up to this length is shown whole in the batch listing
 const FULL_TEXT = 3000; // what a dialog without `dialog` data shows of a call, in at most CALL_ROWS lines
 const CALL_ROWS = 40;
@@ -174,10 +192,36 @@ export interface ExplainRequest {
 }
 // One model call: its text answer. `used.model` is set to the model's id as soon as it is known, for the log.
 export type AskModel = (request: ExplainRequest, ctx: ModelContext, signal: AbortSignal, used: { model: string }) => Promise<string>;
-interface ModelContext {
+// The judge's questions about a call the owner would otherwise be asked about, as the classifier wrote them (judge.py).
+export interface JudgeRequest {
+	questions: Record<string, string>;
+	threshold: number;
+	state: string;
+}
+// One judge request: question id -> the probability of yes, checked by the caller. `used.model` as for AskModel.
+export type AskJudge = (request: JudgeRequest, ctx: ModelContext, signal: AbortSignal, used: { model: string }) => Promise<Record<string, unknown>>;
+// What came of it: `refused` holds the questions answered yes, `failed` says why there is no answer; the call runs only
+// when both are empty.
+interface Judgement {
+	refused: string[];
+	failed: string;
+	probabilities: Record<string, number>;
+	model: string;
+}
+interface JudgeModel {
+	provider: string;
+	id: string;
+	api: string;
+}
+interface ModelContext extends LogContext {
 	cwd: string;
 	models: { resolve(spec: string): { provider: string; id: string } | undefined };
-	modelRegistry: { authStorage: unknown };
+	modelRegistry: {
+		authStorage: unknown;
+		find(provider: string, id: string): JudgeModel | undefined;
+		resolver(model: JudgeModel, sessionId?: string): unknown;
+		resolveModelHeaders(model: JudgeModel): Promise<Record<string, string> | undefined>;
+	};
 }
 // The rows of one explanation: for the call's dialog, and the one-line form of the batch listing.
 interface Explanation {
@@ -206,6 +250,7 @@ interface Waiting {
 	reasons: string[];
 	objects: string[];
 	print: string;
+	pairs: string[]; // askPairs of its verdict
 	expiresAt: number;
 	shown: boolean;
 	approved: boolean;
@@ -245,10 +290,75 @@ interface Verdict {
 	dialog: View | null;
 	broken: { key: string; error: string } | null; // the ask comes only from a failure of the review itself
 	repair: boolean; // a read-only command of the classifier, allowed while the adapter is broken
+	strict: boolean; // a judge verdict in the owner's place: never run without the judge's answer or the owner's Yes
+	judgeRequest: JudgeRequest | null;
 }
 interface LogContext {
 	agent?: { kind?: string; name?: string };
 	sessionManager?: { getSessionId?: () => string };
+}
+
+// What the owner is needed for, by project root: one entry per rule and object, with the judge questions answered yes
+// (none when the judge failed or the owner answered No or Defer). While one of a call's entries is here the judge is not
+// asked in the owner's place, so neither a changed text nor another session asks it until it passes; the owner's Yes
+// removes them. On the module: the sessions of this process, subagents included, share it.
+const needed = new Map<string, Map<string, string[]>>();
+// By project root: the judge requests in the owner's place run one after the other, so each sees what the last one left.
+const turns = new Map<string, Promise<void>>();
+
+function neededAt(root: string): Map<string, string[]> {
+	const at = resolve(root);
+	const found = needed.get(at) ?? new Map<string, string[]>();
+	needed.set(at, found);
+	return found;
+}
+function keepForOwner(root: string, pairs: string[], refused: string[] = []): void {
+	const memory = neededAt(root);
+	for (const pair of pairs) memory.set(pair, [...new Set([...(memory.get(pair) ?? []), ...refused])]);
+}
+// The owner's Yes to a path covers what lies in it, not the folder around it.
+function settledByOwner(root: string, pairs: string[]): void {
+	const memory = neededAt(root);
+	for (const kept of [...memory.keys()]) if (pairs.some((pair) => covers(pair, kept))) memory.delete(kept);
+}
+// Whether two entries of askPairs are the same, or the first is a path that holds the second.
+function covers(outer: string, inner: string): boolean {
+	if (outer === inner) return true;
+	const [rule, folder]: string[] = JSON.parse(outer);
+	const [other, path]: string[] = JSON.parse(inner);
+	return rule === other && rule.startsWith("fs-") && path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
+}
+// The questions answered yes about any of these pairs, or null when the owner is needed for none of them.
+function neededFor(root: string, pairs: string[]): string[] | null {
+	const memory = neededAt(root);
+	const hits = [...memory].filter(([kept]) => pairs.some((pair) => covers(pair, kept) || covers(kept, pair)));
+	return hits.length > 0 ? [...new Set(hits.flatMap(([, refused]) => refused))] : null;
+}
+// The path a file rule's object names, as one spelling: absolute, `.` and `..` resolved, cut before its first glob part.
+function pathOf(root: string, obj: string): string {
+	let path = obj.replace(/^delete /, "").replace(/\\/g, "/").replace(/^~(?=\/|$)/, () => homedir());
+	if (process.platform === "win32") path = path.replace(/^\/([a-z])(?=\/|$)/i, "$1:/"); // Git Bash's /c/x
+	const parts = resolve(root, path).split(sep);
+	const glob = parts.findIndex((part) => /[*?[{]/.test(part));
+	return (glob < 0 ? parts : parts.slice(0, glob)).join(sep).toLowerCase() || sep;
+}
+// The rule and object of every finding that asks: a file rule's object as its path, any other one as it is.
+function askPairs(v: Verdict, root: string): string[] {
+	const asks = v.findings.filter((f) => f.decision === "ask").map((f) => [f.rule, f.obj]);
+	const all = asks.length > 0 ? asks : v.rules.map((rule) => [rule, v.objects.join(" ")]);
+	return [...new Set(all.map(([rule, obj]) => JSON.stringify([rule, rule.startsWith("fs-") ? pathOf(root, obj) : obj])))];
+}
+// Wait at most `ms` for the judge requests of this project before this one; the answer ends this one's turn.
+async function takeTurn(root: string, ms: number): Promise<() => void> {
+	const at = resolve(root);
+	const before = turns.get(at) ?? Promise.resolve();
+	const { promise: done, resolve: release } = Promise.withResolvers<void>();
+	turns.set(at, before.then(() => done));
+	const { promise: late, resolve: expire } = Promise.withResolvers<void>();
+	const timer = setTimeout(expire, Math.max(0, ms));
+	await Promise.race([before, late]);
+	clearTimeout(timer);
+	return release;
 }
 
 let launcher = 0;
@@ -319,7 +429,22 @@ function parseVerdict(out: string): Verdict {
 	const error: unknown = failed && typeof failed === "object" ? Reflect.get(failed, "error") : null;
 	const broken = decision === "ask" && typeof key === "string" && key && typeof error === "string" ? { key, error } : null;
 	const repair = "repair" in v && v.repair === true;
-	return { decision, reasons: reasons.map(String), rules, objects, bound, owner, findings, mark, context, granted, dialog, broken, repair };
+	const strict = decision === "judge" && "strict" in v && Boolean(v.strict);
+	const judgeRequest = strict && "judge_request" in v ? parseJudgeRequest(v.judge_request) : null;
+	return { decision, reasons: reasons.map(String), rules, objects, bound, owner, findings, mark, context, granted, dialog, broken, repair, strict, judgeRequest };
+}
+
+// The verdict's `judge_request`, or null when anything is missing or odd: the judge is not asked then.
+function parseJudgeRequest(r: unknown): JudgeRequest | null {
+	if (!r || typeof r !== "object") return null;
+	const questions: unknown = Reflect.get(r, "questions");
+	const threshold: unknown = Reflect.get(r, "threshold");
+	const state: unknown = Reflect.get(r, "state");
+	if (typeof state !== "string" || !state || typeof threshold !== "number" || !(threshold > 0 && threshold < 1)) return null;
+	if (!questions || typeof questions !== "object") return null;
+	const asked = Object.entries(questions);
+	if (asked.length === 0 || !asked.every(([, q]) => typeof q === "string" && q)) return null;
+	return { questions: Object.fromEntries(asked), threshold, state };
 }
 
 // The verdict's `dialog`, or null when anything is missing or two answers read the same (the English texts then).
@@ -477,6 +602,71 @@ async function askViaSdk(pi: ExtensionAPI, request: ExplainRequest, ctx: ModelCo
 	}
 }
 
+// A reason of our own why the judge gave no answer: safe to log and to show, unlike an error of the model's client.
+class NoJudge extends Error {}
+
+// The judge's model call: the first judgment model named by omp's `judge` role (`modelRoles.judge`), over omp's own
+// client and credentials. No other model takes its place: without that model the owner is asked.
+async function askNative(pi: ExtensionAPI, request: JudgeRequest, ctx: ModelContext, signal: AbortSignal, used: { model: string }): Promise<Record<string, unknown>> {
+	// not static imports: see handlerBudget
+	const { lookup } = await import("@oh-my-pi/pi-coding-agent/config/registry");
+	const { createNativeJudge, isJudgmentApi } = await import("@oh-my-pi/pi-ai");
+	const roles: unknown = lookup("modelRoles")?.get(pi.pi.settings);
+	const role: unknown = roles && typeof roles === "object" ? Reflect.get(roles, "judge") : undefined;
+	if (typeof role !== "string" || !role.trim()) throw new NoJudge("omp's judge role is not set (modelRoles.judge)");
+	const registry = ctx.modelRegistry;
+	let model: JudgeModel | undefined;
+	for (const spec of role.split(",").map((s) => s.trim())) {
+		const cut = spec.indexOf("/");
+		const found = cut > 0 ? registry.find(spec.slice(0, cut), spec.slice(cut + 1)) : undefined;
+		if (!found || !isJudgmentApi(found.api)) continue;
+		model = found;
+		break;
+	}
+	if (!model) throw new NoJudge("omp's judge role names no judgment model omp knows (modelRoles.judge)");
+	used.model = `${model.provider}/${model.id}`;
+	const judge = createNativeJudge(model, {
+		apiKey: registry.resolver(model, ctx.sessionManager?.getSessionId?.()),
+		headers: await registry.resolveModelHeaders(model),
+		timeoutMs: JUDGE_MS,
+	});
+	const questions = Object.fromEntries(Object.entries(request.questions).map(([id, instructions]) => [id, { type: "noul" as const, instructions }]));
+	const { answers } = await judge.judge({ state: request.state, questions }, { signal });
+	return Object.fromEntries(Object.entries(answers).map(([id, a]) => [id, a.type === "noul" ? a.noul : undefined]));
+}
+
+// Ask the judge within `limit` ms and check its answer: every question needs a number from 0 to 1. Never throws; what
+// is not a full answer is `failed`.
+async function judgeCall(ask: AskJudge, request: JudgeRequest | null, ctx: ModelContext, limit: number): Promise<Judgement> {
+	const used = { model: "" };
+	const probabilities: Record<string, number> = {};
+	const failed = (why: string): Judgement => ({ refused: [], failed: why, probabilities, model: used.model });
+	if (!request) return failed("the classifier sent no usable question");
+	if (!(limit >= 1000)) return failed("no time left to ask");
+	const abort = new AbortController();
+	const { promise: expired, resolve: expire } = Promise.withResolvers<string>();
+	const timer = setTimeout(() => {
+		expire(`no answer in ${Math.round(limit / 1000)} s`);
+		abort.abort();
+	}, limit);
+	try {
+		const reply = await Promise.race([Promise.resolve().then(() => ask(request, ctx, abort.signal, used)), expired]);
+		if (typeof reply === "string") return failed(reply);
+		for (const id of Object.keys(request.questions)) {
+			const p: unknown = reply && typeof reply === "object" && Object.hasOwn(reply, id) ? reply[id] : undefined;
+			if (typeof p !== "number" || !(p >= 0 && p <= 1)) return failed(`no usable answer to the question ${id}`);
+			probabilities[id] = p;
+		}
+		return { refused: Object.keys(probabilities).filter((id) => probabilities[id] >= request.threshold), failed: "", probabilities, model: used.model };
+	} catch (e) {
+		// an error of the client may quote the server's answer: only its kind and status are kept
+		const status: unknown = e && typeof e === "object" ? Reflect.get(e, "status") : undefined;
+		return failed(e instanceof NoJudge ? e.message : `${e instanceof Error ? e.name : "error"}${typeof status === "number" ? ` ${status}` : ""}`);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 async function classify(root: string, payload: Record<string, unknown>): Promise<Verdict> {
 	try {
 		return parseVerdict(await call(root, ["classify"], payload));
@@ -486,7 +676,7 @@ async function classify(root: string, payload: Record<string, unknown>): Promise
 		const lines = why.split("\n").filter((line) => line.trim());
 		const error = [...new Set([lines[0], lines.at(-1)])].join(" ").replace(/\s+/g, " ").slice(0, 600);
 		const broken = { key: error.replace(/0x[0-9a-f]+|\d{4,}/gi, "#"), error };
-		return { decision: "ask", reasons: [why], rules: [], objects: [], bound: "", owner: "the user", findings: [], mark: null, context: null, granted: [], dialog: null, broken, repair: false };
+		return { decision: "ask", reasons: [why], rules: [], objects: [], bound: "", owner: "the user", findings: [], mark: null, context: null, granted: [], dialog: null, broken, repair: false, strict: false, judgeRequest: null };
 	}
 }
 
@@ -679,9 +869,10 @@ function lastJson(out: string): Record<string, unknown> {
 	return { ...v };
 }
 
-export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel) {
+export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel, askJudge?: AskJudge) {
 	pi.setLabel("Danger review");
 	const ask: AskModel = askModel ?? ((request, ctx, signal, used) => askViaSdk(pi, request, ctx, signal, used));
+	const judge: AskJudge = askJudge ?? ((request, ctx, signal, used) => askNative(pi, request, ctx, signal, used));
 	// exact call -> what the model said of it, once it answered, and the request (`of`) it answered
 	const explanations = new Map<string, Explanation & { of: string }>();
 	let told: string | null = null; // the failure of the review the owner was asked about since their last prompt
@@ -779,8 +970,13 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel) {
 		const options = whole ? [labels.defer, approveAll, labels.choose] : [labels.defer, labels.choose];
 		const settle = async (e: Waiting, approve: boolean, how: string): Promise<void> => {
 			e.shown = true;
-			if (approve) e.approved = true;
-			else waiting.delete(e.key);
+			if (approve) {
+				e.approved = true;
+				settledByOwner(root, e.pairs);
+			} else {
+				waiting.delete(e.key);
+				keepForOwner(root, e.pairs);
+			}
 			explanations.delete(e.key);
 			await unqueue(root, s, e.base);
 			const detail = approve ? `approved ${how} (queued #${e.id}); runs once when the identical call comes again` : `rejected ${how} (queued #${e.id})`;
@@ -789,7 +985,10 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel) {
 		const first = await choose(ctx.ui, fill(labels.batch_title, { count: fresh.length, owner: s.owner }), listing + more, options, BATCH_TIMEOUT_MS);
 		if (first.kind !== "picked") return; // nobody answered: nothing counts as shown, and the batch is offered again
 		if (first.value === labels.defer) {
-			for (const e of fresh) e.shown = true;
+			for (const e of fresh) {
+				e.shown = true;
+				keepForOwner(root, e.pairs);
+			}
 			return;
 		}
 		if (whole && first.value === approveAll) {
@@ -802,8 +1001,10 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel) {
 			const body = [e.ai?.section, e.view.body].filter(Boolean).join("\n\n");
 			const one = await choose(ctx.ui, title, body, [own.defer, own.approve, own.reject], ITEM_TIMEOUT_MS);
 			if (one.kind !== "picked") break; // nobody is there: the rest stays pending and is offered again
-			if (one.value === own.defer) e.shown = true;
-			else await settle(e, one.value === own.approve, "one by one in the batch dialog");
+			if (one.value === own.defer) {
+				e.shown = true;
+				keepForOwner(root, e.pairs);
+			} else await settle(e, one.value === own.approve, "one by one in the batch dialog");
 		}
 	};
 	const offer = async (ctx: Dialogs & { cwd: string }): Promise<void> => {
@@ -905,7 +1106,8 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel) {
 		const rx = settings.prefilter;
 		if (rx && !rx.test(text)) return revised();
 		const bare = event.toolName === "bash" && Object.keys(event.input).every((k) => Object.hasOwn(BARE_INPUTS, k));
-		const v = await classify(root, bare ? { ...base, bare } : base);
+		const plain = Object.keys(event.input).every((k) => Object.hasOwn(PLAIN_INPUTS, k));
+		const v = await classify(root, { ...base, ...(bare ? { bare } : {}), ...(plain ? { strict_judge: true } : {}) });
 		if (!v.broken && !v.repair) told = null; // classified without a failure of the review: the next one asks again
 		let reason = v.reasons.join(" | "); // what the agent is told, in English
 		if (v.broken) reason = `${reason} | ${REPAIR_HINT}`;
@@ -919,7 +1121,58 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel) {
 		// The exact call: tool, eval language and text as one JSON list, so no two different calls share a key.
 		const key = JSON.stringify([event.toolName, typeof event.input.language === "string" ? event.input.language : "", text]);
 		let afterRefusal = false;
-		if (v.decision === "judge") {
+		const pairs = askPairs(v, root);
+		// The judge in the owner's place: only its full answer below the threshold runs the call; from any other outcome on
+		// the call is the `ask` it was, and stays the owner's (`needed`) until their Yes. A call the owner approved in the
+		// batch dialog needs no judge.
+		if (v.strict && !waiting.get(key)?.approved) {
+			let failed = "";
+			let refused = neededFor(root, pairs);
+			if (!refused) {
+				const reserve = ctx.hasUI && v.dialog?.explain ? Math.min(v.dialog.explain.timeoutSeconds * 1000, EXPLAIN_MS) : 0;
+				const end = started + (await handlerBudget(pi)) - AFTER_DIALOG_MS - reserve;
+				const release = await takeTurn(root, end - Date.now());
+				let said: Judgement | null = null;
+				const began = Date.now();
+				try {
+					refused = neededFor(root, pairs); // a call before this one may have needed the owner for the same
+					if (!refused) {
+						said = await judgeCall(judge, v.judgeRequest, ctx, Math.min(JUDGE_MS, end - began));
+						if (said.failed || said.refused.length > 0) {
+							failed = said.failed;
+							refused = said.refused;
+							keepForOwner(root, pairs, refused);
+						}
+					}
+				} finally {
+					release();
+				}
+				if (said) {
+					const detail = failed ? `could not answer: ${failed}` : refused ? `answered yes to: ${refused.join(", ")}` : "the judge answered instead of the owner";
+					await note(root, { ...base, event: "judge-verdict", decision: failed ? "failed" : refused ? "refused" : "allowed", decided_by: "judge", detail, probabilities: said.probabilities, model: said.model, ms: Date.now() - began });
+				}
+				if (!refused) {
+					waiting.delete(key); // it runs, so it no longer waits for the owner, here or in the report
+					await unqueue(root, settings, base);
+					return revised(REVIEWED);
+				}
+			}
+			if (failed) {
+				reason = `${reason} | the judge model could not answer (${failed})`;
+				notes.push(labels.judge_failed);
+			} else if (refused.length === 0) {
+				reason = `${reason} | the judge model is not asked: the owner is already needed for this`;
+				notes.push(labels.judge_skipped);
+			} else {
+				afterRefusal = true;
+				reason = `${reason} | the judge model refused this (${refused.join(", ")})`;
+				const texts = refused.map((id) => (v.dialog && Object.hasOwn(v.dialog.judge, id) ? v.dialog.judge[id] : id));
+				notes.push(fill(labels.judge_refused, { question: texts.join(" / ") }));
+				const [id] = refused;
+				if (v.dialog?.explain && Object.hasOwn(v.dialog.explain.judge, id)) question = v.dialog.explain.judge[id];
+			}
+		}
+		if (v.decision === "judge" && !v.strict) {
 			if (!refusedBefore(judged, key)) {
 				judged.set(event.toolCallId, key);
 				return revised(v.context ?? undefined);
@@ -937,7 +1190,7 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel) {
 
 		// ask: only the owner decides. A call the classifier itself says `ask` to (not a judge finding raised to ask,
 		// not a classifier that failed) can wait in the queue.
-		const queueable = v.decision === "ask" && v.bound !== "";
+		const queueable = (v.decision === "ask" || v.strict) && v.bound !== "";
 		const print = fingerprint(v);
 		const held = queueable ? waiting.get(key) : undefined;
 		if (held?.approved) {
@@ -960,6 +1213,7 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel) {
 		// with independent work. `answered`: the owner picked Defer, so the batch dialog does not show it again.
 		const pending = async (event_: string, decidedBy: string, why: string, answered: boolean) => {
 			let id: number | null = null;
+			if (v.strict || answered) keepForOwner(root, pairs);
 			if (queueable) {
 				try {
 					const added = lastJson(await call(root, ["queue", "add"], { ...base, reasons: v.reasons, rules: v.rules, objects: v.objects }));
@@ -977,6 +1231,7 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel) {
 							reasons: v.reasons,
 							objects: v.objects,
 							print,
+							pairs,
 							expiresAt: before?.expiresAt ?? Date.now() + settings.queueExpiryHours * 3_600_000,
 							shown: answered || (before?.shown ?? false),
 							approved: false,
@@ -1019,6 +1274,8 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel) {
 		if (asked.value === view.labels.defer) return pending("owner-decision", "user", "deferred by the owner", true);
 		// An explicit Yes or No settles the call: it no longer waits, here or in the report.
 		const yes = asked.value === view.labels.yes;
+		if (yes) settledByOwner(root, pairs);
+		else keepForOwner(root, pairs);
 		waiting.delete(key);
 		explanations.delete(key);
 		if (queueable) await unqueue(root, settings, base);

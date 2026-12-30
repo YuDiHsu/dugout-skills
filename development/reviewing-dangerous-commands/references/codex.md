@@ -14,7 +14,7 @@ Codex starts `scripts/codex_hook.py` (a command hook on PreToolUse for `Bash` an
 | :--- | :--- | :--- |
 | `allow` | none (exit 0, no output) | Codex's own sandbox and approval policy decide; the hook only makes things stricter |
 | `block` | `deny` | the model reads `danger-review: refused. <reasons>`; no prompt |
-| `judge` | the judge backend decides | as in Claude Code: a refusal becomes `ask`; a judge error is no opinion plus a `systemMessage` line (fail open). A `claude-cli` judge whose program is not installed counts as `off`: `ask` |
+| `judge` | the judge backend decides | as in Claude Code: a refusal becomes `ask`; a judge error is no opinion plus a `systemMessage` line (fail open), but `ask` for a rule of `judge_instead_of_ask`. A `claude-cli` judge whose program is not installed counts as `off`: `ask` |
 | `ask` | the call is rewritten into the gate | Codex prompts the owner about the gate; a yes lets the identical call through once (next section) |
 
 ## How the owner is asked
@@ -41,7 +41,7 @@ What approves nothing, and what the model is told:
 
 ## Judge, explanation, a broken reviewer
 The adapter keys and their behaviour are those of the Claude Code hook ([claude-code.md](claude-code.md), Judge, The model's explanation, A broken reviewer). Differences:
-- The default judge backend `claude-cli` starts the `claude` program. Where that program is not on the PATH the hook runs with, the Codex hook treats the backend as `off`: every `judge` verdict goes to the owner (pending where nobody can be asked), the log line `judge-verdict` says why, and `codex-settings --check` prints a note. It does not let those calls pass unjudged. A judge that is there and fails (no login, a timeout, bad output, an API error) keeps the documented behaviour: the call is not judged and a `systemMessage` line says so. For a project that uses only Codex set `judge.backend` to `api` (with `ANTHROPIC_API_KEY` in the environment that starts `codex`) or `off`.
+- The default judge backend `claude-cli` starts the `claude` program. Where that program is not on the PATH the hook runs with, the Codex hook treats the backend as `off`: every `judge` verdict goes to the owner (pending where nobody can be asked), the log line `judge-verdict` says why, and `codex-settings --check` prints a note. It does not let those calls pass unjudged. A judge that is there and fails (no login, a timeout, bad output, an API error) keeps the documented behaviour: the call is not judged and a `systemMessage` line says so; for a rule of `judge_instead_of_ask` the owner is asked. For a project that uses only Codex set `judge.backend` to `api` (with `ANTHROPIC_API_KEY` in the environment that starts `codex`) or `off`.
 - The explanation goes into the owner's text: its title and one sentence. No explanation where no prompt can be shown.
 - A broken reviewer asks once per owner prompt and then denies, as in Claude Code. A yes to it covers that one call and grants nothing.
 

@@ -9,11 +9,11 @@ import tempfile
 import time
 from typing import Any
 
-from .core import Finding, glob_any
+from .core import Finding, glob_any, verb_obj
 from .shell import _cd_folder
 
 
-GIT_VALUE_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
+GIT_VALUE_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"}
 GIT_REPO_FLAGS = ("--git-dir", "--work-tree")  # they move the repository somewhere the classifier cannot know; -C is followed
 GIT_PROBE_SECONDS = 5  # one live git question
 GIT_PROBE_BUDGET = 9  # all live questions of one command; the extension gives the classifier 15 s
@@ -269,6 +269,8 @@ def git(args: list[str], ad: dict[str, Any], cwd: str | None = None, moved: set[
             which = _unmerged_note(unmerged, deleted, ": ")
             out.append(Finding("judge", "git-delete-branch", f"git push deletes remote branch {', '.join(deleted)} (not provably merged{which}; fetch the remote first if the branch was just merged)", ",".join(unmerged)))
         return out
+    if sub == "worktree" and pos[:1] == ["repair"]:
+        return [Finding("ask", "git-worktree-repair", "git worktree repair can register any folder as a worktree of this repository, where a delete is then reviewed like one in the project", verb_obj("repair", ",".join(pos[1:])))]
     if sub in ("filter-branch", "filter-repo"):
         return [Finding("ask", "git-rewrite-history", f"git {sub} rewrites the whole history", "")]
     if sub == "reset" and "--hard" in rest:

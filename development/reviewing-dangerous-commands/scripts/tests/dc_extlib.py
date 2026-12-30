@@ -88,7 +88,11 @@ class ExtensionCase(unittest.TestCase):
         {"event": "context", "messages": [...]} is what omp hands the extension before a model request. The answers
         are picked by their place in the dialog, so they work in every language. "model" is what the explanation's
         fake model does when this case asks it: an object or a string is its answer, "hang" never answers, anything
-        else (or none) fails; every request lands in self.asked."""
+        else (or none) fails; every request lands in self.asked. "judge" is the same for the judge in the owner's place:
+        "pass" (0 to every question), an object {question id: probability} over that ("nan" is NaN, null leaves the answer
+        out), "hang", "late" (passes after the abort), "throw" (before the request), "first refused" (the run's first request is refused, later ones pass); anything else fails; every request
+        lands in self.judged. {"together": [calls]} starts the calls at once, without waiting for one before the next;
+        its result is the list of theirs."""
         js = (
             "import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'; import { dirname, join } from 'node:path'; import { pathToFileURL } from 'node:url';"
             "const { default: ext } = await import(pathToFileURL(process.env.DR_EXT).href);"
@@ -98,7 +102,18 @@ class ExtensionCase(unittest.TestCase):
             "  if (cur.model === 'hang') return new Promise(() => signal.addEventListener('abort', () => { entry.aborted = true; }));"
             "  if (cur.model === undefined || cur.model === 'throw') return Promise.reject(new Error('no model'));"
             "  return Promise.resolve(typeof cur.model === 'string' ? cur.model : JSON.stringify(cur.model)); };"
-            "const session = () => { const h = {}; ext({ setLabel() {}, on(n, f) { h[n] = f; }, pi: { settings: {} } }, model); return h; };"
+            "const judged = [];"
+            "const judge = (request, ctx, signal, used) => { const cur = ctx.case; if (cur.judge === 'throw') throw new Error('sk-secret-key');"
+            "  used.model = 'fake/judge'; judged.push({ id: cur.id, request });"
+            "  const zero = Object.fromEntries(Object.keys(request.questions).map((q) => [q, 0]));"
+            "  if (cur.judge === 'hang') return new Promise(() => {});"
+            "  if (cur.judge === 'late') return new Promise((resolve) => signal.addEventListener('abort', () => resolve(zero)));"
+            "  if (cur.judge === 'pass') return Promise.resolve(zero);"
+            "  if (cur.judge === 'first refused') return Promise.resolve(judged.length === 1 ? { ...zero, 'data-loss': 1 } : zero);"
+            "  if (!cur.judge || typeof cur.judge !== 'object') return Promise.reject(new Error('sk-secret-key'));"
+            "  const said = { ...zero }; for (const [q, p] of Object.entries(cur.judge)) { if (p === null) delete said[q]; else said[q] = p === 'nan' ? NaN : p; }"
+            "  return Promise.resolve(said); };"
+            "const session = () => { const h = {}; ext({ setLabel() {}, on(n, f) { h[n] = f; }, pi: { settings: {} } }, model, judge); return h; };"
             "const main = session(); const child = session();"
             "const realSet = globalThis.setTimeout; const timers = [];"  # a dialog timer (a minute or more) fires after 30 ms; the others are real
             "globalThis.setTimeout = (f, ms, ...a) => { if (ms >= 60000) timers.push(ms); return realSet(f, ms >= 60000 ? 30 : ms, ...a); };"
@@ -110,24 +125,27 @@ class ExtensionCase(unittest.TestCase):
             "  if (['Approve this call', '\u6838\u53ef'].includes(options[1])) return options[{ approve: 1, reject: 2 }[(c.each || []).shift()] || 0];"
             "  if (c.answer === 'defer') return options[0]; if (c.answer === 'none') return undefined;"
             "  return c.yes ? options[1] : options[2]; };"
-            "for (const c of JSON.parse(readFileSync(0, 'utf8'))) {"
-            "  const root = process.env.DR_ROOT; cur = c;"
-            "  if (c.write) { mkdirSync(dirname(join(root, c.write.file)), { recursive: true }); writeFileSync(join(root, c.write.file), c.write.text); out.push(null); continue; }"
-            "  if (c.tamper) { const f = join(root, process.env.DR_QUEUE); const d = JSON.parse(readFileSync(f, 'utf8'));"
-            "    for (const e of d.entries) Object.assign(e, c.tamper); writeFileSync(f, JSON.stringify(d)); out.push(null); continue; }"
-            "  const ctx = { cwd: root, hasUI: c.ui !== false && !c.child,"
+            "const root = process.env.DR_ROOT;"
+            "const context = (c) => ({ case: c, cwd: root, hasUI: c.ui !== false && !c.child,"
             "    ui: { select: (title, options, opts) => { const batch = !!starts(options, ...choose1);"
             "      dialogs.push({ id: c.id, title, message: title, options, batch, signal: !!(opts && opts.signal) });"
             "      if (c.answer === 'throw' && !batch) return Promise.reject(new Error('no terminal'));"
             "      if ((c.answer === 'hang' && !batch) || (c.batch === 'hang' && batch)) return new Promise((resolve) => opts.signal.addEventListener('abort', () => { dismissed.push(c.id); resolve(undefined); }));"  # nobody answers
             "      return Promise.resolve(answer(c, options)); }, notify: (m) => notices.push(m) },"
-            "    agent: { kind: c.child ? 'sub' : 'main', name: 'test' }, sessionManager: { getSessionId: () => (c.child ? 's2' : 's1') } };"
-            "  const h = c.child ? child : main;"
+            "    agent: { kind: c.child ? 'sub' : 'main', name: 'test' }, sessionManager: { getSessionId: () => (c.child ? 's2' : 's1') } });"
+            "const toolCall = async (c) => (await (c.child ? child : main).tool_call({ toolName: c.tool, toolCallId: c.id, input: c.input }, context(c))) ?? null;"
+            "for (const c of JSON.parse(readFileSync(0, 'utf8'))) {"
+            "  cur = c;"
+            "  if (c.together) { out.push(await Promise.all(c.together.map(toolCall))); continue; }"
+            "  if (c.write) { mkdirSync(dirname(join(root, c.write.file)), { recursive: true }); writeFileSync(join(root, c.write.file), c.write.text); out.push(null); continue; }"
+            "  if (c.tamper) { const f = join(root, process.env.DR_QUEUE); const d = JSON.parse(readFileSync(f, 'utf8'));"
+            "    for (const e of d.entries) Object.assign(e, c.tamper); writeFileSync(f, JSON.stringify(d)); out.push(null); continue; }"
+            "  const ctx = context(c); const h = c.child ? child : main;"
             "  if (c.event) { await h[c.event]({ source: 'interactive', text: 'go on', messages: c.messages }, ctx); out.push(null); continue; }"
-            "  out.push((await h.tool_call({ toolName: c.tool, toolCallId: c.id, input: c.input }, ctx)) ?? null);"
+            "  out.push(await toolCall(c));"
             "  if (c.ran) await h.tool_result({ toolName: c.tool, toolCallId: c.id, isError: false }, ctx);"  # the call ran: it has a result
             "}"
-            "writeFileSync(process.env.DR_DIALOGS, JSON.stringify({ dialogs, dismissed, notices, timers, asked }));"
+            "writeFileSync(process.env.DR_DIALOGS, JSON.stringify({ dialogs, dismissed, notices, timers, asked, judged }));"
             "console.log(JSON.stringify(out));"
         )
         dialogs = self.tmp / "dialogs.json"
@@ -137,7 +155,15 @@ class ExtensionCase(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         seen = json.loads(dialogs.read_text(encoding="utf-8"))
         self.dialogs, self.dismissed, self.notices, self.timers, self.asked = seen["dialogs"], seen["dismissed"], seen["notices"], seen["timers"], seen["asked"]
+        self.judged = seen["judged"]
         return json.loads(res.stdout.strip().splitlines()[-1])
+
+    def handler_timeout(self, ms: int) -> None:
+        """What omp's setting extensionHandlers.toolCallTimeoutMs answers in the next runs."""
+        package = self.tmp / "node_modules" / "@oh-my-pi" / "pi-coding-agent"
+        package.mkdir(parents=True, exist_ok=True)
+        (package / "package.json").write_text(json.dumps({"name": "@oh-my-pi/pi-coding-agent", "type": "module", "exports": {"./config/registry": "./registry.js"}}), encoding="utf-8")
+        (package / "registry.js").write_text(f"export const lookup = (id) => (id === 'extensionHandlers.toolCallTimeoutMs' ? {{ get: () => {ms} }} : undefined);\n", encoding="utf-8")
 
     ZH_ANSWERS = ["暫緩，等我回來", "執行這一次", "拒絕"]
 

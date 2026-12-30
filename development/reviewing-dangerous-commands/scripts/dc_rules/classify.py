@@ -24,11 +24,13 @@ from .explain import request
 from .fs import LINK_RE, code_rmtree, fs, hides_dots
 from .git import GIT_VALUE_FLAGS, git
 from .grants import GRANTS_NAME, grantable, live_grants
-from .judge import JUDGE_IDS, judge_pattern, judge_questions, prefilter_pattern
+from .judge import JUDGE_CHARS, JUDGE_IDS, judge_pattern, judge_request, prefilter_pattern
 from .kube import helm, kube
+from .log import redact
 from .pyview import python_view
 from .shell import ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _cd_folder, _cd_target, _heredocs, own_cli_text, shell_words, split_segments, texts_of, tokenize, tool_word, until_operator
 from .unknown import unknown_tool
+from .worktrees import forget as forget_worktrees
 
 
 _HOOKS: dict[str, tuple[int, ModuleType]] = {}
@@ -83,6 +85,8 @@ def hook_findings(ad: dict[str, Any], root: Path, tool: str, text: str, context:
         return [Finding("ask", "project-hook-error", f"the project hook failed, the owner decides: {type(exc).__name__}: {exc}", "", review_error=True)]
 
 
+# what a text the reviewer cannot read raises: the owner decides then
+UNREADABLE = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, re.error)
 GIT_ENV_RE = re.compile(r"\bGIT_(?:DIR|WORK_TREE)=", re.I)
 LOAD_RE = re.compile(r"\s*%load\s+(.+?)\s*")
 
@@ -499,7 +503,7 @@ def owner_dialog(findings: list[Finding], tool: str, text: str, ad: dict[str, An
             except Exception:  # noqa: BLE001 - no line is named
                 lines = {}
         dialog = compose(items_of(shown, lines), labels, ad["owner"], tool, text, broken)
-        dialog["judge"] = dict(zip(JUDGE_IDS, judge_questions(ad)))
+        dialog["judge"] = {qid: labels[f"question_{qid}"] for qid in JUDGE_IDS}
         ask = None if broken else request(ad, tool, text, dialog["items"])
         if ask:
             dialog["explain"] = ask
@@ -508,7 +512,25 @@ def owner_dialog(findings: list[Finding], tool: str, text: str, ad: dict[str, An
         return None
 
 
-def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, hook_context: dict[str, Any] | None = None, cwd: Path | None = None) -> dict[str, Any]:
+def _delegate(result: dict[str, Any], findings: list[Finding], tool: str, text: str, ad: dict[str, Any], language: str | None) -> None:
+    """Turn an `ask` into a strict `judge` verdict when the adapter's `judge_instead_of_ask` names every rule that asks:
+    the harness then asks the judge and runs the call only on its answer. The verdict stays `ask` when the review failed
+    anywhere, and for a call the judge could not read as it is: a `%load` cell (its text is not the code), one longer than
+    a judge reads, one with something to redact (what is redacted may run), and one that says `danger-review` anywhere,
+    which the judge could take for the reviewer's words."""
+    asks = {f.rule for f in findings if f.decision == "ask"}
+    if not asks <= set(ad["judge_instead_of_ask"]) or any(f.review_error for f in findings):
+        return
+    if len(text) > JUDGE_CHARS or (tool == "eval" and text.lstrip().startswith("%load")):
+        return
+    if redact(text) != text or "danger-review" in text.lower():
+        return
+    context = _context_line(result)
+    state = f"{'//' if language == 'js' else '#'} {redact(context)}\n{text}"
+    result.update(decision="judge", strict=True, delegated=sorted(asks), context=context, judge_request=judge_request(ad, state))
+
+
+def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, hook_context: dict[str, Any] | None = None, cwd: Path | None = None, strict_judge: bool = False) -> dict[str, Any]:
     """Classify one bash command or code cell. language is the code cell's language (`js` is not read as Python).
     The result holds decision, reasons, rules, objects, owner and
       findings  every finding as {decision, rule, why, obj}
@@ -516,15 +538,19 @@ def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str
                 judge is not asked) or "owner-approved" (an unexpired grant covers every ask), else null
       context   for a judge decision, the line that tells the judge model how the classifier read the call
       granted   the "rule obj" grants that applied
+      strict    only with `strict_judge` (the caller asks the judge itself and never runs the call without its answer): true
+                when the judge decides instead of the owner (adapter key `judge_instead_of_ask`), with `delegated`, the
+                rules that asked, and `judge_request`, what the omp extension asks; the findings still say `ask`
       dialog    only for ask and judge: what the owner dialog shows (dialog.py); absent when it cannot be built
     A project hook (adapter key `hook`) adds findings; it can raise a decision, never lower it.
     `cwd` is the folder the call starts in when the harness says it (relative paths are read from there); a project hook
     then gets the text behind a `cd` to it."""
     owner = ad.get("owner", DEFAULTS["owner"]) if isinstance(ad, dict) else DEFAULTS["owner"]
     started = time.monotonic()
+    forget_worktrees()
     try:
         findings = analyse(tool, text, ad, root, language, cwd)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, re.error) as exc:
+    except UNREADABLE as exc:
         # fail closed: a text the reviewer cannot read goes to the owner
         failed = [Finding("ask", "classifier-error", f"classifier error, the owner decides: {type(exc).__name__}: {exc}", review_error=True)]
         result = _result(failed, owner)
@@ -543,7 +569,9 @@ def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str
         live = live_grants(root)
         if all(grantable(f.rule, f.obj) and (f.rule, f.obj) in live for f in asks):
             return _result(findings, owner, "allow", "owner-approved", None, [f"{f.rule} {f.obj}" for f in asks])
-    if decision == "judge":
+    if decision == "ask" and strict_judge:
+        _delegate(result, findings, tool, text, ad, language)
+    elif decision == "judge":
         result["context"] = _context_line(result)
     elif decision == "allow" and re.search(judge_pattern(ad), text, re.I):
         result["mark"] = "reviewed"

@@ -38,7 +38,9 @@ Commands (options go before the command):
                  "owner", "findings", "mark", "context", "granted"}, for an `ask` also "bound" (a hash
                  over the content of every file the call names), for `ask` and `judge` also "dialog" (what the
                  owner is shown, and with owner_dialog.explain on the request a model explains it from; display
-                 only); appends a redacted line to the log. An invalid adapter gives "ask".
+                 only); appends a redacted line to the log. "strict_judge": true says that the caller itself asks
+                 the judge about a `judge` verdict with "strict": true and never runs that call without its answer;
+                 only then do the rules of the adapter's `judge_instead_of_ask` give one, else they give `ask`. An invalid adapter gives "ask".
                  With an adapter that does not load, a call that is nothing but check-adapter, explain, queue list or log
                  of this script (and whose payload says "bare": true) is allowed, so the adapter can be repaired.
   explanation    stdin JSON {"outcome": "ok"|"timeout"|"error", "answer": the model's text, "model", "ms", ...}
@@ -107,7 +109,7 @@ try:
     )
     from dc_rules.adapter import (  # noqa: F401
         AdapterError, DEFAULTS, FENCE_RE, NOT_PORTABLE_RE, PLACEHOLDER_RE, SECTIONS, load_adapter, parse_adapter,
-        validate_adapter,
+        unmatched_ids, validate_adapter,
     )
     from dc_rules.judge import (  # noqa: F401
         CONTEXT_NOTE, DRY_RUN, JUDGE, PREFILTER, judge_pattern, judge_rule, prefilter_pattern, unknown_prefilter,
@@ -356,7 +358,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"adapter ok: {adapter_path.as_posix()} ({state}); owner {ad['owner']!r}; "
                   f"{len(ad['kubernetes']['owned_namespaces'])} owned namespace(s), {len(ad['rules'])} rule(s); "
                   f"{len(ad['filesystem']['scratch_paths'])} scratch path(s); "
-                  f"hook {ad['hook'] or 'none'}; grants {ad['grants']['ttl_minutes']} min; judge {ad['judge']['backend']}")
+                  f"hook {ad['hook'] or 'none'}; grants {ad['grants']['ttl_minutes']} min; judge {ad['judge']['backend']}"
+                  + (f"; the judge answers instead of the owner for {', '.join(ad['judge_instead_of_ask'])}" if ad["judge_instead_of_ask"] else ""))
+            for rule in unmatched_ids(ad):
+                print(f"note: judge_instead_of_ask names {rule!r}, which is no built-in rule it takes and no project rule; it counts only when the project hook gives that id")
             language, explain = ad["owner_dialog"]["language"], ad["owner_dialog"]["explain"]
             if label_language(language).lower() != language.lower():
                 print(f"note: no fixed labels for owner_dialog.language {language!r}: buttons and headings are English; "
@@ -368,7 +373,7 @@ def main(argv: list[str] | None = None) -> int:
         if not a.text:
             ap.error("explain needs the command text")
         try:
-            res = classify(a.tool, " ".join(a.text), load_adapter(adapter_path), root, a.language)
+            res = classify(a.tool, " ".join(a.text), load_adapter(adapter_path), root, a.language, strict_judge=True)
         except AdapterError as exc:
             res = adapter_failure(exc)
         res.get("dialog", {}).pop("items", None)  # for the Claude Code hook, in process; the extension never reads it
@@ -418,12 +423,12 @@ def main(argv: list[str] | None = None) -> int:
         print('error: classify needs {"tool": "bash"|"eval", "text": string, optional "language": string}', file=sys.stderr)
         return 2
     try:
-        res = classify(tool, text, load_adapter(adapter_path), root, language)
+        res = classify(tool, text, load_adapter(adapter_path), root, language, strict_judge=payload.get("strict_judge") is True)
     except AdapterError as exc:
         # `bare`: the caller saw no input beside the command that changes where or how it runs
         repair = payload.get("bare") is True and is_repair(tool, text, root, Path(__file__).resolve())
         res = repair_verdict(text) if repair else adapter_failure(exc)
-    if res["decision"] == "ask":
+    if res["decision"] == "ask" or res.get("strict"):
         res["bound"] = bound_digest(text, root)  # an approval of this call holds only while these files stay as they are
     if not a.no_log:
         append_log(log_path, log_entry("classified", payload, res))
