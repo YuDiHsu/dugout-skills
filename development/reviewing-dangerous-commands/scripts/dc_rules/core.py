@@ -26,6 +26,23 @@ QUEUE_GIT_READERS = frozenset(("add", "diff", "status", "log", "show", "commit",
 DECISIONS = ("allow", "judge", "ask", "block")
 RANK = {d: i for i, d in enumerate(DECISIONS)}
 
+# The adapter key `judge_instead_of_ask` may name the built-in `ask` rules in DELEGABLE and any id that is not built in
+# (the project's own rules and its hook's). OWNER_ONLY holds every other built-in id that can ask or block; a new one goes
+# into one of the two sets (tests/test_dc_delegate.py reads the ids out of the code and fails for one that is in neither).
+DELEGABLE = frozenset(("fs-outside", "kafka-unknown-topic", "qdrant-unknown-collection", "storage-unknown-bucket"))
+OWNER_ONLY = frozenset((
+    "adapter-error", "approval-forgery", "approval-marker", "classifier-error", "eval-load-unreadable", "grants-file", "project-hook-error", "queue-file",
+    "claude-hook-bypass", "claude-hook-env", "claude-hook-files", "claude-hook-nested",
+    "codex-hook-bypass", "codex-hook-env", "codex-hook-files", "codex-hook-nested", "codex-hook-stdin",
+    "fs-git", "fs-project", "fs-protected", "fs-root",
+    "git-delete-protected", "git-force-protected", "git-force-push", "git-mirror-push", "git-rewrite-history", "git-worktree-repair",
+    "helm-foreign-write", "k8s-cluster-write", "k8s-delete-all-namespaces", "k8s-foreign-write", "k8s-node-access", "k8s-pod-access",
+    "k8s-protected", "k8s-secret-foreign", "k8s-secret-values", "k8s-secret-write", "k8s-volume-delete",
+    "kafka-foreign", "kafka-protected", "qdrant-alias", "qdrant-foreign", "qdrant-protected",
+    "sql-drop-database", "sql-protected-db", "storage-bucket-delete", "storage-foreign", "storage-foreign-write", "storage-protected",
+    "unknown-tool-strong-keyword",
+))
+
 # The omp extension puts one comment line before a call (`#` for bash and Python, `//` for JavaScript):
 #   danger-review: owner-approved   the owner said Yes (or an unexpired grant covers the call)
 #   danger-review: reviewed         the classifier allowed a text the judge pattern still matches

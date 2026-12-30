@@ -48,5 +48,14 @@
  "no_reason": "未提供理由",
  "codex_rule": "danger-review：由 {owner} 決定。引號內的文字說明規則、原因與實際指令。選「是」只核可該指令一次，代理重新送出後才會執行；選「否」則拒絕。",
  "codex_not_asked": "danger-review：有一個需要 {owner} 核可的呼叫，Codex 沒有顯示核可提示，因此沒有核可任何東西，該呼叫也沒有執行。規則檔 .codex/rules/danger-review.rules 沒有載入或沒有符合。請檢查（danger_classify.py --check .codex codex-settings）、確認專案已被信任，然後重新啟動 Codex。",
- "judge_missing": "找不到 judge 程式 `claude`（judge.backend 為 claude-cli），因此沒有詢問 judge"
+ "judge_missing": "找不到 judge 程式 `claude`（judge.backend 為 claude-cli），因此沒有詢問 judge",
+ "judge_refused": "已先詢問 judge 模型，它拒絕了這個呼叫。它回答「是」的題目：{question}",
+ "judge_failed": "已先詢問 judge 模型，但它無法回答，因此由您決定。",
+ "judge_skipped": "沒有詢問 judge 模型：這件事已在等您決定，或您先前已做過決定。",
+ "question_data-loss": "是否會永久刪除或覆寫無法從其他地方還原的資料？",
+ "question_other-files": "是否會刪除專案、專案的 worktree、暫存資料夾以外的檔案？",
+ "question_other-owner": "是否會變更或刪除不屬於這個專案的線上資源？",
+ "question_service-outage": "是否會讓執行中的服務停擺，而且不容易復原？",
+ "question_secret-shown": "是否會顯示或複製密碼、金鑰等機密的內容？",
+ "question_history": "是否會改寫或刪除共用分支或受保護分支上已發佈的 git 歷史？"
 }

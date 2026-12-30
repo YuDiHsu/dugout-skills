@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from dc_claudelib import ASK_CMD, BLOCK_CMD, JUDGE_CMD, ApiServer, HookCase, fake_claude
+from dc_claudelib import ASK_CMD, BLOCK_CMD, JUDGE_CMD, ApiServer, HookCase, fake_claude, judge_answer
 from dc_testlib import DEMO, SCRIPT, adapter_with, classify, dc, heredoc
 
 from dc_rules import claude as cc
@@ -361,10 +361,11 @@ class ClaudePromptTests(HookCase):
         self.assertIn("AI 說明", reason)
 
     def test_a_judge_refusal_names_the_question_and_tells_the_explainer(self) -> None:
-        _, reason, requests = self.ask(JUDGE_CMD, {**ANSWER, "q1": 0.0, "q2": 0.9, "q3": 0.0, "reason": "another team's"})
-        first, question = judge_questions(adapter_with())[:2]
-        self.assertIn(question, reason)
-        self.assertNotIn(first, reason)
+        _, reason, requests = self.ask(JUDGE_CMD, {**ANSWER, **judge_answer("another team's", other_files=0.9)})
+        question = judge_questions(adapter_with())[1]
+        labels = dialog.load_labels("zh-TW")
+        self.assertIn(labels["question_other-files"], reason)
+        self.assertNotIn(labels["question_data-loss"], reason)
         self.assertIn("another team's", reason)
         self.assertEqual(len(requests), 2)  # the judge, then the explanation
         self.assertIn(question, requests[1]["body"]["messages"][0]["content"])
@@ -375,7 +376,7 @@ class ClaudePromptTests(HookCase):
         with tempfile.TemporaryDirectory() as broken, mock.patch.object(dialog, "TEXTS_DIR", Path(broken)):
             (Path(broken) / "zh-TW.json").write_text(json.dumps(texts), encoding="utf-8")
             payload = self.payload(JUDGE_CMD)
-            with ApiServer(self.reply({"q1": 0.9, "q2": 0.0, "q3": 0.0, "reason": "gone for good"})) as api:
+            with ApiServer(self.reply(judge_answer("gone for good", data_loss=0.9))) as api:
                 decision, reason = self.decision(self.call("pre", payload, {**self.ENV, "ANTHROPIC_BASE_URL": api.url}))
         self.assertEqual(decision, "ask")
         self.assertTrue(reason.startswith("danger-review: needs the demo owner: "), reason)

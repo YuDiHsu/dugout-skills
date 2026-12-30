@@ -11,7 +11,7 @@ import unittest
 from dc_cases import PROJECT
 from dc_extlib import ExtensionCase
 from dc_testlib import dc
-from dc_rules.judge import judge_questions
+from dc_rules.judge import JUDGE_IDS, judge_questions
 
 
 class ExplainTests(ExtensionCase):
@@ -154,7 +154,8 @@ class ExplainTests(ExtensionCase):
             {"id": "5", "tool": "bash", "input": {"command": three}},
             {"id": "6", "tool": "bash", "input": {"command": three}, "yes": False},  # no message seen at all
         ])
-        labels, questions = self.labels(), judge_questions(dc.validate_adapter(PROJECT))
+        labels = self.labels()
+        questions = [labels[f"question_{qid}"] for qid in JUDGE_IDS]
         first, second, third = [d["message"] for d in self.dialogs]
         self.assertIn(labels["refused_question"].format(question=questions[1]), first)
         for other in (second, third):
@@ -179,19 +180,12 @@ class ExplainTests(ExtensionCase):
 
     def test_the_explanation_keeps_inside_omps_handler_timeout(self) -> None:
         self.use({"owner_dialog": {"language": "zh-TW"}})
-        package = self.tmp / "node_modules" / "@oh-my-pi" / "pi-coding-agent"
-        package.mkdir(parents=True)
-        (package / "package.json").write_text(json.dumps({"name": "@oh-my-pi/pi-coding-agent", "type": "module", "exports": {"./config/registry": "./registry.js"}}), encoding="utf-8")
-
-        def timeout(ms: int) -> None:
-            (package / "registry.js").write_text(f"export const lookup = (id) => (id === 'extensionHandlers.toolCallTimeoutMs' ? {{ get: () => {ms} }} : undefined);\n", encoding="utf-8")
-
         case = {"id": "1", "tool": "bash", "input": {"command": "terraform destroy"}, "answer": "none", "model": self.ANSWER}
-        timeout(9000)  # less than what the calls after the dialog are kept: no time for a model
+        self.handler_timeout(9000)  # less than what the calls after the dialog are kept: no time for a model
         self.run_ext([case])
         self.assertEqual(self.asked, [])
         self.assertIn(self.labels()["ai_unavailable"], self.dialogs[0]["message"])
-        timeout(60000)
+        self.handler_timeout(60000)
         self.run_ext([case])
         self.assertEqual([a["id"] for a in self.asked], ["1"])
 

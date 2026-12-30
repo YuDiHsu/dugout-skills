@@ -105,7 +105,9 @@ def log_entry(event: str, payload: dict[str, Any], result: dict[str, Any] | None
         entry.update({k: result[k] for k in ("decision", "rules", "objects", "mark", "granted")})
         entry["judge_expected"] = result["decision"] == "judge"
         entry["reasons"] = [redact(r) for r in result["reasons"]]
-    for key in ("decision", "decided_by", "detail"):
+        if result.get("strict"):
+            entry["delegated"] = result["delegated"]
+    for key in ("decision", "decided_by", "detail", "probabilities", "model", "ms"):
         if key in payload and key not in entry:
             entry[key] = redact(str(payload[key])) if key == "detail" else payload[key]
     if text:

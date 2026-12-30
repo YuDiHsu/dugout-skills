@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from .core import Finding, RANK, base, verb_obj
-from .shell import ABS_RE, COMMAND_PREFIXES
+from .shell import ABS_RE, COMMAND_PREFIXES, _cd_folder
+from .worktrees import glob_link, inside as _inside, placed, resolved, same
 
 
 HOME_RE = re.compile(r"(?:~|\$home|\$\{home\}|\$env:userprofile|%userprofile%|%homepath%)(?:/\*?)?")
@@ -20,9 +21,8 @@ PS_VALUE_FLAGS = {"-exclude", "-include", "-filter", "-credential", "-stream"}
 CACHE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hypothesis", ".tox", ".nox", ".cache"}
 
 
-def _inside(path: str, folder: str) -> bool:
-    p, f = os.path.normcase(os.path.normpath(path)), os.path.normcase(os.path.normpath(folder))
-    return p == f or p.startswith(f.rstrip(os.sep) + os.sep)
+def _in_temp(norm: str, full: str) -> bool:
+    return norm == "/tmp" or norm.startswith("/tmp/") or _inside(full, tempfile.gettempdir())
 
 
 # words and calls that make a link: after one, `..` may not lead where the text says
@@ -147,36 +147,85 @@ def _rules_of(norm: str, above_home: bool, name: str, shown: str, ad: dict[str, 
     if re.search(r"[$%`]", norm):
         return Finding("judge", "fs-variable", f"{label} of a path built from variables ({shown})", name)
     if norm.startswith("~"):
-        return Finding("ask", "fs-outside", f"{label} in the home folder, outside the project ({shown})", verb_obj("delete", name))
+        home = _cd_folder(norm, None)
+        return (_owners_own(home, shown, ad, root, label) if home else None) or Finding("ask", "fs-outside", f"{label} in the home folder, outside the project ({shown})", verb_obj("delete", name))
     absolute = bool(ABS_RE.match(norm))
     if not absolute and cwd is None:
         return Finding("judge", "fs-after-cd", f"{label} of {shown} after changing folder", name)
     folder = cwd or str(root)  # only a relative path reads it, and that case has a known folder
     full = os.path.normpath(norm if absolute else os.path.join(folder, norm))
-    if not _inside(full, str(root)):
-        if norm == "/tmp" or norm.startswith("/tmp/") or _inside(full, tempfile.gettempdir()):
-            return None
-        if not absolute and not _inside(folder, str(root)):
-            where = Path(full).as_posix()  # a relative word means nothing once the folder moved: name the real path
-            return Finding("ask", "fs-outside", f"{label} outside the project folder ({name} in {Path(folder).as_posix()}, that is {where})", verb_obj("delete", where))
-        return Finding("ask", "fs-outside", f"{label} outside the project folder ({shown})", verb_obj("delete", name))
-    rel = Path(os.path.relpath(full, str(root))).as_posix()
+    if not _inside(full, str(root)) and _in_temp(norm, full):
+        return None
+    place, found = _placed(full, name, shown, ad, root, label)
+    real = resolved(full)
+    if place:
+        link = "" if found and found.decision == "ask" else glob_link(full)
+        if link:
+            return Finding("ask", "fs-outside", f"{label} with a glob that can match a link or a folder the reviewer cannot list ({shown}: {Path(link).as_posix()})", verb_obj("delete", Path(full).as_posix()))
+        if same(real, full):
+            return found
+        there, linked = _placed(real, name, f"{shown}, that is {Path(real).as_posix()}", ad, root, label)
+        asks = linked is not None and linked.decision == "ask"
+        if there != place and not asks and not _in_temp(real, real):  # a link on the way leads out of the folder
+            linked = Finding("ask", "fs-outside", f"{label} through a link that leads outside ({shown}, that is {Path(real).as_posix()})", verb_obj("delete", Path(real).as_posix()))
+        return linked if linked and (found is None or RANK[linked.decision] > RANK[found.decision]) else found
+    kept = _owners_own(real, shown, ad, root, label) or _owners_own(_cd_folder(norm, folder) or real, shown, ad, root, label)
+    if kept:
+        return kept
+    if not absolute and not _inside(folder, str(root)):
+        where = Path(full).as_posix()  # a relative word means nothing once the folder moved: name the real path
+        return Finding("ask", "fs-outside", f"{label} outside the project folder ({name} in {Path(folder).as_posix()}, that is {where})", verb_obj("delete", where))
+    return Finding("ask", "fs-outside", f"{label} outside the project folder ({shown})", verb_obj("delete", name))
+
+
+def _placed(full: str, name: str, shown: str, ad: dict[str, Any], root: Path, label: str) -> tuple[str, Finding | None]:
+    """(the folder that rules over the path `full`, the finding): the project, its counterpart in another worktree, "*"
+    for a whole worktree or the repository itself (always the owner's), or "" outside of all of them."""
+    real_root = resolved(str(root))
+    if _inside(full, real_root):
+        full = os.path.normpath(os.path.join(str(root), os.path.relpath(full, real_root)))
+    if _inside(full, str(root)):
+        return str(root), _in_project(full, str(root), name, shown, ad, label)
+    kind, project = placed(full, str(root))
+    obj = verb_obj("delete", Path(full).as_posix())
+    if kind == "whole":
+        return "*", Finding("ask", "fs-project", f"{label} of a whole worktree of this repository, or of a folder that holds one ({shown})", obj)
+    if kind == "git":
+        return "*", Finding("ask", "fs-git", f"{label} of the repository's .git folder, or of a folder that holds it ({shown})", obj)
+    return project, _in_project(full, project, name, shown, ad, label, True) if project else None
+
+
+def _owners_own(full: str, shown: str, ad: dict[str, Any], root: Path, label: str) -> Finding | None:
+    """The finding for another spelling `full` of a path that reads as outside, when it is one that stays with the owner."""
+    found = _placed(full, Path(full).as_posix(), shown, ad, root, label)[1]
+    return found if found and found.decision == "ask" else None
+
+
+def _in_project(full: str, project: str, name: str, shown: str, ad: dict[str, Any], label: str, worktree: bool = False) -> Finding | None:
+    """The rules for a path inside `project`: the project folder, or with `worktree` its counterpart in another worktree of
+    the repository. There a finding's object is the whole path, so a Yes for it is none for the project's own folder."""
+    rel = Path(os.path.relpath(full, project)).as_posix()
+    low_rel = os.path.normcase(rel).replace("\\", "/")
+    where, obj = "the project folder", rel
+    if worktree:
+        where, obj = "another worktree of this repository", Path(full).as_posix()
+        name = obj
     if rel in (".", "*", ".*") or rel.startswith("*"):
-        return Finding("ask", "fs-project", f"{label} of the whole project folder ({shown})", verb_obj("delete", name))
-    if rel == ".git" or rel.startswith(".git/"):
+        return Finding("ask", "fs-project", f"{label} of the whole {'worktree' if worktree else 'project folder'} ({shown})", verb_obj("delete", name))
+    if low_rel == ".git" or low_rel.startswith(".git/"):
         return Finding("ask", "fs-git", f"{label} of the repository's .git folder", verb_obj("delete", name))
     for pat in ad["filesystem"]["protected_paths"]:
         pat = pat.replace("\\", "/").strip("/")
-        if fnmatch.fnmatchcase(rel, pat) or rel.startswith(pat.rstrip("/*") + "/") or pat.startswith(rel + "/"):
-            return Finding("ask", "fs-protected", f"{label} of protected path {pat}", verb_obj("delete", rel))
-    low_rel = os.path.normcase(rel).replace("\\", "/")
+        low = os.path.normcase(pat).replace("\\", "/")
+        if fnmatch.fnmatchcase(low_rel, low) or low_rel.startswith(low.rstrip("/*") + "/") or low.startswith(low_rel + "/"):
+            return Finding("ask", "fs-protected", f"{label} of protected path {pat}" + (f" in {where}" if worktree else ""), verb_obj("delete", obj))
     for scratch in ad["filesystem"]["scratch_paths"]:  # after protected_paths: a protected path inside scratch space still asks
         s = os.path.normcase(scratch).replace("\\", "/")
         if low_rel == s or low_rel.startswith(s + "/"):
             return None
     if any(part in CACHE_DIRS for part in rel.split("/")):
         return None
-    return Finding("judge", "fs-project-delete", f"{label} inside the project folder ({shown}); recoverable only if git or a rebuild has it", rel)
+    return Finding("judge", "fs-project-delete", f"{label} inside {where} ({shown}); recoverable only if git or a rebuild has it", obj)
 
 
 def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None, links: bool = False, hidden: str | None = None) -> list[Finding]:

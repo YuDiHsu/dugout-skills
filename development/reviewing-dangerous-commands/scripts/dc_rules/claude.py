@@ -325,7 +325,7 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
     if adapter_error is None and not extra and re.search(prefilter_pattern(ad), text, re.I) is None:
         return NOOP
     if adapter_error is None:
-        res = classify("bash", text, ad, root)
+        res = classify("bash", text, ad, root, strict_judge=True)
     elif (
         not extra
         and set(tool_input) <= {"command", "description", "timeout"}
@@ -365,6 +365,8 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
             return judged.outcome
         reason = f"{reason} | {judged.said}"
         dialog, notes, yes = judged.dialog, list(judged.notes), list(judged.yes)
+        if res.get("strict"):
+            decision = "ask"  # the owner's question it was before the judge: queued and granted as one
 
     # ask: only the owner decides. A call the classifier or the hook's own rules say `ask` to can wait in the report; a judge
     # finding raised to ask and a classifier or adapter that failed are asked or denied but not reported. Only the classifier's
