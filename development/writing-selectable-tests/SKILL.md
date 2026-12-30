@@ -27,6 +27,8 @@ Needs from the adapter (template: `assets/adapter-template.md`): the map and sto
 
 ## The layers
 - By cost: a commit runs only the fast checks (hooks: lint, format, types, secrets, syntax, the map check; seconds); a push runs the tests the selector picks; the full suite runs where the project chose, below. The selector is never the only gate; a failure it found that selection skipped is a recorder, map or test defect to fix, not a reason to run more once.
+- Slow tests are named: with the map key `slow_test_seconds`, a recorded run ends by naming its tests over the limit, new ones first (a notice, never a failure).
+  Give them smaller data, fewer seeds per run or one shared prepared table; a busy machine inflates the numbers.
 - The selected set is the floor, not the ceiling: run more when a change is cross-cutting, while debugging and before reporting a risky change done. `select_tests.py --explain` says why each file was picked.
 - Where the full run happens is one choice per project, never none:
 
@@ -51,7 +53,7 @@ Parallel runs help with or without selection (pytest-xdist, `-n auto`; details: 
 3. Every external program a test starts (git, docker, node, a shell script) has an `external_reads` entry: the globs it may read. `[]` is a claim that the program reads nothing from the repository, which nothing checks; verify it (run the program as the tests do and look at which repository files it opens) before writing it, and expect it to be reviewed (`check_test_map.py` baselines it). A program with no entry makes its tests depend on the whole repository (except `docs_only`).
 4. Read a repository file with Python (`open`, `read_text`, `listdir`, `glob`, `shutil.copytree`) so it is recorded. An existence check (`os.path.exists`, `stat`), a native reader (pyarrow, a C or Rust extension that opens the file itself) and a test of line endings are not seen: list the folder or open the file from Python, or declare the test in an `untraced` rule.
 5. A heavy resource (a JVM, a database, a cluster) sits behind a fixture and a marker, and the map lists the tests in a group.
-6. One test module per unit, named after it. Keep `conftest.py`, `__init__.py` and shared helpers thin: a conftest change runs everything (`always_all` holds `**/conftest.py`), and a helper imported by many tests is a dependency of all of them, including what it read once and cached for the others (`lru_cache`, a module singleton): that is attributed to the helper's file, not to the conftest.
+6. One test module per unit, named after it. Keep `conftest.py`, `__init__.py` and shared helpers thin: a conftest change runs everything (`always_all` holds `**/conftest.py`), and a helper imported by many tests is a dependency of all of them, including what it read once and cached for the others (`lru_cache`, a module singleton). What it read without keeping anything stays with the test that asked; which caches are seen: [references/model.md](references/model.md), Attribution to code.
 7. A file the project reads that no test opens (a build step, a deploy script) is not covered by any test; declare nothing for it, the full run is where it is caught.
 
 ## Scripts
@@ -59,7 +61,7 @@ Python 3.9+, standard library only except the recorder (`coverage`, `pytest`). T
 - `scripts/select_tests.py`: the selector, the stamp gate and `--full-run`; exit 0 for every answer, 2 for a usage error.
 - `assets/select_tests_recorder.py`: the pytest plugin (`-p select_tests_recorder --select-map <map>`), also under pytest-xdist.
 - `scripts/check_test_map.py`: validates the map and ratchets what makes selection wide (`--opaque-baseline FILE`, `--update-baseline`).
-- Tests, not vendored: `scripts/test_select_tests.py`, `scripts/test_select_tests_recorder.py`, `scripts/test_select_tests_recorder_runs.py`, `scripts/test_select_tests_recorder_processes.py`, `scripts/test_select_tests_recorder_shared.py` (need pytest and coverage; shared fixtures in `scripts/select_tests_recorder_testlib.py`), `scripts/test_check_test_map.py`.
+- Tests, not vendored: `scripts/test_select_tests.py`, `scripts/test_select_tests_recorder.py`, `scripts/test_select_tests_recorder_runs.py`, `scripts/test_select_tests_recorder_processes.py`, `scripts/test_select_tests_recorder_shared.py`, `scripts/test_select_tests_recorder_kept.py` (need pytest and coverage; shared fixtures in `scripts/select_tests_recorder_testlib.py`), `scripts/test_check_test_map.py`.
 - Tests that cannot fail are found by `checking-test-value`, a separate skill.
 
 ## Steps

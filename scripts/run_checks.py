@@ -68,6 +68,7 @@ STAMP = ".select-tests/full-run.json"  # per worktree (git-ignored); `git:full-r
 # Parts of the labels of the slow steps, slowest first (CI step times, 2026-12). Only the start order with --jobs
 # depends on it, so a stale entry costs time, never a result.
 SLOW_FIRST = (
+    "test_select_tests_recorder_kept.py",
     "test_select_tests_recorder_shared.py",
     "test_select_tests_recorder_runs.py",
     "test_select_tests_recorder.py",

@@ -436,11 +436,11 @@ class SpawnFactsTests(unittest.TestCase):
         got = self.rec.spawn_facts([{**spawn, "id": "1"}, {**spawn, "id": "2"}])
         self.assertEqual(got["expected"], 2)
         ev = self.rec.Events()
-        ev.spawns.append({**spawn, "id": "1"})
+        ev.spawns.update({"1": {**spawn, "id": "1"}})
         other = self.rec.Events()
-        other.spawns.extend([{**spawn, "id": "1"}, {**spawn, "id": "2"}])
+        other.spawns.update({"1": {**spawn, "id": "1"}, "2": {**spawn, "id": "2"}})
         ev.merge(other)
-        self.assertEqual([s["id"] for s in ev.spawns], ["1", "2"])  # the same spawn seen in two scopes is one spawn
+        self.assertEqual(self.rec.spawn_facts(list(ev.spawns.values()))["expected"], 2)  # the same spawn seen in two scopes is one spawn
 
 
 if __name__ == "__main__":

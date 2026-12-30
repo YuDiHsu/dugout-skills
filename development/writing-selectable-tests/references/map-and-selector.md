@@ -14,6 +14,7 @@
 | `untraced` | List of `{"tests": [globs], "sources": [globs], "note": "why"}`: tests that run Python the recorder cannot see depend on the sources, instead of on the whole repository. |
 | `groups` | Name to test globs, for `--group` and `--skip-group` (split by cost). |
 | `all_args` | What `--pytest-args` prints for `ALL`. Default: the test roots. |
+| `slow_test_seconds` | A positive number; absent: off. After a recorded run the recorder prints at most ten lines on the tests it ran that took longer (setup, call and teardown): those the store did not have over the limit, slowest first, then count and total of the others. Never changes the exit status. |
 Globs: `*` and `?` stay inside a folder, `**` crosses folders, a glob without `/` matches at any depth, a leading `/` anchors at the root, a trailing `/` is the whole folder. A map written for the static selector (`source_roots`, `data`, `dynamic_ok`, `check_ignore`) is rejected with a message: those keys have no meaning now, the recorder sees what they declared.
 
 ## The recorder

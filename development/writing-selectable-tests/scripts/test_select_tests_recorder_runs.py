@@ -7,12 +7,21 @@ Run:  python test_select_tests_recorder_runs.py
 
 from __future__ import annotations
 
+import json
 import unittest
+from typing import List
 
 from select_tests_recorder_testlib import (
-    HAVE, HAVE_XDIST, MINI_INI, TESTS, MiniCase, ProjectCase, run_pytest, select, store_of,
+    HAVE, HAVE_XDIST, MINI_INI, MINI_MAP, TESTS, MiniCase, ProjectCase, run_pytest, select, store_of,
 )
 from test_select_tests import git, has_git, tearDownModule, write  # noqa: F401
+
+SLOW_MAP = {**MINI_MAP, "slow_test_seconds": 0.3}
+SLOW = "import time\n\ndef test_fast():\n    pass\n\ndef test_slow():\n    time.sleep(0.5)\n"
+
+
+def notice(output: str) -> List[str]:
+    return [line for line in output.splitlines() if " slow test" in line]
 
 
 @unittest.skipUnless(HAVE, "needs pytest and coverage: pip install pytest coverage")
@@ -118,6 +127,63 @@ class PartialRunTests(MiniCase):
         write(root, "tests/test_pair.py", "def test_one():\n    pass\n")
         self.assertEqual(run_pytest(root).returncode, 0)
         self.assertEqual(sorted(store_of(root)["tests"]), ["tests/test_pair.py::test_one"])
+
+
+@unittest.skipUnless(HAVE, "needs pytest and coverage: pip install pytest coverage")
+class SlowTestNoticeTests(MiniCase):
+    def test_a_test_over_the_limit_is_new_once_and_then_only_counted(self):
+        root = self.mini({"tests/test_slow.py": SLOW}, SLOW_MAP)
+        done = run_pytest(root)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        lines = notice(done.stdout)
+        self.assertEqual(len(lines), 1, done.stdout)
+        self.assertRegex(lines[0], r"^new slow test, over 0\.3 s: \d+\.\d s tests/test_slow\.py::test_slow$")
+        self.assertRegex("\n".join(notice(run_pytest(root).stdout)), r"^known slow tests, over 0\.3 s: 1, \d+\.\d s together$")
+        write(root, "tests/test_other.py", "import time\n\ndef test_other():\n    time.sleep(0.5)\n    assert False\n")
+        done = run_pytest(root)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        lines = notice(done.stdout)
+        self.assertEqual(len(lines), 2, done.stdout)
+        self.assertTrue(lines[0].startswith("new slow test,") and lines[0].endswith("tests/test_other.py::test_other"), lines)
+        self.assertTrue(lines[1].startswith("known slow tests, over 0.3 s: 1,"), lines)
+        self.assertEqual(notice(run_pytest(root, "tests/test_slow.py::test_fast").stdout), [])  # nothing that ran is over it
+
+    def test_the_setup_of_a_shared_fixture_counts_for_the_test_that_paid_it(self):
+        shared = (
+            "import time\nimport pytest\n\n@pytest.fixture(scope='module')\ndef table():\n    time.sleep(0.5)\n    return 1\n\n"
+            "def test_first(table):\n    pass\n\ndef test_second(table):\n    pass\n"
+        )
+        root = self.mini({"tests/test_shared.py": shared}, SLOW_MAP)
+        lines = notice(run_pytest(root).stdout)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].endswith("tests/test_shared.py::test_first"), lines)
+
+    def test_no_notice_without_the_key_or_with_recording_off_and_an_older_store_still_loads(self):
+        root = self.mini({"tests/test_slow.py": SLOW})
+        self.assertEqual(notice(run_pytest(root).stdout), [])
+        path = root / ".select-tests" / "store.json"
+        store = store_of(root)
+        for record in store["tests"].values():
+            del record["seconds"]  # as a store written before the field
+        path.write_text(json.dumps(store), encoding="utf-8")
+        self.assertEqual(select(root), [])
+        write(root, "tests/test-map.json", json.dumps(SLOW_MAP))
+        self.assertEqual(notice(run_pytest(root, "--select-record", "off").stdout), [])
+        lines = notice(run_pytest(root).stdout)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("new slow test,"), lines)
+
+    @unittest.skipUnless(HAVE_XDIST, "needs pytest-xdist")
+    def test_under_xdist_the_notice_is_printed_once_in_ten_lines_slowest_first(self):
+        many = "import time\nimport pytest\n\n@pytest.mark.parametrize('i', range(11))\ndef test_many(i):\n    time.sleep(0.5)\n"
+        root = self.mini({"tests/test_many.py": many, "tests/test_worst.py": "import time\n\ndef test_worst():\n    time.sleep(1.5)\n"}, SLOW_MAP)
+        done = run_pytest(root, "-n", "2")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        lines = notice(done.stdout + done.stderr)
+        self.assertEqual(len(lines), 10, done.stdout)
+        self.assertTrue(lines[0].endswith("tests/test_worst.py::test_worst"), lines)
+        self.assertEqual(sum("test_worst" in line for line in lines), 1, lines)
+        self.assertRegex(lines[9], r"^new slow tests, over 0\.3 s: 3 more, \d+\.\d s together$")
 
 
 if __name__ == "__main__":
