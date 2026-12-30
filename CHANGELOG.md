@@ -4,6 +4,17 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- reviewing-dangerous-commands: `judge_instead_of_ask` in the adapter lets a judge model answer chosen questions in the owner's place, also for subagents, which have no dialog. It is off by default and takes only a few built-in rules and the project's own; Secrets, protected and foreign objects and history rewrites always stay with the owner. When the judge refuses or cannot answer, the owner is asked, and in omp the judge is not asked about the same thing again until the owner says yes. omp needs `modelRoles.judge` set.
+
+### Changed
+- reviewing-dangerous-commands: the judge is asked six short questions instead of three. With jev-1.16 at threshold 0.7 it refused 43 of 701 real calls instead of 217 and caught 94 instead of 82 of 124 commands that must be stopped. Regenerate the judge rule (`judge-rule`) and copy the omp extension again.
+- reviewing-dangerous-commands: the omp judge rule takes `judge.threshold` from the adapter (default 0.7, as before).
+- reviewing-dangerous-commands: deleting a path inside another git worktree of the project's repository is judged like one inside the project instead of asking the owner, when that worktree holds the adapter. The worktree folder itself still asks.
+- reviewing-dangerous-commands: `git worktree repair` asks the owner, because it can register any folder as a worktree. A delete through a link that leads out of the project, or with a glob that can match a link, asks too.
+- reviewing-dangerous-commands: `judge.threshold` must be below 1; a value of 1 is now an adapter error.
+- reviewing-dangerous-commands: the Claude Code and Codex judge reads up to 20000 characters of a call instead of 6000.
+
 ### Fixed
 - reviewing-dangerous-commands: fewer false questions about Python that gives a file name or a search pattern to a helper through a variable; `oc|kubectl patch|set|label|annotate --local` counts as a read.
 - reviewing-dangerous-commands: a dangerous string given to a function defined in the same Python source that runs it (`def q(s): cur.execute(s)`), or passed on through a default value, a returned value or `list.append`, was allowed without a question; it is reviewed now, as is what `psql`, `bash` or `ssh` gets through `input=`.

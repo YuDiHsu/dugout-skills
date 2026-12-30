@@ -333,7 +333,8 @@ def shell_views(text: str, platform: str) -> list[str]:
 
 
 def _strictest(results: list[dict[str, Any]]) -> dict[str, Any]:
-    return max(results, key=lambda r: RANK[r["decision"]])  # the first of equals: the text as written
+    # the first of equals: the text as written; a judge that stands in for the owner outranks one that may fail open
+    return max(results, key=lambda r: (RANK[r["decision"]], bool(r.get("strict"))))
 
 
 # ------------------------------------------------------------------------------------------------- guards on `codex`
@@ -692,7 +693,7 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
     if adapter_error is None and not extra and not any(re.search(prefilter_pattern(ad), from_folder(v, root, cwd), re.I) for v in views):
         return NOOP
     if adapter_error is None:
-        res = _strictest([classify("bash", v, ad, root, cwd=cwd) for v in views])
+        res = _strictest([classify("bash", v, ad, root, cwd=cwd, strict_judge=True) for v in views])
     elif (
         not extra
         and os.path.normcase(os.path.abspath(cwd)) == os.path.normcase(os.path.abspath(root))  # from another folder it would read another adapter
@@ -736,6 +737,8 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
             return judged.outcome
         reason = f"{reason} | {judged.said}"
         dialog, notes, yes = judged.dialog, judged.notes, judged.yes
+        if res.get("strict"):
+            decision = "ask"  # the owner's question it was before the judge: queued and granted as one
     # ask: only the owner decides. As in the Claude Code hook: a judge finding raised to ask and a review that failed are
     # asked or denied but not reported, and only the classifier's findings can become grants.
     queueable = decision == "ask" and not any(r in ("classifier-error", "adapter-error") for r in res["rules"])

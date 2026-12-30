@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .core import DECISIONS, QUEUE_REL
+from .core import DECISIONS, DELEGABLE, OWNER_ONLY, QUEUE_REL
 from .kube import canon_kind
 from .unknown import _command_lists
 
@@ -26,6 +26,7 @@ DEFAULTS: dict[str, Any] = {
     "owner_dialog": {"timeout_minutes": 60, "language": "en", "explain": None},
     "queue": {"file": QUEUE_REL, "expiry_hours": 24},
     "judge": {"backend": "claude-cli", "model": None, "threshold": 0.7, "timeout_seconds": 60, "max_turns": 1},
+    "judge_instead_of_ask": [],
     "claude_code": {"ask_in_bypass": False, "ask_nested_print": True},
     "codex": {"ask_nested_exec": True},
     "hook": None,
@@ -244,8 +245,8 @@ def _queue(value: Any, errors: list[str]) -> dict[str, Any]:
 
 
 def _judge(value: Any, errors: list[str]) -> dict[str, Any]:
-    """judge: how the Claude Code hook asks a judge model about a `judge` verdict (omp uses its own judge role and
-    ignores this section). backend `claude-cli` runs `claude -p` (model default `haiku`), `api` calls the Anthropic
+    """judge: how the Claude Code and Codex hooks ask a judge model about a `judge` verdict (omp uses its own judge role
+    and reads only `threshold` here). backend `claude-cli` runs `claude -p` (model default `haiku`), `api` calls the Anthropic
     Messages API and needs `model` named here, `off` sends every judge verdict to the owner."""
     out = dict(DEFAULTS["judge"])
     if not isinstance(value, dict):
@@ -268,10 +269,10 @@ def _judge(value: Any, errors: list[str]) -> dict[str, Any]:
         errors.append("judge.model must be named when judge.backend is api (never rely on a default model)")
     if "threshold" in value:
         t = value["threshold"]
-        if isinstance(t, (int, float)) and not isinstance(t, bool) and 0 < t <= 1:
+        if isinstance(t, (int, float)) and not isinstance(t, bool) and 0 < t < 1:
             out["threshold"] = float(t)
         else:
-            errors.append("judge.threshold must be a number above 0 and at most 1 (a judge answer at or above it refuses the call)")
+            errors.append("judge.threshold must be a number above 0 and below 1 (a judge answer at or above it refuses the call)")
     if "timeout_seconds" in value:
         if _whole(value["timeout_seconds"], 5, 300):
             out["timeout_seconds"] = value["timeout_seconds"]
@@ -283,6 +284,22 @@ def _judge(value: Any, errors: list[str]) -> dict[str, Any]:
         else:
             errors.append("judge.max_turns must be a whole number from 1 to 5 (only the claude-cli backend uses it)")
     return out
+
+
+def _delegated(value: Any, errors: list[str]) -> list[str]:
+    """judge_instead_of_ask: ids of rules whose `ask` a judge model answers instead of the owner."""
+    ids = _strings(value, "judge_instead_of_ask", errors)
+    kept = sorted({i for i in ids if i.strip().lower() in OWNER_ONLY})
+    if kept:
+        errors.append(f"judge_instead_of_ask: {', '.join(kept)} always stays with the owner; remove it from the list")
+    return ids
+
+
+def unmatched_ids(ad: dict[str, Any]) -> list[str]:
+    """The ids of judge_instead_of_ask that name neither a built-in rule nor a project rule: a finding of the project
+    hook, which only the hook knows, or a slip of the pen, which hands over nothing."""
+    known = DELEGABLE | {r["id"] for r in ad["rules"]}
+    return [i for i in ad["judge_instead_of_ask"] if i not in known]
 
 
 def _switches(value: Any, section: str, errors: list[str]) -> dict[str, Any]:
@@ -373,6 +390,8 @@ def validate_adapter(data: Any, source: str = "adapter") -> dict[str, Any]:
         out["queue"] = _queue(data["queue"], errors)
     if "judge" in data:
         out["judge"] = _judge(data["judge"], errors)
+    if "judge_instead_of_ask" in data:
+        out["judge_instead_of_ask"] = _delegated(data["judge_instead_of_ask"], errors)
     for section in ("claude_code", "codex"):
         if section in data:
             out[section] = _switches(data[section], section, errors)

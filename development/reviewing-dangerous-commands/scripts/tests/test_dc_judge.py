@@ -15,6 +15,7 @@ from pathlib import Path
 
 from dc_cases import EVAL_TABLE, PROJECT, READ_ONLY, RELAXED, TABLE, UNKNOWN_REQUIRED, VEC_DROP
 from dc_testlib import DEMO, classify, dc, remove_tree
+from dc_rules.judge import JUDGE_IDS, judge_questions
 
 
 # a keyword only in an option value or inside a name: neither the keyword rule nor the judge pattern fires
@@ -155,13 +156,17 @@ class MarksContextAndGuardsTests(unittest.TestCase):
 
     def test_judge_rule_questions_carry_the_context_note_and_scope_answer(self) -> None:
         block = dc.judge_rule(dc.validate_adapter(DEMO))
-        self.assertEqual(block.count(dc.CONTEXT_NOTE), 3)
-        self.assertIn("This project's own scope is: namespaces demo-app, demo-app-*; buckets demo-data; topics demo.*; collections demo_*; the project folder.", block)
-        self.assertIn("answer no for it", block)
+        self.assertEqual(block.count(dc.CONTEXT_NOTE), len(JUDGE_IDS))
+        self.assertIn("This project owns: namespaces demo-app, demo-app-*; buckets demo-data; topics demo.*; collections demo_*; the project folder.", block)
         self.assertIn("the judge model refused this call. Stop.", block)
         self.assertIn("ask the demo owner", block)
-        self.assertEqual(block.count("threshold: 0.7"), 3)
+        self.assertEqual(block.count("threshold: 0.7"), len(JUDGE_IDS))
         self.assertNotIn("this looks irreversible", block)
+
+    def test_the_rule_takes_the_adapters_threshold(self) -> None:
+        block = dc.judge_rule(dc.validate_adapter({**DEMO, "judge": {"threshold": 0.6}}))
+        self.assertEqual(block.count("threshold: 0.6\n"), len(JUDGE_IDS))
+        self.assertNotIn("threshold: 0.7", block)
 
 
 class PatternSyncTests(unittest.TestCase):
@@ -315,9 +320,10 @@ class PatternSyncTests(unittest.TestCase):
         self.assertIn("demo-app", block)
         self.assertIn("demo-data", block)
         self.assertIn("ask the demo owner", block)
-        self.assertEqual(block.count("question:"), 3)
-        self.assertEqual(block.count("run the identical command once more unchanged: the reviewer then asks the owner in a dialog. Never add a danger-review line."), 3)
-        self.assertEqual(block.count("threshold: 0.7"), 3)
+        self.assertEqual(re.findall(r"\(judge: ([a-z-]+)\)", block), list(JUDGE_IDS))  # one rule per question, each with its id
+        self.assertEqual(len(judge_questions(self.ad)), len(JUDGE_IDS))
+        self.assertEqual(block.count("question:"), len(JUDGE_IDS))
+        self.assertEqual(block.count("run the identical command once more unchanged: the reviewer then asks the owner in a dialog. Never add a danger-review line."), len(JUDGE_IDS))
         self.assertIn("reindex", block)  # a project judge rule reaches the judge too
         self.assertNotIn("no-wipe", block)
         generic = dc.judge_rule(dc.load_adapter(Path(self.root) / "missing.md"))

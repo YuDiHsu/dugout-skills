@@ -19,6 +19,7 @@ from typing import Any
 from dc_testlib import DEMO, SCRIPTS, remove_tree
 
 from dc_rules import claude as cc
+from dc_rules.judge import JUDGE_IDS
 
 HOOK = SCRIPTS / "claude_hook.py"
 QUEUE_NAME = "danger-review-queue.json"
@@ -95,8 +96,13 @@ class ApiServer:
         self.server.server_close()
 
 
-def tool_use(q1: float, q2: float, q3: float, reason: str = "") -> dict[str, Any]:
-    return {"content": [{"type": "tool_use", "name": "report", "input": {"q1": q1, "q2": q2, "q3": q3, "reason": reason}}], "stop_reason": "tool_use"}
+def judge_answer(reason: str = "", **yes: float) -> dict[str, Any]:
+    """A judge's structured answer: 0 for every question but those given (`data_loss=0.9`)."""
+    return {**{qid: yes.pop(qid.replace("-", "_"), 0.0) for qid in JUDGE_IDS}, **yes, "reason": reason}
+
+
+def tool_use(reason: str = "", **yes: float) -> dict[str, Any]:
+    return {"content": [{"type": "tool_use", "name": "report", "input": judge_answer(reason, **yes)}], "stop_reason": "tool_use"}
 
 
 class HookCase(unittest.TestCase):
