@@ -4,7 +4,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Changed
+- writing-selectable-tests: what a helper read for one test counts for the other tests that use the helper only when a result can have stayed behind (a cache, a global, a fixture value, a file, the environment), so a small change selects far fewer tests. The recorder version is 4: the first run records everything again.
+
 ### Fixed
+- writing-selectable-tests: a script one test module loads by its path is no longer a dependency of every test, a result cached in a `conftest.py` global counts for the tests that receive it, and recording asks the file system less.
 - reviewing-dangerous-commands: fewer false questions about Python that gives a file name or a search pattern to a helper through a variable; `oc|kubectl patch|set|label|annotate --local` counts as a read.
 - reviewing-dangerous-commands: a dangerous string given to a function defined in the same Python source that runs it (`def q(s): cur.execute(s)`), or passed on through a default value, a returned value or `list.append`, was allowed without a question; it is reviewed now, as is what `psql`, `bash` or `ssh` gets through `input=`.
 - reviewing-dangerous-commands: on Windows a yes given in Codex could be lost when another process had its file open for a moment, so the same call was asked about again.
