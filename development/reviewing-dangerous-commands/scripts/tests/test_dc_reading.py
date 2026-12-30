@@ -192,5 +192,37 @@ class MessageValueTests(unittest.TestCase):
         self.assertEqual(dc.strip_message_values("git status"), "git status")
 
 
+class ProseTests(unittest.TestCase):
+    """`helm`, `oc` and `kubectl` in a text: only a verb the program has makes them a command, unless the text may be run."""
+
+    def test_prose_is_no_command(self) -> None:
+        for text in ("the Airflow Helm release waits for the owner", "- Polaris Helm chart values", "the lab oc session ends at noon", "a kubectl wrapper that prints"):
+            for call in (f"sd 'x' '{text}' notes.md", f"mytool --note '{text}'", f"cd sub && gh pr create --body '{text}'"):
+                with self.subTest(call=call):
+                    self.assertEqual(classify(call)["rules"], [])
+            self.assertEqual(classify(f"const note = '{text}';", tool="eval", language="js")["rules"], [])
+        self.assertEqual(classify("gh issue create --title 'helm chart values'")["rules"], [])
+
+    def test_a_verb_that_writes_counts_in_prose_too(self) -> None:
+        for verb in ("install", "upgrade", "uninstall", "delete", "del", "un", "rollback", "push"):
+            self.assertIn("helm-foreign-write", classify(f"mytool 'then helm {verb} x'")["rules"], verb)
+        for words, rule in (("oc -n other delete pod x", "k8s-foreign-write"), ("oc extract secret/x", "k8s-secret-values"), ("oc get secret x", "k8s-secret-foreign"), ("oc rsh x", "k8s-pod-access")):
+            self.assertIn(rule, classify(f"mytool 'then {words}'")["rules"], words)
+
+    def test_a_command_keeps_its_unknown_subcommands(self) -> None:
+        for command, rule in (("helm upgrade x y", "helm-foreign-write"), ("helm someplugin x", "helm-foreign-write"), ("oc someplugin x", "k8s-foreign-write")):
+            for call in (
+                command, f"timeout 60 {command}", f"mywrapper {command}", f"cd sub; {command}", f'bash -c "{command}"', f'bash -lc "flock f {command}"', f"ssh box '{command}'", f"ssh box {command}",
+                f"eval '{command}'", f"oc -n demo-app exec p -- sh -c '{command}'", f"mytool '{command}'", f"x='flock f {command}'; bash -c \"$x\"", f"echo go; $RUN 'flock f {command}'",
+                f"watch 'nice {command}'", f"tmux send-keys 'cd x; {command}'", f"bash <<'EOF'\nflock f {command}\nEOF", f"hc send t9 'flock f {command}'",
+            ):
+                with self.subTest(call=call):
+                    self.assertIn(rule, classify(call)["rules"])
+            for code in (f"import subprocess\nsubprocess.run('{command}', shell=True)", f"import subprocess\nsubprocess.run({command.split()})", f"cmd = 'flock f {command}'\nos.system(cmd)"):
+                with self.subTest(code=code):
+                    self.assertIn(rule, classify(code, tool="eval", language="py")["rules"])
+            self.assertIn(rule, classify(f"execSync('flock f {command}')", tool="eval", language="js")["rules"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -357,8 +357,9 @@ def judge_step(judge_call: Callable[..., Any], ad: dict[str, Any], res: dict[str
 def explain_fields(explain_call: Callable[..., Any], ad: dict[str, Any], env: dict[str, str], tool: str, text: str, dialog: dict[str, Any],
                    questions: list[str], who: dict[str, Any], seconds_left: Callable[[float], float | None], log_path: Path) -> tuple[bool, dict[str, str] | None]:
     """(wanted, fields): whether the adapter asks for a model's explanation of this call, and the model's fields (None
-    when there are none: backend off, no time left, timeout, error, a malformed answer). `questions` are the ids of the
-    judge questions answered yes; `seconds_left(now)` is the time the call may take, None for too little."""
+    when there are none: backend off, no time left, timeout, error, an answer that is malformed or in another language).
+    `questions` are the ids of the judge questions answered yes; `seconds_left(now)` is the time the call may take, None
+    for too little."""
     ask = explain.request(ad, tool, text, dialog["items"])
     if ask is None:
         return False, None
@@ -370,8 +371,7 @@ def explain_fields(explain_call: Callable[..., Any], ad: dict[str, Any], env: di
     if seconds is not None:
         prompt = ask["prompt"] + "".join(ask["judge"][q] for q in questions)
         try:
-            fields = explain.parse(explain_call(ad, ask["system"], prompt, model, seconds, env))
-            outcome = "ok" if fields else "error"
+            fields, outcome = explain.accept(explain_call(ad, ask["system"], prompt, model, seconds, env), ad)
         except JudgeTimeout:
             pass
         except JudgeError:

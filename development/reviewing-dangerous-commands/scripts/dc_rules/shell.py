@@ -451,6 +451,69 @@ def _quoted(raw: str) -> bool:
     return len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'"
 
 
+def plain_quoted(word: str) -> bool:
+    """True for a word that is exactly one quoted string whose content shell does not expand: single-quoted, or
+    double-quoted with no `$` and no backtick (so also no `\\$`). `"x"$(cat .env)` and `'a'b` are not."""
+    if len(word) < 2 or word[-1] != word[0] or word[0] not in "'\"":
+        return False
+    inner = word[1:-1]
+    if word[0] == "'":
+        return "'" not in inner
+    if "$" in inner or "`" in inner:
+        return False
+    i = 0
+    while i < len(inner):
+        if inner[i] == "\\":
+            i += 2
+            if i > len(inner):  # the backslash escapes the closing quote
+                return False
+        elif inner[i] == '"':
+            return False
+        else:
+            i += 1
+    return True
+
+
+# What a shell may read otherwise than shell_words does (comments, substitutions, here-documents, functions, escaped
+# quotes, PowerShell's quotes and here-strings): with any of it, where a quoted text starts and ends is not certain.
+UNSURE_RE = re.compile(r"[`#<(){}\u2018-\u201e]|\$['\"]|[\\@]['\"]|--%")
+# programs that may run a text or the words after them: a shell, an interpreter, a remote or container shell, a wrapper
+_RUNNER_RE = re.compile(
+    HEREDOC_RUNNERS.pattern + r"|(?<![\w.-])(?:fish|docker\S*|podman\S*|nerdctl|wsl|nsenter|chroot|hc|herdr-core|tmux|screen|watch|parallel|flock|su|script|trap|at|crontab"
+    r"|schtasks|ansible\S*|iex|icm|invoke-\w+|start-\w+|foreach-object|awk|find|make|just|npm|npx|uvx|bunx|claude|codex|omp|alias|function|mosh|entr|setsid|strace|if|then|do|else|while|until"
+    + "".join("|" + w for w in WRAPPERS) + r")(?:\.exe)?(?![\w.-])|(?:^|[;&|\n])\s*(?:\$|\.\s)|(?:^|[;|\n]|&&)\s*&(?!&)",
+    re.I,
+)
+_CODE_RUNS_RE = re.compile(r"subprocess|system|popen|spawn|exec|eval\s*\(|(?<!\w)sh\b|shell|\$`|\btool\.|child_process|\brun\w*\s*\(|paramiko|^\s*[!%]", re.I | re.M)
+_TEXT_TOOLS = ("gh", "glab", "jq", "sd")  # programs that never run a text they are given
+
+
+def runs_texts(tool: str, text: str) -> bool:
+    """False when nothing in this command line (or code, tool `eval`) can run a text that it holds; a doubt is True."""
+    if tool == "eval":
+        return _CODE_RUNS_RE.search(text) is not None
+    rest = list(text)
+    for start, end, operator in shell_words(text):
+        if not operator and plain_quoted(text[start:end]):
+            rest[start:end] = "_" * (end - start)
+    bare = "".join(rest)
+    return UNSURE_RE.search(bare) is not None or _RUNNER_RE.search(bare) is not None
+
+
+def is_prose(seg: str, s: str, part_words: list[str], i: int, code: bool) -> bool:
+    """Word i of a part of the text `s`, found in the segment `seg` of a line that runs no text (runs_texts), is no command:
+    it stands behind other words, none of which runs what follows it, or the text is given to a program that only stores
+    or searches text. The words of the command line itself (`s` is `seg`) are never prose, a line of code is."""
+    if s == seg and not code:
+        return False
+    if re.search(r"[\"'](?:helm|oc|kubectl)(?:\.exe)?[\"']", s, re.I):
+        return False  # a program name of its own, as in a list of arguments
+    if i > _command_start(part_words):
+        return _RUNNER_RE.search(" ".join(part_words[:i])) is None
+    first = next((_tool_name(m.group(0)) for m in TOK_RE.finditer(seg)), "")
+    return not code and (first in _TEXT_TOOLS or first.startswith("mcp__"))
+
+
 def _tool_name(raw: str) -> str:
     """Base name of a command word: lowercase, no quotes, path, `$(` or .exe/.sh/.cmd/.bat suffix."""
     t = raw[1:-1] if _quoted(raw) else raw.lstrip("$(")

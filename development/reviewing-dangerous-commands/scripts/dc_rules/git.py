@@ -19,13 +19,12 @@ GIT_PROBE_SECONDS = 5  # one live git question
 GIT_PROBE_BUDGET = 9  # all live questions of one command; the extension gives the classifier 15 s
 
 
-def _git_run(cwd: str, args: list[str], timeout: float) -> tuple[int, str] | None:
-    """Run `git args` in cwd without a prompt or a pipe a stuck child could hold open: (exit code, stdout),
-    or None when git is missing, fails to start or takes longer than `timeout` seconds. Never raises."""
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
+def quiet_run(argv: list[str], cwd: str, timeout: float, env: dict[str, str]) -> tuple[int, str] | None:
+    """Run argv in cwd without input or a pipe a stuck child could hold open: (exit code, stdout), or None when the
+    program is missing, fails to start or takes longer than `timeout` seconds. Never raises."""
     try:
         with tempfile.TemporaryFile() as out:
-            proc = subprocess.Popen(["git", *args], cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL, env=env)
+            proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL, env=env)
             try:
                 proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -36,6 +35,11 @@ def _git_run(cwd: str, args: list[str], timeout: float) -> tuple[int, str] | Non
             return proc.returncode, out.read().decode("utf-8", "replace")
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
+
+
+def _git_run(cwd: str, args: list[str], timeout: float) -> tuple[int, str] | None:
+    """quiet_run of `git args`, without a prompt."""
+    return quiet_run(["git", *args], cwd, timeout, {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
 
 
 class _GitProbe:

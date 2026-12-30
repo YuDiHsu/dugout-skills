@@ -4,6 +4,11 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Fixed
+- reviewing-dangerous-commands: a message sent with `hc send` to a terminal where omp, Claude Code or Codex runs is no longer reviewed as a command because of the words in it. A text to a shell, with `--force`, or one the agent would run itself (`!`, `$`, `/command`) is reviewed as before.
+- reviewing-dangerous-commands: prose that only mentions Helm, `oc` or `kubectl` ("the Airflow Helm release waits") no longer asks the owner. In a text that nothing in the call can run, the word counts only with a verb the program has (`helm upgrade`); as a command an unknown subcommand still asks.
+- reviewing-dangerous-commands: the model's explanation in the owner dialog could come in Japanese for `zh-TW`. The request now names the language in words, and an answer in the wrong language (checked for Chinese and Japanese) is not shown.
+
 ## [0.12.0] - 2026-12-30
 
 ### Added

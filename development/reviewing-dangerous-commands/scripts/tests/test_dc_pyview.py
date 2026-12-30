@@ -221,7 +221,9 @@ class PythonViewTests(unittest.TestCase):
         helm = 'msg = "chore: helm release x"\nd = await commit.draft()\nawait d.commit(msg)'
         self.assertEqual(classify(helm, tool="eval", language="py")["decision"], "allow")
         self.assertEqual(classify('d = await commit.draft()\nawait d.commit("chore: helm release x")', tool="eval")["decision"], "allow")
-        self.assertEqual(classify('const msg = "chore: helm release x";', tool="eval", language="js")["decision"], "ask")
+        js = 'const msg = "chore: helm upgrade x";'  # no Python: read line by line, where a verb of helm counts
+        self.assertEqual(classify(js, tool="eval", language="js")["decision"], "ask")
+        self.assertEqual(classify(js.replace("upgrade", "release"), tool="eval", language="js")["decision"], "allow")
         res = classify("import subprocess\nsubprocess.run(['oc', '-n', 'other', 'delete', 'pod', 'x'])", tool="eval", language="py")
         self.assertEqual((res["decision"], res["rules"]), ("ask", ["k8s-foreign-write"]))
 

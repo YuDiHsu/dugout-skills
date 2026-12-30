@@ -41,6 +41,7 @@ from .classify import adapter_failure, classify, is_repair, owner_dialog, repair
 from .claude_judge import NESTED_ENV, explain_call, judge_call
 from .core import Finding, GRANTS_REL, LOG_REL
 from .grants import GRANTS_NAME, TIME_FORMAT
+from .hcsend import without_agent_messages
 from .harness import (
     HEADLESS_ENV, NOOP, POST_TIMEOUT, PROMPT_TIMEOUT, REPAIR_HINT, SKILL_FOLDERS, Outcome, Watch, already_told, answer,
     append_quietly, approval_hash, broken_answer, command_tail, explain_fields, forget_error, judge_step, launcher_words, log_call,
@@ -320,7 +321,14 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
     if STATE_NAME in text.lower():
         log_call(log_path, "classified", who, key, text, decision="block", detail="names the hook's state file")
         return answer("deny", "danger-review: the hook's state file is written by the review only; a command may not name it. Remove it from the call.")
-    extra = claude_findings(text, ad) + review_file_findings(text, root, adapter_path, skill_dir)
+
+    def own(source: str) -> list[dict[str, str]]:
+        return claude_findings(source, ad) + review_file_findings(source, root, adapter_path, skill_dir)
+
+    extra = own(text)
+    if extra:
+        data = without_agent_messages(text)
+        extra = own(data) if data != text else extra
     # the cheap prefilter the omp extension uses too: a command with none of the words the rules read is not classified
     if adapter_error is None and not extra and re.search(prefilter_pattern(ad), text, re.I) is None:
         return NOOP

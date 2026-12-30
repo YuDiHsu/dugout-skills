@@ -47,6 +47,12 @@ KUBE_VALUE_FLAGS = {
     "--from", "--from-file", "--from-literal", "--port", "--address", "--request-timeout", "--revision",
     "--image-pull-policy", "--env", "-e", "--param", "--as-uid", "--since", "--tail", "--since-time",
 }
+# every other verb of kubectl and oc: in prose only these make `oc` or `kubectl` a command ("the oc session ends")
+KUBE_WRITE = KUBE_POD_ACCESS | KUBE_CLUSTER_VERBS | KUBE_SUBCOMMAND | {
+    "extract", "create", "apply", "delete", "replace", "patch", "edit", "scale", "autoscale", "label", "annotate", "expose", "run",
+    "new-app", "new-build", "start-build", "cancel-build", "import-image", "tag", "policy", "secrets", "idle", "observe", "registry", "image",
+    "rollback", "deploy", "cancel", "replace-manager", "alpha", "ex",
+}
 SECRET_VALUE_OUTPUT = re.compile(r"^(?:yaml|json|jsonpath|go-template|template|custom-columns)", re.I)
 REDIRECT_RE = re.compile(r"^\d*[<>]")
 
@@ -171,12 +177,15 @@ def _manifest_scan(files: list[str], cwd: str | None) -> tuple[set[str], set[str
     return kinds, namespaces, True
 
 
-def kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None) -> list[Finding]:
+def kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose: bool = False) -> list[Finding]:
+    """`prose`: the words stand in a text that no shell runs, so only a verb kubectl or oc has makes them a command."""
     k8s = ad["kubernetes"]
     a = parse_kube(args)
     if a.dry_run or not a.pos:  # --dry-run, =client, =server: nothing changes
         return []
     verb, rest = a.pos[0], a.pos[1:]
+    if prose and verb not in KUBE_READ and verb not in KUBE_WRITE:
+        return []
     sub = rest[0] if rest else ""
     owned_ns = k8s["owned_namespaces"]
     owned = a.ns is not None and not a.all_ns and glob_any(owned_ns, a.ns)
@@ -269,13 +278,16 @@ HELM_READ = {
     "env", "lint", "diff", "dependency", "dep", "pull", "fetch", "verify", "help", "completion", "plugin",
     "package", "create",
 }
+# helm's own commands that change a release, a registry or the login to one, aliases included
+HELM_WRITE = {"install", "upgrade", "uninstall", "delete", "del", "un", "rollback", "test", "push", "registry"}
 HELM_VALUE_FLAGS = {
     "--kube-context", "--kubeconfig", "-f", "--values", "--set", "--set-string", "--set-file", "--set-json",
     "--version", "--timeout", "-o", "--output", "--repo", "--description", "--post-renderer", "--max", "--revision",
 }
 
 
-def helm(args: list[str], ad: dict[str, Any]) -> list[Finding]:
+def helm(args: list[str], ad: dict[str, Any], prose: bool = False) -> list[Finding]:
+    """An unknown subcommand may be a plugin that writes, except in `prose` (as in kube)."""
     ns: str | None = None
     all_ns = False
     pos: list[str] = []
@@ -297,7 +309,7 @@ def helm(args: list[str], ad: dict[str, Any]) -> list[Finding]:
         else:
             pos.append(t)
             i += 1
-    if dry_run or not pos or pos[0] in HELM_READ:
+    if dry_run or not pos or pos[0] in HELM_READ or (prose and pos[0] not in HELM_WRITE):
         return []
     owned = ns is not None and not all_ns and glob_any(ad["kubernetes"]["owned_namespaces"], ns)
     where = f"namespace {ns}" if ns else "the current namespace (no -n)"

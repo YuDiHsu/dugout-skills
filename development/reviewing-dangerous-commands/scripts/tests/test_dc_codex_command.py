@@ -128,7 +128,7 @@ class PosixTests(CommandCase):
         bin_dir.mkdir()
         if os.name == "nt":  # no `python3` on Windows: give the command one that starts this interpreter
             launcher = bin_dir / "python3"
-            launcher.write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n', encoding="utf-8", newline="\n")
+            launcher.write_bytes(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n'.encode("utf-8"))
             path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
         else:
             path = os.environ["PATH"]
