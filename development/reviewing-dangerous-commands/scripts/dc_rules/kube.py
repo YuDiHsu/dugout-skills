@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .core import Finding, glob_any, verb_obj
+from .unknown import UNKNOWN_KEYWORDS
 
 
 KIND_ALIAS = {
@@ -177,14 +178,21 @@ def _manifest_scan(files: list[str], cwd: str | None) -> tuple[set[str], set[str
     return kinds, namespaces, True
 
 
+def _only_named(args: list[str], verbs: set[str]) -> bool:
+    """In prose: the program is only mentioned. No flag stands right behind it and no later word is a verb that writes
+    or deletes, as a plugin's may be."""
+    words = {w for a in args for w in re.split(r"[^\w-]+", a.lower())}
+    return not args[0].startswith("-") and words.isdisjoint(verbs) and words.isdisjoint(UNKNOWN_KEYWORDS)
+
+
 def kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose: bool = False) -> list[Finding]:
-    """`prose`: the words stand in a text that no shell runs, so only a verb kubectl or oc has makes them a command."""
+    """`prose`: the words stand in a text that nothing on the line runs, where the program may only be mentioned (_only_named)."""
     k8s = ad["kubernetes"]
     a = parse_kube(args)
     if a.dry_run or not a.pos:  # --dry-run, =client, =server: nothing changes
         return []
     verb, rest = a.pos[0], a.pos[1:]
-    if prose and verb not in KUBE_READ and verb not in KUBE_WRITE:
+    if prose and verb not in KUBE_READ and _only_named(args, KUBE_WRITE):
         return []
     sub = rest[0] if rest else ""
     owned_ns = k8s["owned_namespaces"]
@@ -287,7 +295,7 @@ HELM_VALUE_FLAGS = {
 
 
 def helm(args: list[str], ad: dict[str, Any], prose: bool = False) -> list[Finding]:
-    """An unknown subcommand may be a plugin that writes, except in `prose` (as in kube)."""
+    """An unknown subcommand may be a plugin that writes, except where `prose` (as in kube) only mentions helm."""
     ns: str | None = None
     all_ns = False
     pos: list[str] = []
@@ -309,7 +317,7 @@ def helm(args: list[str], ad: dict[str, Any], prose: bool = False) -> list[Findi
         else:
             pos.append(t)
             i += 1
-    if dry_run or not pos or pos[0] in HELM_READ or (prose and pos[0] not in HELM_WRITE):
+    if dry_run or not pos or pos[0] in HELM_READ or (prose and _only_named(args, HELM_WRITE)):
         return []
     owned = ns is not None and not all_ns and glob_any(ad["kubernetes"]["owned_namespaces"], ns)
     where = f"namespace {ns}" if ns else "the current namespace (no -n)"

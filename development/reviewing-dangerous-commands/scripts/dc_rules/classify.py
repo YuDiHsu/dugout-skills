@@ -24,12 +24,12 @@ from .explain import request
 from .fs import LINK_RE, code_rmtree, fs, hides_dots
 from .git import GIT_VALUE_FLAGS, git
 from .grants import GRANTS_NAME, grantable, live_grants
-from .hcsend import forget as forget_terminals, without_agent_messages
+from .hcsend import answers, calls_of, code_commands, folder_of, forget as forget_terminals, runs_in_shell, same_terminal, typed, without_agent_messages
 from .judge import JUDGE_CHARS, JUDGE_IDS, judge_pattern, judge_request, prefilter_pattern
 from .kube import helm, kube
 from .log import redact
 from .pyview import python_view
-from .shell import ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _cd_folder, _cd_target, _heredocs, is_prose, own_cli_text, plain_quoted, runs_texts, shell_words, split_segments, texts_of, tokenize, tool_word, until_operator
+from .shell import ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _cd_folder, _cd_target, _heredocs, own_cli_text, plain_quoted, runs_texts, shell_words, split_segments, texts_of, tokenize, tool_word, until_operator
 from .unknown import unknown_tool
 from .worktrees import forget as forget_worktrees
 
@@ -141,7 +141,7 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
                         if b not in ("kubectl", "oc", "helm"):
                             continue
                         runs = runs_texts(tool, text) if runs is None else runs
-                        prose = not runs and is_prose(seg, s, ptoks, i, tool == "eval")
+                        prose = not runs and s != seg  # the words of the line itself are no prose
                         if b == "helm":
                             seg_findings += helm(until_operator(ptoks[i + 1 :]), ad, prose)
                         else:
@@ -177,7 +177,28 @@ def _scan_view(view: tuple[list[str], list[str]], ad: dict[str, Any], root: Path
     return findings
 
 
-def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None, start: str | None) -> tuple[list[Finding], str]:
+def _elsewhere(texts: list[str], ad: dict[str, Any], root: Path, depth: int) -> list[Finding]:
+    """The findings of what the `hc` calls of command texts do in another terminal: a text a shell gets there runs like a
+    command typed here, in that terminal's folder and behind what was sent there before. hc is asked only about a text
+    that raises something."""
+    calls = calls_of(texts) if depth < 4 else []
+    findings = answers(calls, "\n".join(texts))
+    sent: list[tuple[str, str, bool]] = []
+    for command, terminal, always in typed(calls):
+        # `cd -`: paths mean nothing until the terminal's folder is known
+        alone = _review("bash", "cd -\n" + command, ad, root, None, None, depth + 1)[0]
+        if alone and (always or runs_in_shell(terminal)):
+            before = [c for c, name, how in sent if how == always and same_terminal(name, terminal)]
+            folder = folder_of(terminal)
+            if folder:
+                findings += _review("bash", "\n".join([*before, command]), ad, root, None, folder, depth + 1)[0]
+            if before or not folder:
+                findings += alone
+        sent.append((command, terminal, always))
+    return findings
+
+
+def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None, start: str | None, depth: int = 0) -> tuple[list[Finding], str]:
     """(findings, reviewed): the generic findings of text, and the text the adapter's ask and judge rules run
     over: for bash the text without data heredoc bodies and without parsed Python bodies, plus each parsed
     body's view; for an eval cell with a view, the view."""
@@ -185,10 +206,11 @@ def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str 
     if tool == "eval":
         view = None if language == "js" else python_view(text)
         if view is None:
-            return _scan("eval", text, ad, root, links=links, start=start), text
-        return _scan_view(view, ad, root, links, start), "\n".join([*view[0], *view[1]])
+            return _scan("eval", text, ad, root, links=links, start=start) + _elsewhere(code_commands(text), ad, root, depth), text
+        elsewhere = _elsewhere(["\n".join(view[0]), *code_commands("\n".join(view[1]))], ad, root, depth)
+        return _scan_view(view, ad, root, links, start) + elsewhere, "\n".join([*view[0], *view[1]])
     kept, bodies = _heredocs(text)
-    findings = _scan("bash", kept, ad, root, links=links, start=start)
+    findings = _scan("bash", kept, ad, root, links=links, start=start) + _elsewhere([text], ad, root, depth)
     reviewed = [kept]
     for body, view in bodies:  # `python - <<EOF`, `psql <<EOF`: the body is code
         if view is None:
@@ -551,7 +573,7 @@ def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str
         fast = time.monotonic() - started < 1.0  # a slow reading (git probes) is not repeated to find lines
         findings = with_hook(text, findings)
         if findings and tool == "bash" and not any(f.rule in GUARDS for f in findings):
-            read = without_agent_messages(text)
+            read = without_agent_messages(text, root)
             if read != text:
                 findings = with_hook(read, analyse(tool, read, ad, root, language, cwd))
     except UNREADABLE as exc:

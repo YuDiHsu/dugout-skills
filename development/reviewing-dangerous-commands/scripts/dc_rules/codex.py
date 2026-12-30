@@ -693,7 +693,7 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
     for view in views:
         found = own(view)
         if found:
-            data = without_agent_messages(view)
+            data = without_agent_messages(view, root)
             found = own(data) if data != view else found
         extra += [f for f in found if f["rule"] not in {e["rule"] for e in extra}]
     # the cheap prefilter the omp extension uses too, over the text the adapter's rules read: a command with none of the
