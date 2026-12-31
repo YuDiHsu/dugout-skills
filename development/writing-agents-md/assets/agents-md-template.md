@@ -12,7 +12,7 @@ Setup for people: README.md. Settings and variable names: <example settings file
 - <Language> through <package manager> only: `<run command>`; add packages with `<add command>`.
 - Checks: `<entry command>` runs all of them; <what a commit runs>, <what a push runs>, <where the whole suite runs>.
 - <What the checks need from outside, such as a VPN>; if all checks fail at once, report that instead of debugging.
-- Session start (if the project writes handoffs):
+- Continuing earlier work, or asked what is open (if the project writes handoffs; a new, self-contained request needs none of this):
   1. List `<handoff folder>`; the first line of each file names its scope of work. Read the one the user names, or the only one if its scope fits the request. With several and none named, ask; do not continue the work of another scope.
   2. A handoff holds only half-finished work. With or without one, open work is in `<roadmap>`, `<open items or records>` and the unreleased part of `<changelog>`.
   3. Before changing anything, say which scope you take and the next step.
@@ -35,7 +35,7 @@ Decisions the code does not show. Read the named record before changing the area
 
 ## 4. Definition of done
 - <The lines of the skill's assets/completion-evidence.md, adjusted>.
-- State the effect on users and operators, how the change rolls out and how it is undone.
+- For a change that is deployed or that users notice: its effect on users and operators, how it rolls out and how it is undone.
 - In the same commit: an entry in `<changelog>`; finished items leave `<roadmap>`; a changed boundary or technology choice gets a decision record in `<folder>`.
 - Work still in flight at the end: write a handoff with the `writing-session-handoffs` skill (if pinned).
 - Scratch files go only to `<ignored folder>` and are deleted when the task ends.
