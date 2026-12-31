@@ -10,7 +10,7 @@ An instruction file is loaded into every task, so each line costs context every 
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §1.6, §2.1, §2.2, §2.3, §2.4, §2.5, §2.6, §2.7, §3.1, §4.5.
 
 ## Project adapter
-First read the adapter (default `.agents/adapters/writing-agents-md/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. If an item is missing, discover it from the repository (manifests, scripts, hooks, docs); if it is still unknown, ask the user once. Never invent a path or a command.
+First read the adapter (default `.agents/adapters/writing-agents-md/adapter.md`, or the path this skill's AGENTS.md entry names) and each AGENTS.md from the project root down to the folders you will change that is not in your context yet (a harness may load nested files only later). If an item is missing, discover it from the repository (manifests, scripts, hooks, docs); if it is still unknown, ask the user once. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
 - The tools that read the file and the smallest combined size cap among them.
@@ -49,7 +49,7 @@ Template with these sections: [assets/agents-md-template.md](assets/agents-md-te
 
 ## Wording
 - Concrete and exact commands (`<runner> scripts/x.py`, not "use the right interpreter"); a tool named in the file gets used. Give the reason when it is not obvious.
-- Calm wording: no ALL-CAPS, CRITICAL or MUST, no "be concise" filler. Scope every prohibition: "do not" only for hard boundaries, "ask the user before" for decisions the owner keeps, and an explicit "without asking" list so caution does not pile up.
+- Calm wording: no ALL-CAPS, CRITICAL or MUST, no "be concise" filler. Scope every prohibition: "do not" only for hard boundaries, "ask the user before" for steps that are hard to undo or affect others, and an explicit "without asking" list that names the routine steps, so caution does not pile up. A duty that only some tasks need says when it applies.
 - Describe the conventions and behaviour existing callers rely on. Refer to the person as "the user" unless they want a name.
 - Write in English unless the user says otherwise; keep quoted examples (such as commit summaries) in the project's language.
 - One file readable by several agents: AGENTS.md at the root is the single hand-written source; a tool-specific file only imports it (PRINCIPLES §2.5).

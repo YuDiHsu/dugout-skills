@@ -10,7 +10,7 @@ A test is worth keeping when a consumer-visible break would make it fail. A test
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §2.7, §3.5, §4.3, §4.5.
 
 ## Project adapter
-First read the adapter (default `.agents/adapters/checking-test-value/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change. If an item is missing, discover it from the repository (test folders, an existing baseline, the hook config); if it is still unknown, ask the user once and offer to record the answer. Never invent a path or a command.
+First read the adapter (default `.agents/adapters/checking-test-value/adapter.md`, or the path this skill's AGENTS.md entry names) and each AGENTS.md from the project root down to the folders you will change that is not in your context yet (a harness may load nested files only later). If an item is missing, discover it from the repository (test folders, an existing baseline, the hook config); if it is still unknown, ask the user once and offer to record the answer. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`): where `check_test_value.py` is vendored in the project; the baseline path; the test globs if not `tests/**/test_*.py` and what is left out (`--exclude`); where the blocking run happens (pre-commit hook, CI step, the project's check command); when the audit rules are read.
 

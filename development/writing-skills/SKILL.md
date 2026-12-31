@@ -10,7 +10,7 @@ A skill is what an agent needs for a task and would not reliably get right by it
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §2.7, §3.1, §3.2, §3.3, §3.4, §3.5, §3.6, §3.7, §4.1, §4.5.
 
 ## Project adapter
-First read the adapter (default `.agents/adapters/writing-skills/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. If an item is missing, discover it from the skill repository (its AGENTS.md, validator, installer, existing skills); if it is still unknown, ask the user once. Never invent a path or a command.
+First read the adapter (default `.agents/adapters/writing-skills/adapter.md`, or the path this skill's AGENTS.md entry names) and each AGENTS.md from the project root down to the folders you will change that is not in your context yet (a harness may load nested files only later). If an item is missing, discover it from the skill repository (its AGENTS.md, validator, installer, existing skills); if it is still unknown, ask the user once. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
 - The skill repository and its category folders, and where a new skill goes.
@@ -26,10 +26,10 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 
 ## Write it
 1. Folder and `name`: a gerund phrase in lowercase hyphens (`writing-skills`), unique across the repository because installs flatten folders.
-2. `description` (at most 1024 characters): what the skill does, then "Use when" with the concrete situations and words a user would say. It is the only text the agent sees before activating, so missing triggers mean the skill is skipped and vague ones mean it fires on the wrong task.
+2. `description` (as short as the trigger evaluation allows, at most 1024 characters): what the skill does, main use first, then "Use when" with the concrete situations and words a user would say; not how it works inside. It is the only text the agent sees before activating, so missing triggers mean the skill is skipped and vague ones mean it fires on the wrong task.
 3. Body, in this order (template: `assets/skill-template.md`, details: [references/skill-anatomy.md](references/skill-anatomy.md)):
    - One or two lines of purpose and the principle sections it relies on.
-   - `## Project adapter`: the standard first paragraph (read the adapter and every AGENTS.md down to the folders to change), then "Needs from the adapter".
+   - `## Project adapter`: the standard first paragraph (read the adapter and each AGENTS.md down to the folders to change that is not in context yet), then "Needs from the adapter".
    - The results the agent must reach, each with how to tell it is reached. Number them only when the order matters. Give the way to a result only for an exact command, a chosen form, or a mistake agents have made.
    - What is easy to miss, and the rules that bound the task, with scope and reason.
    - `## Report back`: the evidence the agent returns.

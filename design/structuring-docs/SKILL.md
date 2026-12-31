@@ -10,7 +10,7 @@ Structure follows what a reader needs: one type per file, one folder per type, s
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §1.1, §1.4, §1.5, §1.6, §1.7, §2.2, §2.6, §3.2.
 
 ## Project adapter
-First read the adapter (default `.agents/adapters/structuring-docs/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. If an item is missing, discover it from the repository (manifests, scripts, existing docs); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
+First read the adapter (default `.agents/adapters/structuring-docs/adapter.md`, or the path this skill's AGENTS.md entry names) and each AGENTS.md from the project root down to the folders you will change that is not in your context yet (a harness may load nested files only later). If an item is missing, discover it from the repository (manifests, scripts, existing docs); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
 - The folder-to-type table and where it is documented.

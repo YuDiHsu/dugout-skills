@@ -10,7 +10,7 @@ A handoff is the one short file a new session reads to continue work that is sti
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §1.2, §1.3, §2.1, §4.5.
 
 ## Project adapter
-First read the adapter (default `.agents/adapters/writing-session-handoffs/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. If an item is missing, discover it from the repository (existing handoff files, the roadmap, the changelog); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
+First read the adapter (default `.agents/adapters/writing-session-handoffs/adapter.md`, or the path this skill's AGENTS.md entry names) and each AGENTS.md from the project root down to the folders you will change that is not in your context yet (a harness may load nested files only later). If an item is missing, discover it from the repository (existing handoff files, the roadmap, the changelog); if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
 - Handoff folder and file name pattern, and whether the folder is tracked by git.

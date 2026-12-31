@@ -16,7 +16,7 @@ Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §2.7, §3.2, §3.5
 Say so to the user and keep the full run before the push instead.
 
 ## Project adapter
-First read the adapter (default `.agents/adapters/writing-selectable-tests/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change. If an item is missing, discover it from the repository (pytest config, CI files, an existing map); if it is still unknown, ask the user once and offer to record the answer. Never invent a path or a command.
+First read the adapter (default `.agents/adapters/writing-selectable-tests/adapter.md`, or the path this skill's AGENTS.md entry names) and each AGENTS.md from the project root down to the folders you will change that is not in your context yet (a harness may load nested files only later). If an item is missing, discover it from the repository (pytest config, CI files, an existing map); if it is still unknown, ask the user once and offer to record the answer. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`): the map and store paths and the pytest command that loads the recorder; which set runs at commit, at push and merge; where the full run happens (the table below); the `external_reads` and `untraced` declarations and why; where the scripts are vendored (one folder, never edited by hand) and how hooks call them.
 
