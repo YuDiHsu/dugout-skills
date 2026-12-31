@@ -22,7 +22,14 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 
 ## Include only what the agent cannot find
 - Keep: environment traps, exact commands, boundaries on shared or external systems, decisions not visible in code (as pointers to decision records), git and commit rules.
-- Cut: overviews, folder indexes, file lists, values that live in config files (URLs, ports, versions: point to the file), status logs and test results (they go stale), anything stated elsewhere. Point to the owning file instead.
+- Cut: overviews, folder indexes, file lists, anything stated elsewhere. Point to the owning file instead.
+- Write nothing that changes without this file being edited; a line that is true today misleads later. Write the rule, or name the file or command that holds the current value:
+  - names, IDs or number of agents: the scope of work (the rule holds for one agent and for five);
+  - versions, URLs, ports: the settings file;
+  - how long a run takes or how many tests it has: the command that shows it;
+  - what an account can do now: "being able to do it is not permission", and the command that checks the rights;
+  - progress, status, test results: the roadmap or the records;
+  - "no such file means nothing to do": the other places where open work is listed.
 - Where a rule goes (tool, skill, path-scoped rule, hard rule, AGENTS.md or nowhere): apply the ordered questions in [where-a-rule-goes](references/where-a-rule-goes.md); ask the owner only when you cannot tell whether a mistake is reversible.
 - Procedures go into skills; AGENTS.md names the skill and when to use it.
 - Generic agent-behaviour rules (an unanswered owner question is pending, never a refusal): take them from [agent-rules](references/agent-rules.md) as one line each.
@@ -32,6 +39,7 @@ Needs from the adapter (template: `assets/adapter-template.md`):
 - Size: aim well under 200 lines; tens of lines is typical. When the project grows, add nested files per subproject instead of growing the root. A check holds the cap (Growing the file).
 
 ## Shape
+Template with these sections: [assets/agents-md-template.md](assets/agents-md-template.md).
 1. Environment traps and the one entry command that runs the mandatory checks (the task file defines their order; the file does not list them again) and when each layer runs: the fast checks before a commit, the tests the change needs before a push, the whole suite where CI or the stamp gate runs it; never the whole suite before every commit (`writing-selectable-tests`, The layers).
 2. Red lines: hard boundaries, an "ask before" list and an explicit "without asking" list.
 3. High-risk blind spots: one line per decision record an agent must read before touching an area.
@@ -73,6 +81,8 @@ Only for rules that depend on the path, cannot be inferred, cannot be enforced b
 ## Check that it works
 - Confirm the tool loaded the file and ask the agent to restate the rules.
 - Give it a small real task and check the diff against the rules.
+- Every command in the file was run and every path exists; no action stands in two of the lists "never", "ask before" and "without asking".
+- Every rule still holds with other agent names, with one agent only, and with no handoff file.
 - Measure the whole loaded chain against the size cap.
 
 ## Report back

@@ -32,15 +32,16 @@ Needs from the adapter (template: `assets/adapter-template.md`):
    - limits and unverified items with follow-ups: engineering records (writing-engineering-records skill);
    - standing operating rules: AGENTS.md or a skill (writing-agents-md, writing-skills skills).
    Success: every such fact in the old handoff or the conversation is found in its owner; the handoff will only point to it.
-3. Read the previous handoff, if one exists. Carry over every item still valid (check it against the live state); drop what is finished, because the changelog has it.
-4. Write the new file from `assets/handoff-template.md`, 60 to 100 lines, at the adapter's path and name. Sections: 0 read first; 1 in flight; 2 next steps; 3 ownership; 4 not verified. The title line says which file it replaces.
-5. Delete the previous handoff so exactly one current file exists. If the folder is tracked, delete it in the same commit; if untracked, delete the file.
+3. Read the previous handoff of the same scope, if one exists. Carry over every item still valid (check it against the live state); drop what is finished, because the changelog has it.
+4. Write the new file from `assets/handoff-template.md`, 60 to 100 lines, at the adapter's path and name. Name it after the scope of work, never after an agent or a terminal: their names and number change. Sections: 0 read first; 1 in flight; 2 next steps; 3 ownership; 4 not verified. The title line says the scope and which file it replaces.
+5. Delete the previous handoff of this scope so exactly one current file per scope exists; leave the files of other scopes alone. If the folder is tracked, delete it in the same commit; if untracked, delete the file.
 6. Check as a new agent would, with no conversation: every path exists; every commit or ID cited exists; every command is literal and runnable from the stated folder; every time has a time zone; nothing durable lives only in the handoff. Fix and repeat until clean.
 
 ## Rules
 - Point, never copy: a link or a path to the owning document, not its content (§1.2). A copied fact goes stale.
 - Current state only (§1.3): no log of what was done today; that is the changelog and git.
-- One current handoff. Two files mean the next agent must guess which is true.
+- One current handoff per scope of work. Two files for one scope mean the next agent must guess which is true.
+- No handoff does not mean no work: it holds only what is half-finished. The session-start lines of AGENTS.md name the documents that list open work, and say to ask the user when several handoffs exist and none was named.
 - Times carry a time zone; commands are literal, with the folder they run from; no "the usual command".
 - Never put secrets, tokens or credentials in the file, even in an untracked folder.
 - Do not state a thing as running or done unless you just checked it with the command written beside it.
