@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-31
+
 ### Added
 - writing-agents-md: a template for a project's AGENTS.md (`assets/agents-md-template.md`), used by starting-agent-ready-project.
 
@@ -395,7 +397,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.10.0...v0.11.0
