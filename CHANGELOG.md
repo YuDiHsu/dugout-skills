@@ -4,6 +4,13 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- writing-agents-md: a template for a project's AGENTS.md (`assets/agents-md-template.md`), used by starting-agent-ready-project.
+
+### Changed
+- writing-agents-md: write nothing into AGENTS.md that changes without the file being edited (agent names, versions, run times, current rights, status), with what to write instead; the audit of starting-agent-ready-project looks for such lines.
+- writing-session-handoffs: a handoff is named after its scope of work, one current file per scope, and a missing handoff no longer reads as "no work". Projects update the file name pattern in their adapter.
+
 ## [0.13.0] - 2026-12-30
 
 ### Added
