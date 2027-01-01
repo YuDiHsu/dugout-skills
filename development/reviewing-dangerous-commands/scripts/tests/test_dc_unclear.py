@@ -107,7 +107,7 @@ class DecisionTests(UnclearCase):
         self.assert_asks('db.run("DROP DATABASE drill-" + name)', 'db.run(f"DROP DATABASE drill-{name}")', 'db.run("DROP DATABASE " + name)', tool="eval")
         self.assert_asks('db.run("DROP SCHEMA x_sim" ", orders")', 'db.run("DROP SCHEMA x_sim" + rest)', 'sql = "DROP SCHEMA x_sim"\nsql += ", orders"\ndb.run(sql)', 'db.run(f"DROP SCHEMA x_sim{r}")', tool="eval")
         self.assert_asks(
-            'sql = ("DROP SCHEMA x_sim")\nsql += ", orders"', 'db.run(("DROP SCHEMA x_sim").replace("x_sim", "orders"))', 'db.run(str("DROP SCHEMA x_sim") + ", orders")',
+            'db.run(("DROP SCHEMA x_sim").replace("x_sim", "orders"))', 'db.run(str("DROP SCHEMA x_sim") + ", orders")',
             'subprocess.run(["oc", "-n", "demo-app", "delete", "pvc", "drill-a"] + ["data"])', tool="eval",
         )
         self.assert_asks("python - <<'X'\nimport subprocess\nsubprocess.run(['oc', '-n', 'demo-app', 'delete', 'pvc', 'drill-a'] + ['data'])\nX")

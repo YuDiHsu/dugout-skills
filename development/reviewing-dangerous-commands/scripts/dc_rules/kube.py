@@ -245,8 +245,9 @@ def _unnamed(args: list[str], a: KubeArgs, helm: bool) -> bool:
     if helm or verb in KUBE_POD_ACCESS or verb == "run" or not re.fullmatch(r"[a-z-]+", verb):
         return True
     rest = [t for t in a.pos[2 if verb in KUBE_SUBCOMMAND else 1 :] if "=" not in t]
-    kinds = [t.partition("/")[0] for t in rest] if rest and "/" in rest[0] else rest[0].split(",") if rest else []
-    return not a.files and bool(kinds) and all("." not in k and canon_kind(k) in NAMESPACED_KINDS for k in kinds)
+    each = bool(rest) and "/" in rest[0]  # `pod/a service/b`, else `pod,service a b`
+    kinds = [t.partition("/")[0] for t in rest] if each else rest[0].split(",") if rest else []
+    return not a.files and bool(kinds) and not (each and "," in "".join(rest)) and all("." not in k and canon_kind(k) in NAMESPACED_KINDS for k in kinds)
 
 
 def _in_owned(found: list[Finding], args: list[str], ad: dict[str, Any], helm: bool, read: Callable[[str], list[Finding]]) -> list[Finding]:
