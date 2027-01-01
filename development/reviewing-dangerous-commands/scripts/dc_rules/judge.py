@@ -60,7 +60,8 @@ def prefilter_pattern(ad: dict[str, Any]) -> str:
     # the review's scripts, with quotes or escapes inside the name too, or gives an interpreter a glob
     own = "|".join(r"[\"'`^\\]*".join(name) for name in ("e_hook", "x_hook", "danger_classify"))
     queue = rf"{queue_name}|{own}|\bpy(?:thon|py)?[\d.]*\b[^\n]*[*?\[]"
-    return "|".join([PREFILTER, MARKER_GUARD, JUDGE, queue, unknown_prefilter(ad), *(r["pattern"] for r in ad["rules"] if r["decision"] != "allow")])
+    # a continued line may split the words a rule looks for
+    return "|".join([PREFILTER, MARKER_GUARD, JUDGE, queue, r"\\\r?\n", unknown_prefilter(ad), *(r["pattern"] for r in ad["rules"] if r["decision"] != "allow")])
 
 
 def judge_pattern(ad: dict[str, Any]) -> str:

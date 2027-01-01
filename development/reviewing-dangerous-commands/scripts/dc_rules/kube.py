@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .core import Finding, glob_any, verb_obj
+from .shell import plain_quoted, shell_words
 from .unclear import UNNAMED
 from .unknown import UNKNOWN_KEYWORDS
 
@@ -38,9 +39,14 @@ KUBE_READ = {
     "events", "wait", "status", "diff", "process", "cluster-info", "kustomize", "convert", "completion", "help",
     "options", "plugin", "login", "logout", "project", "projects", "config",
 }
-KUBE_READ_SUB = {"auth": {"can-i", "whoami"}, "rollout": {"status", "history"}, "adm": {"top"}}
-KUBE_READ_PAIRS = (["adm", "node-logs"], ["image", "info"])  # reads only as the first two words: behind a flag they may be its value
-KUBE_SUBCOMMAND = {"rollout", "set", "auth", "adm"}
+KUBE_READ_SUB = {
+    "auth": {"can-i", "whoami"}, "rollout": {"status", "history"}, "image": {"info"},
+    # inspect writes to a local folder only, with the values of Secrets left out; must-gather starts a pod
+    "adm": {"top", "node-logs", "inspect"},
+}
+# the subcommands of `oc adm policy` and `oc policy` that only answer a question
+POLICY_READ = {"who-can", "scc-review", "scc-subject-review"}
+KUBE_SUBCOMMAND = {"rollout", "set", "auth", "adm", "image"}
 KUBE_POD_ACCESS = {"exec", "rsh", "rsync", "cp", "attach", "port-forward", "debug", "proxy"}
 KUBE_CLUSTER_VERBS = {"drain", "cordon", "uncordon", "taint", "new-project", "certificate", "adm", "auth"}
 # What unclear.py hands to the judge has to be read whole: with any other flag, kind or spelling the owner is asked. No flag here
@@ -62,7 +68,10 @@ KUBE_VALUE_FLAGS = {
     "--field-selector", "--sort-by", "--subresource", "--to-revision", "--grace-period", "-L", "--label-columns",
     "--from", "--from-file", "--from-literal", "--port", "--address", "--request-timeout", "--revision",
     "--image-pull-policy", "--env", "-e", "--param", "--as-uid", "--since", "--tail", "--since-time",
+    "--loglevel", "-v", "--v", "--cache-dir", "--certificate-authority", "--client-certificate", "--client-key", "--tls-server-name",
 }
+# flags in front of a verb that take no value; any other one may, and hide the verb (`oc --x top drain n1`)
+KUBE_SWITCHES = {"-A", "--all-namespaces", "--insecure-skip-tls-verify", "--match-server-version", "--warnings-as-errors", "--disable-compression", "-h", "--help"}
 # every other verb of kubectl and oc: in prose only these make `oc` or `kubectl` a command ("the oc session ends")
 KUBE_WRITE = KUBE_POD_ACCESS | KUBE_CLUSTER_VERBS | KUBE_SUBCOMMAND | {
     "extract", "create", "apply", "delete", "replace", "patch", "edit", "scale", "autoscale", "label", "annotate", "expose", "run",
@@ -71,13 +80,6 @@ KUBE_WRITE = KUBE_POD_ACCESS | KUBE_CLUSTER_VERBS | KUBE_SUBCOMMAND | {
 }
 SECRET_VALUE_OUTPUT = re.compile(r"^(?:yaml|json|jsonpath|go-template|template|custom-columns)", re.I)
 REDIRECT_RE = re.compile(r"^\d*[<>]")
-# what a jsonpath or custom-columns output may name of a Secret without showing a value: these fields only. An annotation is
-# not among them (kubectl keeps the last applied manifest, values included, in one), nor the whole metadata
-_SECRET_FACT = r"(?:\.type|\.metadata\.(?:name|namespace|uid|creationTimestamp|resourceVersion|ownerReferences\[\*\]\.name|managedFields\[\*\]\.(?:manager|operation|time)))"
-SECRET_FACTS = re.compile(
-    rf"jsonpath=(?:[^{{}}$`\\]|\{{(?:\"(?:[\w :,=|/.-]|\\[nt])*\"|range \.items\[\*\]|end|(?:\.items\[\*\])?{_SECRET_FACT})\}})*"
-    rf"|custom-columns=\w+:{_SECRET_FACT}(?:,\w+:{_SECRET_FACT})*"
-)
 
 
 def canon_kind(k: str) -> str:
@@ -104,11 +106,13 @@ class KubeArgs:
         self.all_ns = False
         self.files: list[str] = []
         self.output: str | None = None
+        self.outputs: list[str] = []  # every one that is named: which one counts depends on the quotes
         self.template = False
         self.dry_run = False
         self.local = False
         self.raw: str | None = None
         self.pos: list[str] = []
+        self.sure = 9  # how many of the first words in pos no unknown flag stands before
 
 
 def parse_kube(args: list[str]) -> KubeArgs:
@@ -130,6 +134,7 @@ def parse_kube(args: list[str]) -> KubeArgs:
                 a.ns, a.grouped = value, True
             else:
                 a.output = value
+                a.outputs.append(value or "")
             i += 1 if grouped.group(3) else 2
             continue
         if REDIRECT_RE.match(t):
@@ -147,8 +152,10 @@ def parse_kube(args: list[str]) -> KubeArgs:
             a.files += [x for x in v.split(",") if x]
         elif name in ("-o", "--output"):
             a.output, i = (val, i + 1) if eq else (nxt, i + 2)
+            a.outputs.append(a.output or "")
         elif re.fullmatch(r"-o\S+", t):
             a.output, i = t[2:], i + 1
+            a.outputs.append(a.output)
         elif name == "--raw":
             a.raw, i = (val, i + 1) if eq else (nxt or "", i + 2)
         elif name == "--template":
@@ -160,6 +167,8 @@ def parse_kube(args: list[str]) -> KubeArgs:
         elif name in KUBE_VALUE_FLAGS:
             i += 1 if eq else 2
         elif t.startswith("-") and len(t) > 1:
+            if not eq and t not in KUBE_SWITCHES:
+                a.sure = min(a.sure, len(a.pos))
             i += 1
         else:
             a.pos.append(t)
@@ -217,6 +226,68 @@ def _manifest_scan(files: list[str], cwd: str | None) -> tuple[set[str], set[str
     return kinds, namespaces, True
 
 
+# what of a Secret may be printed: names, times, the type, who changed it, and the NAMES of the keys. Annotations may hold
+# a copy of the values.
+_FIELD = r"\.(?:metadata\.(?:name|namespace|creationTimestamp|resourceVersion|uid|generation|labels(?:\.[\w-]+)?)|type)"
+_WHO = r"\.(?:manager|operation|subresource|time)"
+_STRING = r"\"(?:[^\"\\{}]|\\.)*\""
+_JSONPATH_RE = re.compile(
+    rf"(?:[^{{}}]|\{{\s*(?:(?:\.items\[\*\])?{_FIELD}|{_WHO}|range \.items\[\*\]|range (?:\.items\[\*\])?\.metadata\.managedFields\[\*\]|end|{_STRING})\s*\}})*"
+)
+_COLUMNS_RE = re.compile(rf"[\w-]+:{_FIELD}(?:,[\w-]+:{_FIELD})*")
+_KEYS_RE = re.compile(r"range\s+\$(\w+)\s*,\s*\$(\w+)\s*:=\s*\.data")
+_ACTION_RE = re.compile(r"\{\{-?\s*(.*?)\s*-?\}\}", re.S)
+_OUTPUT_RE = re.compile(r"(?:-o|--output)(?:=(.+)|$)|-o(.+)", re.S)
+_PLAIN_FLAG_RE = re.compile(r"--no-headers|--ignore-not-found|--show-managed-fields|--show-labels|-A|(?:-n|--namespace|-l|--selector)=\S+|\d?>&\d|[12&]?>/dev/null")
+
+
+def _prints_no_value(command: str) -> bool:
+    """`command` gets Secrets in an output that is understood as a whole and shows none of their values."""
+    words = [command[a:b] for a, b, _ in shell_words(re.sub(r"(?<=[<>])&", "_", command))]
+    output = None
+    i = 0
+    while i < len(words):
+        w = words[i].replace(">_", ">&")
+        m = _OUTPUT_RE.fullmatch(w)
+        if m:
+            i += 0 if m.group(1) or m.group(2) else 1
+            if output is not None or i >= len(words):
+                return False
+            output = m.group(1) or m.group(2) or words[i]
+        elif re.search(r"[$`]", w):
+            return False  # it may hold another option
+        elif w in ("-n", "--namespace", "-l", "--selector"):
+            i += 1
+        elif w.startswith("-") or ">" in w or "<" in w:
+            if not _PLAIN_FLAG_RE.fullmatch(w):
+                return False
+        i += 1
+    if output is None:
+        return False
+    if plain_quoted(output):
+        output, quoted = output[1:-1], output[0] == "'"
+        form, _, template = output.partition("=")
+    else:
+        form, _, template = output.partition("=")
+        quoted = template[:1] == "'"
+        if plain_quoted(template):
+            template = template[1:-1]
+        elif re.search(r"[\"'\\$`]", template):
+            return False
+    if form == "jsonpath":
+        return _JSONPATH_RE.fullmatch(template) is not None
+    if form == "custom-columns":
+        return _COLUMNS_RE.fullmatch(template) is not None
+    if form != "go-template" or not quoted or "{" in _ACTION_RE.sub("", template):
+        return False
+    actions = _ACTION_RE.findall(template)
+    ranges = [m for m in map(_KEYS_RE.fullmatch, actions) if m]
+    keys, values = {m.group(1) for m in ranges}, {m.group(2) for m in ranges}
+    return not keys & values and all(
+        _KEYS_RE.fullmatch(a) or re.fullmatch(rf"range\s+\.items|end|{_FIELD}|{_STRING}", a) or (a[:1] == "$" and a[1:] in keys) for a in actions
+    )
+
+
 def _only_named(args: list[str], verbs: set[str]) -> bool:
     """In prose: the program is only mentioned. No flag stands right behind it and no later word is a verb that writes
     or deletes, as a plugin's may be."""
@@ -266,17 +337,22 @@ def _in_owned(found: list[Finding], args: list[str], ad: dict[str, Any], helm: b
     return found
 
 
-def kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose: bool = False) -> list[Finding]:
-    """`prose`: the words stand in a text that nothing on the line runs, where the program may only be mentioned (_only_named)."""
-    return _in_owned(_kube(cli, args, ad, cwd, prose), args, ad, False, lambda ns: _kube(cli, args, ad, cwd, prose, ns))
+def kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose: bool = False, written: str = "") -> list[Finding]:
+    """`prose`: the words stand in a text that nothing on the line runs, where the program may only be mentioned (_only_named).
+    `written`: the command as it stands in the text, with its quotes."""
+    return _in_owned(_kube(cli, args, ad, cwd, prose, written), args, ad, False, lambda ns: _kube(cli, args, ad, cwd, prose, written, ns))
 
 
-def _kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose: bool, assumed: str | None = None) -> list[Finding]:
+def _kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose: bool, written: str, assumed: str | None = None) -> list[Finding]:
     k8s = ad["kubernetes"]
     a = parse_kube(args)
     a.ns = assumed or a.ns
     if a.dry_run or not a.pos:  # --dry-run, =client, =server: nothing changes
         return []
+    if a.sure == 0 and a.pos[0] in KUBE_READ and any(canon_kind(k) == "secret" for w in a.pos[1:] for k in re.split(r"[,/]", w)):
+        return [Finding("ask", "k8s-secret-values", f"{cli} {a.pos[0]} of a Secret behind a flag the reviewer does not know", "secret")]
+    while a.sure == 0 and a.pos[0] in KUBE_READ and a.pos[1:]:
+        a.pos = a.pos[1:]  # an unknown flag may take this word as its value: the next one may be the verb
     verb, rest = a.pos[0], a.pos[1:]
     if prose and verb not in KUBE_READ and _only_named(args, KUBE_WRITE):
         return []
@@ -301,8 +377,11 @@ def _kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose:
 
     if verb == "extract":
         return [Finding("ask", "k8s-secret-values", f"{label} prints Secret or ConfigMap values", where)]
-    read = sub in KUBE_READ_SUB[verb] if verb in KUBE_READ_SUB else verb in KUBE_READ
-    read = read or args[:2] in KUBE_READ_PAIRS
+    if verb in KUBE_READ_SUB:
+        asks = verb == "adm" and sub == "policy" and rest[1:2] and rest[1] in POLICY_READ and a.sure > 2
+        read = asks or (sub in KUBE_READ_SUB[verb] and a.sure > 1)
+    else:
+        read = verb in KUBE_READ or (verb == "policy" and sub in POLICY_READ and a.sure > 1)
     if a.raw is not None and not read:  # a path of the API: none of the words below names what it is
         return [Finding("ask", "k8s-foreign-write", f"{label} --raw changes the object by its path in the API ({a.raw})", verb_obj(vlabel, a.raw))]
     if a.raw is not None and "/secrets" in a.raw:
@@ -314,8 +393,8 @@ def _kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose:
 
     if read:
         if verb in ("get", "list", "describe") and "secret" in kinds:
-            values = verb != "describe" and (a.template or bool(a.output and SECRET_VALUE_OUTPUT.match(a.output) and not SECRET_FACTS.fullmatch(a.output)))
-            if values:
+            values = verb != "describe" and (a.template or any(SECRET_VALUE_OUTPUT.match(o) for o in a.outputs))
+            if values and (len(a.outputs) != 1 or a.template or not _prints_no_value(written)):
                 return [Finding("ask", "k8s-secret-values", f"{label} prints Secret values", where)]
             if not owned:
                 return [Finding("ask", "k8s-secret-foreign", f"{label} reads Secrets outside the owned namespaces ({where})", where)]

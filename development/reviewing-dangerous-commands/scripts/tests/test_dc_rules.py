@@ -303,11 +303,11 @@ class ClassifierTests(unittest.TestCase):
             with self.subTest(tail=tail):
                 self.assertEqual(classify(f"rm -rf /tmp/x{tail}", adapter=self.ad, root=self.root)["decision"], "allow")
         for cmd, want in (
-            # an escaped `>` or blank is part of a word, `>|` and every other redirection stay as they were
+            # an escaped `>` or blank is part of a word; `>|` is one redirection, with the word behind it as its file
             ("rm -rf /tmp/a\\> /etc", "ask"), ("find /tmp/a\\> /etc -delete", "ask"), ("rm -rf __pycache__\\> src", "judge"), ("rm -rf x\\> /etc", "ask"),
-            ("rm -rf >| /dev/null /etc", "judge"), ("rm -rf /tmp/x\\ 2>/dev/null", "judge"), ("rm -rf /tmp/x '2>/dev/null'", "judge"),
+            ("rm -rf >| /dev/null /etc", "ask"), ("rm -rf /tmp/x\\ 2>/dev/null", "judge"), ("rm -rf /tmp/x '2>/dev/null'", "judge"),
             ("rm -rf /tmp/x 2>/dev/null /etc", "ask"), ("rm -rf /tmp/x > /dev/null", "ask"), ("rm -rf /tmp/x 2>/tmp/log", "judge"),
-            ("rm -rf /tmp/x >/dev/null/../x", "judge"), ("bash -c 'rm -rf /tmp/x 2>/dev/null'", "judge"), ("rm -rf /etc/x 2>/dev/null", "ask"),
+            ("rm -rf /tmp/x >/dev/null/../x", "judge"), ("bash -c 'rm -rf /tmp/x 2>/dev/null'", "allow"), ("rm -rf /etc/x 2>/dev/null", "ask"),
             ("rm -rf build 2>/dev/null", "judge"), ("rm -rf / 2>/dev/null", "block"),
         ):
             with self.subTest(cmd):

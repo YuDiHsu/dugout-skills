@@ -25,15 +25,20 @@ SKIP_FIRST = {
 
 def split_segments(text: str) -> list[str]:
     """Split at ; && || | & and line ends outside quotes (redirections such as 2>&1 stay whole)."""
-    segs: list[str] = []
+    return [seg for seg, _ in split_operators(text)]
+
+
+def split_operators(text: str) -> list[tuple[str, str]]:
+    """The segments of split_segments, each with the operator that ends it ("" for the last; a line end is ";")."""
+    segs: list[tuple[str, str]] = []
     cur: list[str] = []
     quote = ""
     i, n = 0, len(text)
 
-    def flush() -> None:
+    def flush(operator: str = "") -> None:
         s = "".join(cur).strip()
         if s:
-            segs.append(s)
+            segs.append((s, operator))
         cur.clear()
 
     while i < n:
@@ -50,15 +55,17 @@ def split_segments(text: str) -> list[str]:
             quote = c
             cur.append(c)
         elif c in ";\n":
-            flush()
+            flush(";")
         elif c in "&|":
+            operator = c
             if text[i + 1 : i + 2] == c:
+                operator = c + c
                 i += 1
             elif c == "&" and (text[i + 1 : i + 2] == ">" or (i > 0 and text[i - 1] in "<>")):
                 cur.append(c)
                 i += 1
                 continue
-            flush()
+            flush(operator)
         else:
             cur.append(c)
         i += 1
@@ -428,6 +435,115 @@ def _cd_folder(target: str | None, cwd: str | None) -> str | None:
     return None if cwd is None else os.path.normpath(os.path.join(cwd, norm))
 
 
+# constructs that may change the folder, or skip a cd, in a way Folders does not follow
+_UNSEEN_CD_RE = re.compile(
+    r"(?<![\w./-])(?:if|then|else|for|while|until|case|function|command|builtin|eval|source|exec|trap|alias)(?![\w./-])|(?:^|[;&|(\n])\s*[.!{]\s|\(\)"
+)
+_TMP_CD_RE = re.compile(r"(?<![\w./\\-])(?:cd|pushd)\s+[\"']?/tmp/+[^\s\"';&|]+[\"']?")
+_OR_ELSE_RE = re.compile(r"\s*\|\|\s*(?:exit|return|cd\s+/tmp(?![\w/.-]))")
+_DELETE_WORD_RE = re.compile(r"(?<![\w.-])(?:rm|rmdir|find)(?![\w.-])")
+
+
+def surely_moved(text: str) -> bool:
+    """A delete behind `cd /tmp...` in text runs there: nothing in the text hides another cd, and one to a folder that may be
+    missing leads to the delete through `&&` only, or ends the call when it fails."""
+    if _UNSEEN_CD_RE.search(text):
+        return False
+    last = max((m.start() for m in _DELETE_WORD_RE.finditer(text)), default=0)
+    return all(_OR_ELSE_RE.match(text, m.end()) or not re.search(r"[;\n|]", text[m.end() : last]) for m in _TMP_CD_RE.finditer(text))
+
+
+def plainly(text: str) -> str:
+    """text as bash reads it where that differs from its look: continued lines joined, comments left out, `>|` written `>`
+    and `\\-x` written `-x`. It is read in addition to text, so a mistake here never lets anything pass."""
+    if not re.search(r"\\\r?\n|#|>\||\\-", text):
+        return text
+    text = re.sub(r"\\\r?\n", "", text)
+    out: list[str] = []
+    quote = ""
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        starts = not quote and (i == 0 or text[i - 1] in " \t\n;&|()")
+        if c == "#" and starts:
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        if c == "\\" and quote != "'" and i + 1 < n:
+            out.append(text[i + 1] if starts and text[i + 1] == "-" else text[i : i + 2])
+            i += 2
+            continue
+        if c in "\"'" and quote in ("", c):
+            quote = "" if quote else c
+        out.append(c)
+        i += 2 if not quote and text[i : i + 2] == ">|" else 1
+    return "".join(out)
+
+
+class Folders:
+    """The folder relative paths are read from along a line. `now` is None once a cd led somewhere unknown. `also` holds
+    the folders the shell may be in instead: a `cd` behind `&&` did not run when the command before it failed, one behind
+    `||` did. Call `enter` before a segment, `leave` after it."""
+
+    def __init__(self, start: str | None) -> None:
+        self.now = start
+        self.also: list[str | None] = []
+        self._pushed: list[str | None] = []
+        self._outside: list[str | None] = []  # the folders around the open `( ... )`
+        self._skipped: list[str | None] = []  # the other folder of a cd in this chain that may not have run
+        self._before = ";"                    # the operator before the segment
+        self._certain = True                  # nothing but cd ran in this chain so far
+        self._first = start                   # where the chain began: behind `||` its cd may have failed
+        self._behind_or = False
+        self._closes = 0
+
+    def enter(self, seg: str) -> None:
+        signs = [seg[a:b] for a, b, operator in shell_words(seg) if operator] if "(" in seg or ")" in seg else []
+        groups = len(seg) - len(seg.lstrip("("))
+        inner = signs.count("(") - groups - signs.count(")")  # `$( ... )` that stays open, or below 0 what closes a group
+        self._outside += [self.now] * (groups + max(inner, 0))
+        self._closes = max(-inner, 0)
+
+    def leave(self, operator: str, moved: bool = False) -> None:
+        for _ in range(self._closes):
+            if self._outside:
+                self.now = self._outside.pop()
+        self._certain = self._certain and moved
+        if operator != "&&":
+            self.also += self._skipped
+            self._skipped = []
+            self._certain = True
+        if operator not in ("&&", "||", "|"):
+            self._first, self._behind_or = self.now, False
+        self._behind_or = self._behind_or or operator == "||"
+        self._before = operator
+
+    def others(self) -> list[str | None]:
+        """Every folder but `now` that the command read next may run in."""
+        return [*self.also, *([self._first] if self._behind_or and self._first != self.now else [])]
+
+    def popd(self) -> None:
+        self.now = self._pushed.pop() if self._pushed else None
+
+    def cd(self, seg: str, words: list[str], operator: str) -> None:
+        """Follow the cd-like command `words`; one that is part of a pipe or runs beside the line moves nothing."""
+        pushes = words[0].lower() == "pushd"
+        if pushes:
+            self._pushed.append(self.now)
+        if operator in ("|", "&") or self._before == "|":
+            return
+        target = _cd_target(words[1:])
+        # tokenize drops backticks, so a command substitution is looked for in the segment itself
+        there = None if "`" in seg or (pushes and target is None) else _cd_folder(target, self.now)
+        if self._before == "||":
+            self._skipped.append(there)
+            return
+        if self._before == "&&" and not self._certain:
+            self._skipped.append(self.now)
+        self.also = [f for f in (_cd_folder(target, f) for f in self.also) if f != there]
+        self.now = there
+
+
 # words that run the word after them; their flags and VAR=value words are skipped
 WRAPPERS = ("sudo", "doas", "env", "nohup", "time", "command", "exec", "nice", "xargs", "call", "timeout", "stdbuf")
 # the flags of a wrapper that take the next word as their value (`nice -n 10`, `sudo -u root`, `stdbuf -o L`)
@@ -449,6 +565,63 @@ LIST_WORD_RE = re.compile(r"[^\s\"'`;&|()<>#=$%*?\[\]\\^{}]+")
 
 def _quoted(raw: str) -> bool:
     return len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'"
+
+
+# words of the shell that stand before a command, not a tool of their own
+KEYWORDS = ("do", "then", "else", "elif", "if", "while", "until", "!", "{")
+_LITERAL_RE = re.compile(r"([A-Za-z_]\w*)=(?:\"([\w./:=,@ -]*\w)\"|'([\w./:=,@ -]*\w)'|([\w./:=,@-]+))")
+# with one of these a name may get another value in a way that does not show it
+_RENAMES_RE = re.compile(
+    r"(?<![\w-])(?:(?:eval|source|IFS|alias|trap|read|mapfile|readarray|getopts|declare|typeset|local|unset)(?!\w)|printf\s+[\"']?-)|(?:^|[;&|\n])\s*\.\s"
+)
+
+
+# names the shell itself gives a value
+_SHELL_NAMES = ("_", "UID", "EUID", "PPID", "RANDOM", "SRANDOM", "LINENO", "SECONDS", "SHLVL", "OPTIND", "OPTARG", "REPLY", "PWD", "OLDPWD", "HISTCMD")
+
+
+def _only_read_plainly(name: str, text: str) -> bool:
+    """Every mention of $name is a word of the line itself that bash replaces: in single quotes, behind a backslash, or in a
+    text that another shell runs, it means something else."""
+    use = rf"\$(?:{name}|\{{{name}\}})"
+    word = re.compile(rf"(?:-n=?|--namespace=)?(?:{use}|\"{use}\")")
+    seen = sum(word.fullmatch(text[a:b]) is not None for a, b, operator in shell_words(text) if not operator)
+    return seen == len(re.findall(rf"\$\{{?[!#]?{name}(?!\w)", text))
+
+
+def literal_variables(text: str) -> dict[str, list[str]]:
+    """The words of each variable that a bash text sets once, as a command of its own before any compound command, to a
+    literal, and names nowhere else but to read it (`n="-n demo"; oc $n get pods`)."""
+    if "=" not in text or "$" not in text or "<<" in text or _RENAMES_RE.search(text):
+        return {}
+    out: dict[str, list[str]] = {}
+    before = ";"
+    for seg, operator in split_operators(text):
+        if UNSURE_RE.search(seg) or seg.split(None, 1)[0] in (*KEYWORDS, "for", "case", "select", "function"):
+            break
+        m = _LITERAL_RE.fullmatch(seg)
+        if m and before == ";" and operator in (";", "&&"):
+            named = re.findall(rf"(?<![\w$\\-])(?<!\$\{{){m.group(1)}(?!\w)", text)
+            if len(named) == 1 and m.group(1) not in _SHELL_NAMES and _only_read_plainly(m.group(1), text):
+                out[m.group(1)] = (m.group(2) or m.group(3) or m.group(4) or "").split()
+        before = operator
+    return out
+
+
+def with_values(words: list[str], known: dict[str, list[str]]) -> list[str]:
+    """words with the known variables put in: a word that is one becomes its words, inside a longer word only a single one."""
+    out: list[str] = []
+    for w in words:
+        whole = re.fullmatch(r"\$(?:(\w+)|\{(\w+)\})", w)
+        if whole and (whole.group(1) or whole.group(2)) in known:
+            out += known[whole.group(1) or whole.group(2)]
+            continue
+        for m in re.finditer(r"\$(?:(\w+)|\{(\w+)\})", w):
+            value = known.get(m.group(1) or m.group(2))
+            if value is not None and len(value) == 1:
+                w = w.replace(m.group(0), value[0])
+        out.append(w)
+    return out
 
 
 def plain_quoted(word: str) -> bool:
@@ -485,6 +658,7 @@ _TEXT_COMMAND_RE = re.compile(
     r"|echo|printf|cat|head|tail|ls|rg|grep|egrep|fgrep|findstr|which|date|true|cd|pushd"
     r"|mcp__context7_resolve_library_id|mcp__context7_query_docs|mcp__codegraph_explore|web_search)(?:\s|$)"
 )
+_ESCAPED_BACKTICK_RE = re.compile(r"(?<!\\)\\`(?!\")")  # text in bash; before a closing quote PowerShell reads it in another way
 _NO_FILE_RE = re.compile(r"(?<!\S)\d?>(?:&\d|>?\s*/dev/null)(?=[\s;|]|$)")  # redirections that write no file
 
 
@@ -495,7 +669,7 @@ def runs_texts(tool: str, text: str) -> bool:
         return True
     rest = list(text)
     for start, end, operator in shell_words(text):
-        if not operator and plain_quoted(text[start:end]):
+        if not operator and plain_quoted(_ESCAPED_BACKTICK_RE.sub("_", text[start:end])):
             rest[start:end] = "_" * (end - start)
     bare = _NO_FILE_RE.sub("", "".join(rest))
     if ">" in bare or UNSURE_RE.search(bare):

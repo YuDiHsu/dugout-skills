@@ -316,6 +316,18 @@ def _shell_text(words: list[str]) -> str | None:
     return None
 
 
+def shell_text(seg: str) -> str | None:
+    """The command text a shell that the command `seg` starts is given, here or in a carrier (`wsl -e bash -lc '...'`), else None."""
+    commands = raw_commands(seg)
+    words = _stripped(without_redirects(commands[0][0])) if commands else []
+    for _ in range(DEPTH):
+        if not words or program(words[0]) in SHELLS:
+            return _shell_text(words) if words else None
+        inside = carried(words)
+        words = _stripped(inside.words) if inside else []
+    return None
+
+
 def read(text: str, depth: int = 0, fed: bool = False) -> Reading:
     """Every command text starts, nested ones included, and the code no view could be made of."""
     out = Reading([], [])

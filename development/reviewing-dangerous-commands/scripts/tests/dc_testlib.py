@@ -6,6 +6,7 @@ Importing this file puts the scripts folder on sys.path and imports the classifi
 
 from __future__ import annotations
 
+import importlib
 import os
 import shutil
 import stat
@@ -18,6 +19,10 @@ SCRIPTS = Path(__file__).resolve().parent.parent
 SKILL_DIR = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS))
 import danger_classify as dc  # noqa: E402
+
+# The case tables delete folders outside the project that do not exist here; they stand for ones that hold something.
+# test_dc_textargs.py tests the rule for a folder that holds nothing.
+setattr(importlib.import_module("dc_rules.fs"), "nothing_there", lambda full: False)
 
 SCRIPT = SCRIPTS / "danger_classify.py"
 EXAMPLE = SKILL_DIR / "assets" / "adapter-example.md"

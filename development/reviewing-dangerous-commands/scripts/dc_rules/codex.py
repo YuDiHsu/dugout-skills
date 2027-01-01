@@ -701,7 +701,7 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
     if adapter_error is None and not extra and not any(re.search(prefilter_pattern(ad), from_folder(v, root, cwd), re.I) for v in views):
         return NOOP
     if adapter_error is None:
-        res = _strictest([classify("bash", v, ad, root, cwd=cwd, strict_judge=True) for v in views])
+        res = _strictest([classify("bash", v, ad, root, cwd=cwd, strict_judge=True, other_shell=platform == "windows") for v in views])
     elif (
         not extra
         and os.path.normcase(os.path.abspath(cwd)) == os.path.normcase(os.path.abspath(root))  # from another folder it would read another adapter
