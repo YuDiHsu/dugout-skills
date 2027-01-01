@@ -303,8 +303,10 @@ def _kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose:
         return [Finding("ask", "k8s-secret-values", f"{label} prints Secret or ConfigMap values", where)]
     read = sub in KUBE_READ_SUB[verb] if verb in KUBE_READ_SUB else verb in KUBE_READ
     read = read or args[:2] in KUBE_READ_PAIRS
-    if a.raw is not None and (not read or "/secrets" in a.raw):  # a path of the API: none of the words below names what it is
-        return [Finding("ask", "k8s-secret-values" if read else "k8s-foreign-write", f"{label} --raw reaches the object by its path in the API ({a.raw})", verb_obj(vlabel, a.raw))]
+    if a.raw is not None and not read:  # a path of the API: none of the words below names what it is
+        return [Finding("ask", "k8s-foreign-write", f"{label} --raw changes the object by its path in the API ({a.raw})", verb_obj(vlabel, a.raw))]
+    if a.raw is not None and "/secrets" in a.raw:
+        return [Finding("ask", "k8s-secret-values", f"{label} --raw prints Secret values ({a.raw})", verb_obj(vlabel, a.raw))]
     if verb in KUBE_SUBCOMMAND:
         rest = rest[1:]
     targets = kube_targets(rest) if verb not in KUBE_POD_ACCESS else []

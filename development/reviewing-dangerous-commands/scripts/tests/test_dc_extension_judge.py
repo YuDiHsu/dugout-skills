@@ -166,7 +166,7 @@ class JudgeInTheOwnersPlaceTests(ExtensionCase):
 
     def test_a_refusal_holds_the_same_target_and_not_every_command_without_a_namespace(self) -> None:
         self.use({"judge_unclear": {}, "kubernetes": {"owned_namespaces": ["demo-app"]}})
-        other = "oc apply -f x.yaml"
+        other = "oc rollout restart deployment/api"
         out = self.run_ext([
             call("1", {"service-outage": 1}, "oc delete deployment web", ui=False), call("2", "pass", "oc delete  deployment web --wait=false", ui=False),
             call("3", "pass", other, ui=False),
