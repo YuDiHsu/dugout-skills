@@ -27,7 +27,7 @@ DEFAULTS: dict[str, Any] = {
     "queue": {"file": QUEUE_REL, "expiry_hours": 24},
     "judge": {"backend": "claude-cli", "model": None, "threshold": 0.7, "timeout_seconds": 60, "max_turns": 1},
     "judge_instead_of_ask": [],
-    "away": None,
+    "judge_unclear": None,
     "claude_code": {"ask_in_bypass": False, "ask_nested_print": True},
     "codex": {"ask_nested_exec": True},
     "hook": None,
@@ -296,26 +296,19 @@ def _delegated(value: Any, errors: list[str]) -> list[str]:
     return ids
 
 
-def _away(value: Any, errors: list[str]) -> dict[str, Any] | None:
-    """away: how long `/away` lasts, the project rules the judge may decide meanwhile, and the names of test objects."""
+def _unclear(value: Any, errors: list[str]) -> dict[str, Any] | None:
+    """judge_unclear: with the key, the judge answers what unclear.py names; `test_names` are names of objects made to be deleted."""
     if not isinstance(value, dict):
-        errors.append("away must be an object such as {\"hours\": 24, \"test_names\": [\"drill-*\"]}; delete the key to have no away mode")
+        errors.append("judge_unclear must be an object such as {\"test_names\": [\"drill-*\"]}, or {}; delete the key to ask the owner")
         return None
-    extra = sorted(set(value) - {"hours", "judge", "test_names"})
+    extra = sorted(set(value) - {"test_names"})
     if extra:
-        errors.append(f"away: unknown key(s) {', '.join(extra)} (known: hours, judge, test_names)")
-    hours = value.get("hours", 24)
-    if not _whole(hours, 1, 72):
-        errors.append("away.hours must be a whole number from 1 to 72")
-    ids = _strings(value.get("judge", []), "away.judge", errors)
-    kept = sorted({i for i in ids if i.strip().lower() in OWNER_ONLY})
-    if kept:
-        errors.append(f"away.judge: {', '.join(kept)} cannot be handed over as a whole; remove it from the list (what the judge may decide of the built-in rules is fixed)")
-    names = _strings(value.get("test_names", []), "away.test_names", errors)
+        errors.append(f"judge_unclear: unknown key(s) {', '.join(extra)} (known: test_names)")
+    names = _strings(value.get("test_names", []), "judge_unclear.test_names", errors)
     for name in names:
         if "[" in name or len(re.sub(r"[*?]", "", name)) < 3:
-            errors.append(f"away.test_names entry {name!r} needs at least three characters besides `*` and `?`, and no `[`")
-    return {"hours": hours, "judge": ids, "test_names": names}
+            errors.append(f"judge_unclear.test_names entry {name!r} needs at least three characters besides `*` and `?`, and no `[`")
+    return {"test_names": names}
 
 
 def unmatched_ids(ad: dict[str, Any]) -> list[str]:
@@ -415,8 +408,8 @@ def validate_adapter(data: Any, source: str = "adapter") -> dict[str, Any]:
         out["judge"] = _judge(data["judge"], errors)
     if "judge_instead_of_ask" in data:
         out["judge_instead_of_ask"] = _delegated(data["judge_instead_of_ask"], errors)
-    if "away" in data:
-        out["away"] = _away(data["away"], errors)
+    if "judge_unclear" in data:
+        out["judge_unclear"] = _unclear(data["judge_unclear"], errors)
     for section in ("claude_code", "codex"):
         if section in data:
             out[section] = _switches(data[section], section, errors)

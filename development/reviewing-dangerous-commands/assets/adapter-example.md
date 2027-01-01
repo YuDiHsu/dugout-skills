@@ -24,7 +24,7 @@ A filled adapter for an invented project, `demo-app`. Every name below is made u
   "grants": {"ttl_minutes": 10},
   "owner_dialog": {"language": "zh-TW", "explain": {"model": "anthropic/claude-haiku-5-5", "timeout_seconds": 15}},
   "judge": {"backend": "claude-cli", "model": "haiku", "threshold": 0.7},
-  "away": {"hours": 12, "judge": ["no-prod-deploy"], "test_names": ["demo-drill-*"]},
+  "judge_unclear": {"test_names": ["demo-drill-*"]},
   "claude_code": {"ask_in_bypass": false, "ask_nested_print": true},
   "codex": {"ask_nested_exec": true},
   "hook": "scripts/hooks/demo_danger_hook.py",
@@ -44,9 +44,8 @@ A filled adapter for an invented project, `demo-app`. Every name below is made u
 - `unknown_tools.allow` lets `demo-cli cache purge` (a local cache the tool rebuilds) pass, even though `purge` is a strong word; `demo-cli db drop` is not covered by that prefix, so it goes to the owner (`drop` is strong). `demo-cli export --name purge-old` passes without an entry: a word in an option value is not a verb. `unknown_tools.deny` sends `terraform apply`, which has no delete word, to the judge on every call.
 - `hook` names a Python file of the demo-app project that adds findings the generic rules cannot know (for example a deploy outside the maintenance window); it can raise a decision, never lower one. `grants.ttl_minutes: 10` remembers the maintainer's Yes for ten minutes for the same rule and object, so a repeated `oc -n other delete pod x` does not ask again; an object with a variable, glob or placeholder is never remembered.
 - `owner_dialog.language: zh-TW` gives the maintainer's dialog Traditional Chinese labels and, before the facts, a model's explanation in that language (`explain` names the model: this spelling works in omp and, without the `anthropic/` prefix, in Claude Code's judge backend). The rules' `why` stays as written, in English.
+- `judge_unclear` lets the judge answer `oc delete deployment web` (no namespace in the text) and the deletion of the volume claim `demo-drill-1`; `oc -n other delete deployment web` and the claim `demo-db-data` stay with the maintainer.
 - `judge` and `claude_code` are for the Claude Code hook (omp reads only `judge.threshold`): a judge verdict goes to `claude -p --model haiku`, a refusal (an answer of 0.7 or more) asks the maintainer, `bypassPermissions` mode counts as having no prompt, and a command that starts `claude -p` asks the maintainer. The Codex hook reads `judge` too, and `codex` makes a command that starts another Codex session ask the maintainer.
-
-- `away` lets the maintainer type `/away` in omp: for 12 hours the judge decides production deploys too (`judge`), and deleting the volume claim `demo-drill-1` is its decision, while `demo-db-data` waits.
 
 ## Where things live
 - Extension `.omp/extensions/danger-review.ts`, judge rule in `.omp/config.yml`, log `.omp/logs/danger-review.jsonl`; for Claude Code the hook `.claude/skills/reviewing-dangerous-commands/scripts/claude_hook.py` in `.claude/settings.json`.

@@ -16,7 +16,6 @@ from types import ModuleType
 from typing import Any
 
 from .adapter import AdapterError, DEFAULTS, _copy_defaults
-from .away import judge_may_decide, reading
 from .core import CONTEXT, DECISIONS, Finding, MARKER_GUARD_RE, QUEUE_GIT_READERS, QUEUE_READERS, QUEUE_REL, QUEUE_WRITE_COMMAND_RE, RANK, base
 from .commands import forges_approval
 from .data import INLINE_CODE_RE, kafka, qdrant, sql, storage
@@ -31,6 +30,7 @@ from .kube import helm, kube
 from .log import redact
 from .pyview import python_view
 from .shell import ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _cd_folder, _cd_target, _heredocs, own_cli_text, plain_quoted, runs_texts, shell_words, split_segments, texts_of, tokenize, tool_word, until_operator
+from .unclear import judge_may_decide, reading
 from .unknown import unknown_tool
 from .worktrees import forget as forget_worktrees
 
@@ -526,27 +526,26 @@ def owner_dialog(findings: list[Finding], tool: str, text: str, ad: dict[str, An
         return None
 
 
-def _delegate(result: dict[str, Any], findings: list[Finding], tool: str, text: str, ad: dict[str, Any], language: str | None, away: bool) -> None:
-    """Turn an `ask` into a strict `judge` verdict when the adapter's `judge_instead_of_ask` names every rule that asks,
-    or while the owner is `away` when the judge may decide every finding that asks (away.py):
+def _delegate(result: dict[str, Any], findings: list[Finding], tool: str, text: str, ad: dict[str, Any], language: str | None) -> None:
+    """Turn an `ask` into a strict `judge` verdict when the adapter hands every finding that asks to the judge (its keys
+    `judge_instead_of_ask` and `judge_unclear`, unclear.py):
     the harness then asks the judge and runs the call only on its answer. The verdict stays `ask` when the review failed
     anywhere, and for a call the judge could not read as it is: a `%load` cell (its text is not the code), one longer than
     a judge reads, one with something to redact (what is redacted may run), and one that says `danger-review` anywhere,
     which the judge could take for the reviewer's words."""
     asking = [f for f in findings if f.decision == "ask"]
-    if any(f.review_error for f in findings) or not all(f.rule in ad["judge_instead_of_ask"] or (away and judge_may_decide(f, ad)) for f in asking):
+    if any(f.review_error for f in findings) or not all(judge_may_decide(f, ad) for f in asking):
         return
     if len(text) > JUDGE_CHARS or (tool == "eval" and text.lstrip().startswith("%load")):
         return
     if redact(text) != text or "danger-review" in text.lower():
         return
-    told = {**result, "reasons": list(dict.fromkeys(reading(f, ad) for f in sorted(findings, key=lambda f: -RANK[f.decision])))} if away and ad["away"] else result
-    context = _context_line(told)
+    context = _context_line({**result, "reasons": list(dict.fromkeys(reading(f, ad) for f in sorted(findings, key=lambda f: -RANK[f.decision])))})
     state = f"{'//' if language == 'js' else '#'} {redact(context)}\n{text}"
     result.update(decision="judge", strict=True, delegated=sorted({f.rule for f in asking}), context=context, judge_request=judge_request(ad, state))
 
 
-def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, hook_context: dict[str, Any] | None = None, cwd: Path | None = None, strict_judge: bool = False, away: bool = False) -> dict[str, Any]:
+def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, hook_context: dict[str, Any] | None = None, cwd: Path | None = None, strict_judge: bool = False) -> dict[str, Any]:
     """Classify one bash command or code cell. language is the code cell's language (`js` is not read as Python).
     The result holds decision, reasons, rules, objects, owner and
       findings  every finding as {decision, rule, why, obj}
@@ -555,8 +554,7 @@ def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str
       context   for a judge decision, the line that tells the judge model how the classifier read the call
       granted   the "rule obj" grants that applied
       strict    only with `strict_judge` (the caller asks the judge itself and never runs the call without its answer): true
-                when the judge decides instead of the owner (adapter key `judge_instead_of_ask`, and with `away`, which the
-                caller sets while the owner's away mode is on, the findings of away.py), with `delegated`, the
+                when the judge decides instead of the owner (adapter keys `judge_instead_of_ask`, `judge_unclear`), with `delegated`, the
                 rules that asked, and `judge_request`, what the omp extension asks; the findings still say `ask`
       dialog    only for ask and judge: what the owner dialog shows (dialog.py); absent when it cannot be built
     A project hook (adapter key `hook`) adds findings; it can raise a decision, never lower it.
@@ -600,7 +598,7 @@ def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str
         if all(grantable(f.rule, f.obj) and (f.rule, f.obj) in live for f in asks):
             return _result(findings, owner, "allow", "owner-approved", None, [f"{f.rule} {f.obj}" for f in asks])
     if decision == "ask" and strict_judge:
-        _delegate(result, findings, tool, text, ad, language, away)
+        _delegate(result, findings, tool, text, ad, language)
     elif decision == "judge":
         result["context"] = _context_line(result)
     elif decision == "allow" and re.search(judge_pattern(ad), text, re.I):

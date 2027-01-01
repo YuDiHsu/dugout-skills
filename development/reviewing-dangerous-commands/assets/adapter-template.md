@@ -23,7 +23,7 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
   "queue": {"file": ".omp/state/danger-review-queue.json", "expiry_hours": 24},
   "judge": {"backend": "claude-cli", "model": "haiku", "threshold": 0.7, "timeout_seconds": 60, "max_turns": 1},
   "judge_instead_of_ask": [],
-  "away": {"hours": 24, "judge": [], "test_names": []},
+  "judge_unclear": {"test_names": ["<name or glob of databases and volume claims made to be deleted, such as drill-*>"]},
   "claude_code": {"ask_in_bypass": false, "ask_nested_print": true},
   "codex": {"ask_nested_exec": true},
   "hook": "<path of the project hook relative to the project root, optional: delete the key if there is none>",
@@ -58,11 +58,8 @@ Copy to `.agents/adapters/reviewing-dangerous-commands/adapter.md` in the projec
 
 ## Judge instead of the owner (optional, in the json block above)
 - `judge_instead_of_ask`: rule ids whose `ask` the judge model answers in the owner's place: `fs-outside`, `kafka-unknown-topic`, `qdrant-unknown-collection`, `storage-unknown-bucket` and your own rules' ids. Leave it empty until the owner has agreed to each id. All other built-in rules stay with the owner; naming one is an error. When the judge refuses or cannot answer, the owner is asked. omp needs `modelRoles.judge` set to a judgment model.
+- `judge_unclear` (delete the key to ask the owner): the judge also answers where the call does not show that it touches what is the owner's: a `kubectl`, `oc` or `helm` command with no namespace, a strong delete word of an unknown tool, and the deletion of a volume claim or database whose name matches `test_names`. Pick patterns no real object matches, and ask the owner before adding the key. Details: `references/rules.md` of the skill, The judge for what is unclear.
 - `judge.threshold` (above 0, below 1) counts in every harness: an answer at or above it refuses the call. Regenerate the omp judge rule after changing it.
-
-## Away mode (optional, in the json block above; omp only)
-- `away`: lets the owner start `/away`: the judge decides at once what does not plainly need the owner, and every other question waits in the list without stopping the agent. Delete the key to have no such mode. What the judge may decide, and why: `references/away.md` of the skill.
-- `away.hours`: how long it lasts without `/away off` (1 to 72, default 24). `away.judge`: ids of your own `ask` rules, or your hook's, the judge may decide meanwhile. `away.test_names`: names of databases and volume claims made to be deleted (`drill-*`); pick patterns no real object matches. Ask the owner before filling either list.
 
 ## Claude Code (optional, in the json block above; omp reads only `judge.threshold`)
 - `judge`: who answers a `judge` verdict in the Claude Code hook. `backend` is `claude-cli` (runs `claude -p` with the login stored on the machine; not for CI authenticated by a token only), `api` (the Anthropic Messages API, key in `ANTHROPIC_API_KEY`, `model` must be named) or `off` (every judge verdict goes to the owner). A judge that cannot answer lets the call through, except for a rule of `judge_instead_of_ask`. `threshold` is the answer at or above which the call is refused (it then asks the owner).

@@ -7,8 +7,8 @@ import re
 from pathlib import Path
 from typing import Any, Callable
 
-from .away import NO_NAMESPACE, UNNAMED, names_no_namespace
 from .core import Finding, glob_any, verb_obj
+from .unclear import NO_NAMESPACE, UNNAMED, names_no_namespace
 from .unknown import UNKNOWN_KEYWORDS
 
 

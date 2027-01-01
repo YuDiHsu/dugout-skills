@@ -5,7 +5,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ## [Unreleased]
 
 ### Added
-- reviewing-dangerous-commands: an away mode for omp. With the new adapter key `away` the owner types `/away` before leaving: the judge model decides at once what does not plainly touch others' resources, the only copy of data, a Secret or published history, and the rest waits in the list without stopping the agent. `/away off` shows what was decided and what waits. Copy the extension again to get it.
+- reviewing-dangerous-commands: the adapter key `judge_unclear`. With it the judge model answers, in every harness, the questions where a call does not show that it touches what is the owner's: `kubectl`, `oc` or `helm` without a namespace, a strong delete word of an unknown tool, and deleting databases or volume claims with a declared test name. Without the key nothing changes. Copy the extension again after upgrading.
 - reviewing-dangerous-commands: `references/design.md` records why the strict rules are strict, the bypasses that security reviews found and the known gaps, to be read before a rule is loosened.
 
 ### Changed

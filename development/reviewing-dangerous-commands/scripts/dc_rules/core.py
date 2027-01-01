@@ -73,8 +73,8 @@ def glob_any(patterns: list[str], value: str | None) -> bool:
 class Finding:
     """One thing a rule saw. `use` (an adapter rule's supported command) is kept apart for the owner dialog; it is
     already part of `why`. `review_error` marks a finding that says the review itself failed, not what the call does.
-    `names` and `inside` are read only while the owner is away (away.py): the names of what is deleted, when all of them
-    stand in the text, and for a command that names no namespace its findings in a namespace of the project. `subject` says
+    `names` and `inside` are for unclear.py: the names of what is deleted, when all of them stand in the text, and for a
+    command that names no namespace its findings in a namespace of the project. `subject` says
     what such a command acts on: `obj` is the same for all of them, and a refusal of one is not a refusal of the others."""
 
     __slots__ = ("decision", "rule", "why", "obj", "use", "review_error", "names", "inside", "subject")
