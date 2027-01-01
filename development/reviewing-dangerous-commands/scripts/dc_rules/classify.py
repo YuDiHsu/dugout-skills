@@ -24,16 +24,17 @@ from .explain import request
 from .fs import LINK_RE, code_rmtree, fs, hides_dots
 from .git import GIT_VALUE_FLAGS, git
 from .grants import GRANTS_NAME, grantable, live_grants
-from .hcsend import forget as forget_terminals, without_agent_messages
+from .hcsend import answers, calls_of, code_commands, folder_of, forget as forget_terminals, runs_in_shell, same_terminal, typed, without_agent_messages
 from .judge import JUDGE_CHARS, JUDGE_IDS, judge_pattern, judge_request, prefilter_pattern
 from .kube import helm, kube
 from .log import redact
 from .pyview import python_view
 from .shell import (
-    ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, Folders, KEYWORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _heredocs, is_prose, literal_variables, own_cli_text, plain_quoted, runs_texts, shell_words,
+    ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, Folders, KEYWORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _heredocs, literal_variables, own_cli_text, plain_quoted, runs_texts, shell_words,
     split_operators, split_segments, texts_of, tokenize, tool_word, until_operator, with_values,
 )
 from .textargs import is_literal, makes_nothing, without_text_arguments
+from .unclear import judge_may_decide, reading
 from .unknown import unknown_tool
 from .worktrees import forget as forget_worktrees, inside
 
@@ -97,7 +98,6 @@ LOAD_RE = re.compile(r"\s*%load\s+(.+?)\s*")
 # `oc() { command oc "$@"; }`: the name still means the program
 SAME_COMMAND_RE = re.compile(r"(kubectl|oc|helm)\s*\(\)\s*\{\s*command\s+\1(?:\.exe)?\s+\"\$@\"")
 RM_RE = re.compile(r"\brm\s")
-STORES_TEXT = ("gh", "glab", "jq", "sd")  # programs that run no text they are given
 TEMP_FOLDER_RE = re.compile(r"(?<!\S)\"(\$TEMP|\$TMP|\$TMPDIR|\$\{TEMP\}|\$\{TMP\}|\$\{TMPDIR\})\"(?=/[^\s/*])")
 
 
@@ -182,7 +182,11 @@ def _scan(
                     if s is not seg and base(ptoks[0]) in CD_WORDS:
                         there.cd(part, [base(ptoks[0]), *ptoks[1:]], part_operator)
                         part_ended = (part_operator, True)
-                    elif (s is not seg or tool == "bash") and (s is seg or not k or deletes or first not in STORES_TEXT):
+                    elif s is not seg or tool == "bash":
+                        if s is not seg and k and not deletes:  # behind a separator in a text: prose, unless something may run it
+                            runs = runs_texts(tool, text) if runs is None else runs
+                            if not runs:
+                                continue
                         words = tokenize(QUIET_TAIL_RE.sub("", TEMP_FOLDER_RE.sub(r"\1", part)))
                         while words and words[0] in KEYWORDS:
                             words = words[1:]
@@ -194,7 +198,7 @@ def _scan(
                         if b not in ("kubectl", "oc", "helm"):
                             continue
                         runs = runs_texts(tool, text) if runs is None else runs
-                        prose = not runs and is_prose(seg, s, ptoks, i, tool == "eval")
+                        prose = not runs and s != seg  # the words of the line itself are no prose
                         if b == "helm":
                             seg_findings += helm(until_operator(ptoks[i + 1 :]), ad, prose)
                         else:
@@ -229,7 +233,28 @@ def _scan_view(view: tuple[list[str], list[str]], ad: dict[str, Any], root: Path
     return findings
 
 
-def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None, start: str | None, other_shell: bool = False) -> tuple[list[Finding], str]:
+def _elsewhere(texts: list[str], ad: dict[str, Any], root: Path, depth: int) -> list[Finding]:
+    """The findings of what the `hc` calls of command texts do in another terminal: a text a shell gets there runs like a
+    command typed here, in that terminal's folder and behind what was sent there before. hc is asked only about a text
+    that raises something."""
+    calls = calls_of(texts) if depth < 4 else []
+    findings = answers(calls, "\n".join(texts))
+    sent: list[tuple[str, str, bool]] = []
+    for command, terminal, always in typed(calls):
+        # `cd -`: paths mean nothing until the terminal's folder is known
+        alone = _review("bash", "cd -\n" + command, ad, root, None, None, True, depth + 1)[0]  # which shell runs there is not known
+        if alone and (always or runs_in_shell(terminal)):
+            before = [c for c, name, how in sent if how == always and same_terminal(name, terminal)]
+            folder = folder_of(terminal)
+            if folder:
+                findings += _review("bash", "\n".join([*before, command]), ad, root, None, folder, True, depth + 1)[0]
+            if before or not folder:
+                findings += alone
+        sent.append((command, terminal, always))
+    return findings
+
+
+def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None, start: str | None, other_shell: bool = False, depth: int = 0) -> tuple[list[Finding], str]:
     """(findings, reviewed): the generic findings of text, and the text the adapter's ask and judge rules run
     over: for bash the text without data heredoc bodies and without parsed Python bodies, plus each parsed
     body's view; for an eval cell with a view, the view."""
@@ -237,13 +262,14 @@ def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str 
     if tool == "eval":
         view = None if language == "js" else python_view(text)
         if view is None:
-            return _scan("eval", text, ad, root, links=links, start=start), text
-        return _scan_view(view, ad, root, links, start), "\n".join([*view[0], *view[1]])
+            return _scan("eval", text, ad, root, links=links, start=start) + _elsewhere(code_commands(text), ad, root, depth), text
+        elsewhere = _elsewhere(["\n".join(view[0]), *code_commands("\n".join(view[1]))], ad, root, depth)
+        return _scan_view(view, ad, root, links, start) + elsewhere, "\n".join([*view[0], *view[1]])
     kept, bodies = _heredocs(text)
     findings = _scan(
         "bash", kept, ad, root, links=links, start=start, values={} if other_shell else literal_variables(kept),
         alone=not other_shell and not bodies and RM_RE.search(kept) is not None and makes_nothing(kept),
-    )
+    ) + _elsewhere([text], ad, root, depth)
     reviewed = [kept]
     for body, view in bodies:  # `python - <<EOF`, `psql <<EOF`: the body is code
         if view is None:
@@ -513,7 +539,10 @@ def _result(findings: list[Finding], owner: str, decision: str | None = None, ma
         "rules": list(dict.fromkeys(f.rule for f in shown)),
         "objects": list(dict.fromkeys(f.obj for f in shown if f.obj)),
         "owner": owner,
-        "findings": list({(f.decision, f.rule, f.why, f.obj): {"decision": f.decision, "rule": f.rule, "why": f.why, "obj": f.obj} for f in shown}.values()),
+        "findings": list({
+            (f.decision, f.rule, f.why, f.obj, f.subject): {"decision": f.decision, "rule": f.rule, "why": f.why, "obj": f.obj, **({"subject": f.subject} if f.subject else {})}
+            for f in shown
+        }.values()),
         "mark": mark,
         "context": context,
         "granted": granted or [],
@@ -558,21 +587,22 @@ def owner_dialog(findings: list[Finding], tool: str, text: str, ad: dict[str, An
 
 
 def _delegate(result: dict[str, Any], findings: list[Finding], tool: str, text: str, ad: dict[str, Any], language: str | None) -> None:
-    """Turn an `ask` into a strict `judge` verdict when the adapter's `judge_instead_of_ask` names every rule that asks:
+    """Turn an `ask` into a strict `judge` verdict when the adapter hands every finding that asks to the judge (its keys
+    `judge_instead_of_ask` and `judge_unclear`, unclear.py):
     the harness then asks the judge and runs the call only on its answer. The verdict stays `ask` when the review failed
     anywhere, and for a call the judge could not read as it is: a `%load` cell (its text is not the code), one longer than
     a judge reads, one with something to redact (what is redacted may run), and one that says `danger-review` anywhere,
     which the judge could take for the reviewer's words."""
-    asks = {f.rule for f in findings if f.decision == "ask"}
-    if not asks <= set(ad["judge_instead_of_ask"]) or any(f.review_error for f in findings):
+    asking = [f for f in findings if f.decision == "ask"]
+    if any(f.review_error for f in findings) or not all(judge_may_decide(f, ad, tool, text) for f in asking):
         return
     if len(text) > JUDGE_CHARS or (tool == "eval" and text.lstrip().startswith("%load")):
         return
     if redact(text) != text or "danger-review" in text.lower():
         return
-    context = _context_line(result)
+    context = _context_line({**result, "reasons": list(dict.fromkeys(reading(f, ad, tool, text) for f in sorted(findings, key=lambda f: -RANK[f.decision])))})
     state = f"{'//' if language == 'js' else '#'} {redact(context)}\n{text}"
-    result.update(decision="judge", strict=True, delegated=sorted(asks), context=context, judge_request=judge_request(ad, state))
+    result.update(decision="judge", strict=True, delegated=sorted({f.rule for f in asking}), context=context, judge_request=judge_request(ad, state))
 
 
 def classify(
@@ -587,7 +617,7 @@ def classify(
       context   for a judge decision, the line that tells the judge model how the classifier read the call
       granted   the "rule obj" grants that applied
       strict    only with `strict_judge` (the caller asks the judge itself and never runs the call without its answer): true
-                when the judge decides instead of the owner (adapter key `judge_instead_of_ask`), with `delegated`, the
+                when the judge decides instead of the owner (adapter keys `judge_instead_of_ask`, `judge_unclear`), with `delegated`, the
                 rules that asked, and `judge_request`, what the omp extension asks; the findings still say `ask`
       dialog    only for ask and judge: what the owner dialog shows (dialog.py); absent when it cannot be built
     A project hook (adapter key `hook`) adds findings; it can raise a decision, never lower it.
@@ -614,7 +644,7 @@ def classify(
         fast = time.monotonic() - started < 1.0  # a slow reading (git probes) is not repeated to find lines
         findings = with_hook(text, findings)
         if findings and tool == "bash" and not any(f.rule in GUARDS for f in findings):
-            read = without_agent_messages(text)
+            read = without_agent_messages(text, root)
             if read != text:
                 findings = with_hook(read, analyse(tool, read, ad, root, language, cwd, other_shell))
     except UNREADABLE as exc:

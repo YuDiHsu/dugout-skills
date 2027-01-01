@@ -310,12 +310,12 @@ class ExtensionTests(ExtensionCase):
         self.assertIsNone(self.run_context([user, clean]))  # nothing to strip: the context is left alone
 
     def test_the_language_reaches_the_classifier(self) -> None:
-        helm_py = 'msg = "chore: helm upgrade x"'
+        helm_py = 'msg = "chore: helm release x"'
         out = self.run_ext([
             {"id": "1", "tool": "eval", "input": {"language": "py", "code": helm_py}, "yes": True},
-            {"id": "2", "tool": "eval", "input": {"language": "js", "code": 'const msg = "chore: helm upgrade x";'}, "yes": True},
+            {"id": "2", "tool": "eval", "input": {"language": "js", "code": 'const msg = "chore: helm release x";'}, "yes": True},
         ])
-        self.assertEqual(out[0]["input"]["code"], f"# {dc.REVIEWED}\n{helm_py}")  # read as Python: the string is data
+        self.assertIsNone(out[0])  # read as Python: the string is data
         self.assertTrue(out[1]["input"]["code"].startswith(f"// {dc.APPROVED}\n"))  # read as text: asks the owner
 
     def test_an_owner_yes_is_remembered_when_the_adapter_sets_a_grant_ttl(self) -> None:

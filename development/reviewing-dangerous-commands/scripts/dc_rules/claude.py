@@ -327,7 +327,7 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
 
     extra = own(text)
     if extra:
-        data = without_agent_messages(text)
+        data = without_agent_messages(text, root)
         extra = own(data) if data != text else extra
     # the cheap prefilter the omp extension uses too: a command with none of the words the rules read is not classified
     if adapter_error is None and not extra and re.search(prefilter_pattern(ad), text, re.I) is None:

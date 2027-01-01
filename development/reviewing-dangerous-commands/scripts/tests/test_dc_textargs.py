@@ -84,20 +84,8 @@ class PowerShellTests(HookCase):
 
 
 class ReplacementTests(Case):
-    def test_a_replacement_is_text(self) -> None:
-        self.verdicts("allow", (
-            f"sd -F 'RULES = [\n (' 'RULES = [\n (\"{T}\"),' tests/x.py", f"cd sub && sd 'a' '{T}' x.md; grep -n '{T}' x.md | head -3", f"sd -n 1 -f i 'a' '{T}' x.md",
-            f"perl -0pi -e 's/(a：`{T}`)/$1 b/' docs/x.md", f"perl -pi.bak -e 's#a#{T}#g; tr/a-z/A-Z/' x.md", f"perl -pe 's/{T}$/x/i' x.md | head -3",
-        ))
-
-    def test_code_and_what_may_run_the_file_are_read(self) -> None:
-        self.verdicts("ask", (
-            f"sd 'a' '{T}' run.sh; sh run.sh", f"sd 'a' '{T}' run.sh && ./run.sh", f"sd 'a' '{T}' tests/x.py; uv run pytest tests/x.py", f"echo a | sd 'a' '{T}' | sh", f"sd 'a' \"$({T})\" x.md",
-            f"sd 'a' '{T}' .git/config; git diff", f"sd 'a' 'b' '{T}'", f"sd --new 'a' '{T}' x", f"sd 'a' '{T}' x.md; awk 'BEGIN{{system(\"sh x.md\")}}'",
-            f"perl -pi -e 's/a/`{T}`/e' x.md", f"perl -pi -e 's/a/system(\"{T}\")/gee' x", f"perl -pi -e 's/a/@{{[`{T}`]}}/' x", f"perl -pi -e 's/a/${{\\`{T}`}}/' x", f"perl -pi -e 's/(?{{`{T}`}})a/b/' x",
-            f"perl -pi -e 's/(a)/$1[`{T}`]/' x", f"perl -pi -e 's/a/$x{{`{T}`}}/' x", f"perl -pi -e 's/a/b/; system(\"{T}\")' x", f"perl -e 'system(\"{T}\")'", f"perl -Mx -pi -e 's/a/{T}/' x",
-            f"perl -pi -e 's/a/{T}/' 'sh x|'", f"perl -pi -e \"s/a/{T}/\" x", f"perl -pie 's/a/{T}/' x", f"perl -pi -e 's/a/{T}/' x -e 'system(1)'",
-        ), "no-prod-deploy")
+    def test_a_replacement_is_read(self) -> None:
+        self.verdicts("ask", (f"sd 'a' '{T}' x.md", f"perl -pi -e 's/a/{T}/' x.md", f"sd 'a' '{T}' .githooks/pre-commit"))  # a later call may run the file
 
 
 class ReadTests(Case):
@@ -167,8 +155,11 @@ class DeletedPathTests(Case):
     def test_every_command_of_a_nested_text_is_read(self) -> None:
         self.verdicts("allow", (
             "wsl -e sh -c 'rm -rf /tmp/a && mkdir /tmp/a && cd /mnt/c/x'", "wsl bash -c 'rm -rf /tmp/a /tmp/b; ls -d /tmp/* 2>/dev/null | wc -l'", "bash -c 'cd /tmp && rm -rf a'",
-            "gh pr create --title x --body \"a \\`cd ~/x && rm -rf y\\` was read as a delete\"",
         ))
+        body = "gh pr create --title x --body \"a %scd ~/x && rm -rf y%s was read as a delete\""
+        self.verdicts("allow", (body % ("\\`", "\\`"),))
+        for live in ("`", "\\\\`"):  # the backtick starts a command
+            self.assertNotEqual(classify(body % (live, live))["decision"], "allow", live)
         self.verdicts("ask", (
             "wsl -e sh -c 'rm -rf /tmp/a && rm -rf /srv/x'", "wsl -e sh -c 'mkdir /tmp/a && rm -rf /srv/x'", "bash -c \"ls; rm -rf /srv/x\"", "bash -c 'cd /srv && rm -rf build'", "bash -c 'ls\nrm -rf /srv/x'",
             "timeout 60 wsl -e bash -lc \"ls\nrm -rf /srv/x\"", "ssh box 'ls && rm -rf /srv/x'", "bash -c '(cd /srv && rm -rf x)'", "bash -c 'if true; then rm -rf /srv/x; fi'", "bash -c 'cd /tmp; rm -rf ../srv/x'",

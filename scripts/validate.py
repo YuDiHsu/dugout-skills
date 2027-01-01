@@ -11,7 +11,7 @@ a SKILL.md it checks:
   - no forbidden project-specific token (denylist file plus --deny) in any text file of the skill;
   - references resolve: relative markdown links and backticked `references/`, `scripts/`, `assets/` paths exist;
   - the skill documents its adapter: a `## Project adapter` section whose first paragraph names the adapter path
-    `.agents/adapters/<name>/adapter.md` and tells the agent to read every AGENTS.md from the project root down to the
+    `.agents/adapters/<name>/adapter.md` and tells the agent to read each AGENTS.md not in context yet from the project root down to the
     folders it will change (PRINCIPLES §3.2), `Needs from the adapter`, and `assets/adapter-template.md`;
   - principles: the root PRINCIPLES.md exists; each SKILL.md links `references/PRINCIPLES.md`, a
     generated copy equal to the root file (`--sync-principles` writes every copy and exits), and cites the sections it relies on as §N.M, all of which must exist;
@@ -362,8 +362,8 @@ def validate_skill(skill_md: Path, root: Path, opts: argparse.Namespace, deny: l
         first = section.group(1)
         if f".agents/adapters/{skill_dir.name}/adapter.md" not in first:
             err(f"SKILL.md: `## Project adapter` must first name `.agents/adapters/{skill_dir.name}/adapter.md`")
-        if not re.search(r"every AGENTS\.md from the project root down to the folders", first):
-            err("SKILL.md: `## Project adapter` must say to read every AGENTS.md from the project root down to the folders it will change (PRINCIPLES §3.2)")
+        if not re.search(r"each AGENTS\.md from the project root down to the folders .{0,20}change that is not in", first):
+            err("SKILL.md: `## Project adapter` must say to read each AGENTS.md from the project root down to the folders it will change that is not in context yet (PRINCIPLES §3.2)")
     if "Needs from the adapter" not in text:
         err("SKILL.md: missing `Needs from the adapter` list")
     if not (skill_dir / "assets" / "adapter-template.md").is_file():

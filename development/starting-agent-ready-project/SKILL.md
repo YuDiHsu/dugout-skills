@@ -10,7 +10,7 @@ One guided start: read the repository, ask the owner a few questions with defaul
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §1.2, §2.1, §2.3, §2.5, §2.6, §2.7, §3.1, §3.2, §4.4, §4.5.
 
 ## Project adapter
-First read the adapter (default `.agents/adapters/starting-agent-ready-project/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. A new project has neither: that is the normal case, so discover what you can from the repository, use the defaults in [references/questionnaire.md](references/questionnaire.md), and never invent a path or a command.
+First read the adapter (default `.agents/adapters/starting-agent-ready-project/adapter.md`, or the path this skill's AGENTS.md entry names) and each AGENTS.md from the project root down to the folders you will change that is not in your context yet (a harness may load nested files only later). A new project has neither: that is the normal case, so discover what you can from the repository, use the defaults in [references/questionnaire.md](references/questionnaire.md), and never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
 - The harness's form tool and its syntax (default: omp `ask`), or that there is none.

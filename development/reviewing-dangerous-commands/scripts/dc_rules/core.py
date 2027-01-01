@@ -34,7 +34,7 @@ OWNER_ONLY = frozenset((
     "adapter-error", "approval-forgery", "approval-marker", "classifier-error", "eval-load-unreadable", "grants-file", "project-hook-error", "queue-file",
     "claude-hook-bypass", "claude-hook-env", "claude-hook-files", "claude-hook-nested",
     "codex-hook-bypass", "codex-hook-env", "codex-hook-files", "codex-hook-nested", "codex-hook-stdin",
-    "fs-git", "fs-project", "fs-protected", "fs-root",
+    "fs-git", "fs-project", "fs-protected", "fs-root", "hc-answers-dialog",
     "git-delete-protected", "git-force-protected", "git-force-push", "git-mirror-push", "git-rewrite-history", "git-worktree-repair",
     "helm-foreign-write", "k8s-cluster-write", "k8s-delete-all-namespaces", "k8s-foreign-write", "k8s-node-access", "k8s-pod-access",
     "k8s-protected", "k8s-secret-foreign", "k8s-secret-values", "k8s-secret-write", "k8s-volume-delete",
@@ -72,12 +72,18 @@ def glob_any(patterns: list[str], value: str | None) -> bool:
 
 class Finding:
     """One thing a rule saw. `use` (an adapter rule's supported command) is kept apart for the owner dialog; it is
-    already part of `why`. `review_error` marks a finding that says the review itself failed, not what the call does."""
+    already part of `why`. `review_error` marks a finding that says the review itself failed, not what the call does.
+    `names` and `inside` are for unclear.py: the volume claims that are deleted, when all of them stand in the text, and for a
+    command that names no namespace its findings in a namespace of the project. `subject` says
+    what such a command acts on: `obj` is the same for all of them, and a refusal of one is not a refusal of the others."""
 
-    __slots__ = ("decision", "rule", "why", "obj", "use", "review_error")
+    __slots__ = ("decision", "rule", "why", "obj", "use", "review_error", "names", "inside", "subject")
 
     def __init__(self, decision: str, rule: str, why: str, obj: str = "", use: str = "", review_error: bool = False) -> None:
         self.decision, self.rule, self.why, self.obj, self.use, self.review_error = decision, rule, why, obj, use, review_error
+        self.names: tuple[str, ...] = ()
+        self.inside: list[Finding] | None = None
+        self.subject = ""
 
 
 def verb_obj(verb: str, obj: str) -> str:

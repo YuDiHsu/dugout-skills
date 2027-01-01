@@ -162,7 +162,7 @@ Principles: [PRINCIPLES](references/PRINCIPLES.md) §1.1.
 
 ## Project adapter
 
-Read `.agents/adapters/demo/adapter.md` and every AGENTS.md from the project root down to the folders it will change.
+Read `.agents/adapters/demo/adapter.md` and each AGENTS.md from the project root down to the folders it will change that is not in context yet.
 
 Needs from the adapter: nothing.
 

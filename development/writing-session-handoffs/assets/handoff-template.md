@@ -1,4 +1,4 @@
-# Handoff <YYYY-MM-DD>, for a new session or another agent (replaces <previous handoff file, or "none">)
+# Handoff <YYYY-MM-DD>: <scope of work> (replaces <previous handoff file, or "none">)
 
 Written <YYYY-MM-DD HH:MM> <time zone>. This file stands alone; it is not a conversation summary. Facts that have an owning document are linked, not repeated.
 

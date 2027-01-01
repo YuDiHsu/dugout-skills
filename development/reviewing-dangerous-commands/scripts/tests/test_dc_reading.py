@@ -197,17 +197,74 @@ class ProseTests(unittest.TestCase):
 
     def test_prose_is_no_command(self) -> None:
         for text in ("the Airflow Helm release waits for the owner", "- Polaris Helm chart values", "the lab oc session ends at noon", "a kubectl wrapper that prints"):
-            for call in (f"sd 'x' '{text}' notes.md", f"mytool --note '{text}'", f"cd sub && gh pr create --body '{text}'"):
+            for call in (f"git log --grep '{text}' 2>/dev/null | head -3; echo '{text}' 2>&1", f"cd sub && gh pr create --body '{text}'", f"git add x && gh issue comment 3 --body '{text}' | tail -1"):
                 with self.subTest(call=call):
                     self.assertEqual(classify(call)["rules"], [])
-            self.assertEqual(classify(f"const note = '{text}';", tool="eval", language="js")["rules"], [])
         self.assertEqual(classify("gh issue create --title 'helm chart values'")["rules"], [])
 
     def test_a_verb_that_writes_counts_in_prose_too(self) -> None:
         for verb in ("install", "upgrade", "uninstall", "delete", "del", "un", "rollback", "push"):
-            self.assertIn("helm-foreign-write", classify(f"mytool 'then helm {verb} x'")["rules"], verb)
-        for words, rule in (("oc -n other delete pod x", "k8s-foreign-write"), ("oc extract secret/x", "k8s-secret-values"), ("oc get secret x", "k8s-secret-foreign"), ("oc rsh x", "k8s-pod-access")):
-            self.assertIn(rule, classify(f"mytool 'then {words}'")["rules"], words)
+            self.assertIn("helm-foreign-write", classify(f"sd x 'then helm {verb} x'")["rules"], verb)
+        for words, rule in (("oc -n other delete pod x", "k8s-foreign-write"), ("oc extract secret/x", "k8s-secret-values"), ("oc get secret x", "k8s-secret-foreign"), ("oc rsh x", "k8s-pod-access"),
+                            ("oc --loglevel 5 scale deploy x --replicas 0 -n other", "k8s-foreign-write"), ("helm --kube-as-user admin uninstall demo -n other", "helm-foreign-write"),
+                            ("kubectl cnpg destroy pg 1 -n other", "k8s-foreign-write"), ("helm --debug someplugin x", "helm-foreign-write"), ("helm someplugin delete x", "helm-foreign-write")):
+            for call in (f"sd x 'then {words}'", f'mcp__ssh_exec --command "{words}"', f"mcp__ssh_exec -j '{{\"command\": \"{words}\"}}'"):
+                self.assertIn(rule, classify(call)["rules"], call)
+
+    def test_only_a_line_that_surely_runs_no_text_holds_prose(self) -> None:
+        text = "flock f helm someplugin x"
+        for call in (
+            f"ssh.exe box '{text}'", f"powershell.exe -Command '{text}'", f"python.exe -c '{text}'", f"\"$SHELL\" -c '{text}'", f"\"bash\" -c '{text}'", f"plink box '{text}'",
+            f"hyperfine '{text}'", f"watchexec '{text}'", f"mytool --note '{text}'", f"sd x '{text}' run.sh && bash run.sh", f"echo go; sd x '{text}' y; ./y", f"sd x '{text}' | sh",
+            f"./sd x '{text}'", f"sd() {{ eval \"$2\"; }}; sd x '{text}'", f"gh alias set x '{text}'", f"git -c alias.x='{text}' x; sd y '{text}' z", f"sd x '{text}' $(cat f)",
+        ):
+            with self.subTest(call=call):
+                self.assertIn("helm-foreign-write", classify(call)["rules"])
+        for code in (f"child.sendline('{text}')", f"import os\nos.startfile('{text}')", f"import os\ngetattr(os, 'sys' + 'tem')('{text}')"):
+            with self.subTest(code=code):
+                self.assertIn("helm-foreign-write", classify(code, tool="eval", language="py")["rules"])
+        self.assertIn("helm-foreign-write", classify(f"const note = '{text}';", tool="eval", language="js")["rules"])
+
+    def test_a_text_written_to_a_file_may_be_run_later(self) -> None:
+        text = "helm mapkubeapis trino -n other"
+        for call in (
+            f"sd X '{text}' .githooks/pre-commit; git commit -m x", f"sd X '{text}' t.sh; rg --pre sh . t.sh", f"jq -rn --arg a '{text}' '$a' > .githooks/pre-commit; git commit -m x", f"jq -rn --arg a '{text}' '$a' >> t.sh; rg --pre sh . t.sh",
+            f"jq -n --arg a '{text}' '$a' >t.sh", f"jq -n --arg a '{text}' '$a' &> t.sh", f"jq -n --arg a '{text}' '$a' >| t.sh", f"jq -n --arg a '{text}' '$a' 2>/dev/null > t.sh",
+            f"jq -n --arg a '{text}' '$a' > /dev/null/../../t.sh", f"jq -n --arg a '{text}' '$a' | tee t.sh",
+        ):
+            with self.subTest(call=call):
+                self.assertIn("helm-foreign-write", classify(call)["rules"])
+        for tail in ("", " 2>/dev/null", " 2>&1 | tail -2"):
+            self.assertEqual(classify(f"gh pr create --body '{text}'{tail}")["rules"], [], tail)
+        self.assertIn("k8s-foreign-write", classify("gh pr create --body 'oc serviceaccounts new-token builder -n other'")["rules"])
+
+    def test_a_question_to_a_documentation_tool_is_no_command(self) -> None:
+        find, ask = "mcp__context7_resolve_library_id", "mcp__context7_query_docs"
+        asked = f'{find} --libraryName "Apache Airflow Helm Chart" --query "migrateDatabaseJob command args override"'
+        for call in (
+            f'{asked}; {find} --libraryName "jmx_exporter" --query "rules pattern valueFactor boolean attribute"',
+            f'{ask} --libraryId /prometheus/jmx_exporter --query "rules pattern format"; echo =======; {ask} --libraryId /apache/airflow --query "helm chart migrateDatabaseJob command args"',
+            f"{ask} -j '{{\"libraryId\":\"/x/y\",\"query\":\"helm chart values; docker image x version\"}}' 2>&1 | grep -v '^$' | head",
+            "mcp__codegraph_explore 'the helm chart reader'", "web_search 'airflow helm chart values'",
+        ):
+            with self.subTest(call=call):
+                self.assertEqual(classify(call)["rules"], [])
+        for call in (
+            'mcp__ssh_exec --command "helm upgrade x y -n other"', f'mcp__ssh_exec --command "flock f helm someplugin x"; {asked}', f'{asked} --extra "$(helm someplugin x)"', f'{asked} "`helm someplugin x`"',
+            f"{asked} | sh", f"{asked}; helm someplugin x", asked.replace(find, find + "_run"), asked.replace(find, "x" + find), asked.replace(find, "./" + find), asked.replace(find, "mcp__context7_exec"),
+        ):
+            with self.subTest(call=call):
+                self.assertIn("helm-foreign-write", classify(call)["rules"])
+
+    def test_a_runner_no_list_names_keeps_its_text_a_command(self) -> None:
+        scale = "oc --loglevel 5 scale deploy x --replicas 0 -n other"
+        for call in (
+            'ssh.exe bastion "winpty kubectl cnpg restart pg -n other"', f'powershell.exe -NoProfile -Command "try {{ {scale} }} catch {{}}"', f"python.exe -c \"import os; os.system('winpty {scale}')\"",
+            "\"$SHELL\" -c '! kubectl --cache-dir /tmp/c delete deploy x -n other'", '"bash" -c "! oc --loglevel 5 delete deploy x -n other"', f'plink box "winpty {scale}"', f'hyperfine "winpty {scale}"',
+            f"GIT_EDITOR='winpty {scale}' git commit", f"export PAGER='winpty {scale}'; git log", f"sd x 'winpty {scale}' run.sh\nsource run.sh", f"gh workflow run x -f cmd='winpty {scale}'", f"\\sd x 'winpty {scale}'",
+        ):
+            with self.subTest(call=call):
+                self.assertIn("k8s-foreign-write", classify(call)["rules"])
 
     def test_a_command_keeps_its_unknown_subcommands(self) -> None:
         for command, rule in (("helm upgrade x y", "helm-foreign-write"), ("helm someplugin x", "helm-foreign-write"), ("oc someplugin x", "k8s-foreign-write")):

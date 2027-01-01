@@ -164,6 +164,18 @@ class JudgeInTheOwnersPlaceTests(ExtensionCase):
         self.assertEqual([out[2], out[3], out[4]], [APPROVED, APPROVED, APPROVED])  # the batch, the dialog, the grant
         self.assertEqual([j["id"] for j in self.judged], ["1", "3"])  # neither the approved call nor the granted one
 
+    def test_a_refusal_holds_the_same_target_and_not_every_command_without_a_namespace(self) -> None:
+        self.use({"judge_unclear": {}, "kubernetes": {"owned_namespaces": ["demo-app"]}})
+        other = "oc rollout restart deployment/api"
+        out = self.run_ext([
+            call("1", {"service-outage": 1}, "oc delete deployment web", ui=False), call("2", "pass", "oc delete  deployment web --wait=false", ui=False),
+            call("3", "pass", other, ui=False),
+        ])
+        for held in out[:2]:
+            self.assert_pending(held)
+        self.assertEqual(out[2], {"input": {"command": f"# {dc.REVIEWED}\n{other}"}})
+        self.assertEqual([j["id"] for j in self.judged], ["1", "3"])  # other words for the refused command get no second try
+
     def test_what_the_owner_keeps_never_reaches_the_judge(self) -> None:
         out = self.run_ext([
             call("1", "pass", "oc -n other delete pod x", ui=False),

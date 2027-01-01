@@ -1,6 +1,6 @@
-"""Arguments that are text to the program they are given to: what `grep`, `rg`, `git grep` and `ast-grep` search for, and the
-texts of a replacement made by `sd` or a plain perl `s///`. They are emptied before a rule, a project rule or the project
-hook reads the call, like the message of a commit.
+"""Arguments that are text to the program they are given to: what `grep`, `rg`, `git grep` and `ast-grep` search for. It is
+emptied before a rule, a project rule or the project hook reads the call, like the message of a commit. The texts of `sd` or
+perl are not: they end up in a file that a later command, or a git hook, may run.
 
 Everything here is an allow list: a program, an option or a neighbour in the call that is not named keeps the text as it
 is, so nothing depends on knowing every way to run a string. Read for bash only (see `classify`, `other_shell`): in
@@ -52,7 +52,6 @@ _GIT_GREP = Tool(
     ("-e",), ("-f",), 1,
 )
 _AST_GREP = Tool("", "plCAB", _names("json"), _names("pattern lang globs strictness selector json color after before context"), ("-p", "--pattern"), (), 0)
-_SD = Tool("FspA", "fn", _names("fixed-strings string-mode preview across"), _names("flags max-replacements"), (), (), 2)
 SEARCHES = {"grep": _GREP, "egrep": _GREP, "fgrep": _GREP, "rg": _RG, "ast-grep": _AST_GREP}
 
 # what may read the output of a search: programs that only print, with options that write no file
@@ -61,22 +60,10 @@ _SORTERS = ("sort", "uniq")
 _SORT_FLAG_RE = re.compile(r"-[bcdfghinruVkt0-9,.]+")
 # what may run before a search: it cannot change what the name `grep` means in this shell
 _BEFORE = _PRINTERS | _names("ls echo printf sed awk which where date true pwd git gh sort uniq") | frozenset(CD_WORDS)
-# what else may be in a call that edits a file: nothing here can run what was written
-_BESIDE = _PRINTERS | _names("ls echo date true pwd") | frozenset(CD_WORDS)
 
 _BARE_RE = re.compile(r"[\w./:,@%+^=-]+")
-_PERL_FLAG_RE = re.compile(r"-(?:0[0-7]*|[pnlw])*(?:i(?:\.\w+)?)?")
-_PERL_SCRIPT_FLAG_RE = re.compile(r"-(?:0[0-7]*|[pnlw])*e")
-# `$1` and an end anchor are text; any other `$` or `@` may be an expression, which perl runs
-_PERL_PART = r"(?:[^\\$@%(d)s]|\\.|\$(?=\d(?![\d\[{-]))|\$(?=\d\d(?![\d\[{-]))|\$(?=[)|%(d)s]))*"
-_PERL_STATEMENT = "|".join(
-    rf"s{d}{part}{d}{part}{d}[gimsxroaul]*|(?:tr|y){d}{part}{d}{part}{d}[cdsr]*"
-    for d, part in ((d, _PERL_PART % {"d": d}) for d in ("/", "#", "!", ","))
-)
-_PERL_TEXT_RE = re.compile(rf"\s*(?:{_PERL_STATEMENT})(?:\s*;\s*(?:{_PERL_STATEMENT}))*\s*;?\s*", re.S)
-_PERL_CODE_RE = re.compile(r"\([?*]+\{")  # `(?{ code })` in a pattern
 
-_TRIGGER_RE = re.compile(r"(?<![\w./\\-])(?:[ef]?grep|rg|ast-grep|sd|perl)(?![\w-])")
+_TRIGGER_RE = re.compile(r"(?<![\w./\\-])(?:[ef]?grep|rg|ast-grep)(?![\w-])")
 
 
 def _commands(text: str) -> list[tuple[list[tuple[int, int]], str]]:
@@ -164,31 +151,6 @@ def _search(words: list[str]) -> list[int] | None:
     return _texts(words, SEARCHES[name])
 
 
-def _perl_texts(words: list[str]) -> list[int] | None:
-    """The script of `perl -pi -e '<script>' files` when it is nothing but substitutions that run no code."""
-    script = 0
-    for i, w in enumerate(words[1:], 1):
-        if i == script:
-            continue
-        if script and w[0] != "-":
-            if re.search(r"[|<>$`]", w):
-                return None  # perl starts a program for a file name with a `|`
-            continue
-        if not script and _PERL_SCRIPT_FLAG_RE.fullmatch(w) and i + 1 < len(words):
-            script = i + 1
-        elif not _PERL_FLAG_RE.fullmatch(w):
-            return None
-    body = words[script][1:-1] if script else ""
-    if not script or words[script][0] != "'" or not plain_quoted(words[script]) or _PERL_CODE_RE.search(body) or not _PERL_TEXT_RE.fullmatch(body):
-        return None
-    return [script]
-
-
-def _edit(words: list[str]) -> list[int] | None:
-    name = re.sub(r"\.exe$", "", words[0])
-    return _texts(words, _SD) if name == "sd" else _perl_texts(words) if name == "perl" else None
-
-
 def _writes_nothing(words: list[str]) -> bool:
     """No redirection but one that silences."""
     return not any(">" in re.sub(r"\"[^\"]*\"|'[^']*'", "", w) and not re.fullmatch(r"[12&]?>/dev/null|2>&1", w) for w in words)
@@ -267,20 +229,14 @@ def without_text_arguments(text: str) -> str:
                 return False
         return False
 
-    edits = [_edit(words) for words in raws]
-    still = any(edits) and not unsure and all(
-        e is not None or words[0] in _BESIDE or _search(words) is not None for e, words in zip(edits, raws)
-    )
     empty: list[tuple[int, int]] = []
     for k, (spans, _) in enumerate(commands):
         words = raws[k]
         found = _search(words)
         if found and spans[found[-1]][0] <= sure and seen_through(k):
             empty += [spans[f] for f in found]
-        elif still:
-            empty += [spans[f] for f in edits[k] or ()]
         sets_a_name = words[0] == "printf" and re.match(r"[\"']?-", " ".join(words[1:2]))
-        if found is None and not still and (sets_a_name or words[0].removesuffix(".exe") not in _BEFORE):
+        if found is None and (sets_a_name or words[0].removesuffix(".exe") not in _BEFORE):
             break  # from here on the shell may read a name in another way
     out: list[str] = []
     done = 0

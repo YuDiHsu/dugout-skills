@@ -10,7 +10,7 @@ Gives every issue and pull or merge request (PR/MR) a predictable title and labe
 Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §1.2, §3.2, §4.5.
 
 ## Project adapter
-First read the adapter (default `.agents/adapters/posting-issues-and-prs/adapter.md`, or the path this skill's AGENTS.md entry names) and every AGENTS.md from the project root down to the folders you will change; a harness that loads nested files lazily may not have loaded them yet. If an item is missing, discover it from the repository; if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
+First read the adapter (default `.agents/adapters/posting-issues-and-prs/adapter.md`, or the path this skill's AGENTS.md entry names) and each AGENTS.md from the project root down to the folders you will change that is not in your context yet (a harness may load nested files only later). If an item is missing, discover it from the repository; if it is still unknown, ask the user once and offer to record the answer in the adapter. Never invent a path or a command.
 
 Needs from the adapter (template: `assets/adapter-template.md`):
 - Per hosting platform: how to list titles and labels, apply labels, create a label and change a title (API calls or the platform's CLI), and where the credentials come from.

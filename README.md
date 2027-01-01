@@ -57,6 +57,8 @@ python dugout-skills/scripts/install.py project <專案路徑> --select design d
 
 \* Codex 要先在 `/hooks` 信任這些 hook 才會生效，每次更新設定後要再信任一次。目前只在 Codex CLI 0.180.0 搭配模擬的模型測過，還沒用真的模型測。
 
+技能的寫法不綁定特定模型。不過，會不會在對的時候用到對的技能，目前只用 Claude（Haiku 5.5）測過，還沒用 OpenAI 等其他模型測。
+
 指令審查是輔助，不是沙箱，不能取代權限控管。
 
 ### 更多說明
@@ -116,6 +118,8 @@ The agent asks a few questions, proposes a plan and starts only after you agree.
 | Document reminders | ✓ | ✓ | ✓ * |
 
 \* In Codex the hooks work only after you trust them in `/hooks`, again after each change of the settings. Tested so far on Codex CLI 0.180.0 with a simulated model, not yet with a real one.
+
+The skills are written for any model. Whether the right skill is picked at the right time has been tested only with Claude (Haiku 5.5) so far, not with OpenAI or other models.
 
 Command review is an aid, not a sandbox, and does not replace access control.
 

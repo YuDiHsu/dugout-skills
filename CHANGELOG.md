@@ -4,14 +4,50 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- reviewing-dangerous-commands: the adapter key `judge_unclear`. With it the judge model answers, in every harness, the questions where a call does not show that it touches what is the owner's: `kubectl`, `oc` or `helm` without a namespace, a strong delete word of an unknown tool, and deleting databases or volume claims with a declared test name. Without the key nothing changes. Copy the extension again after upgrading.
+- reviewing-dangerous-commands: `references/design.md` records why the strict rules are strict, the bypasses that security reviews found and the known gaps, to be read before a rule is loosened.
+
+### Changed
+- PRINCIPLES §2.7: a rule says when it applies, "ask before" is kept to steps that are hard to undo or affect others, and routine steps that need no approval are named. The AGENTS.md template follows it: its handoff steps apply only when earlier work continues, and rollout notes only to changes that are deployed.
+- PRINCIPLES §3.2: a skill reads its adapter and only those AGENTS.md files that are not in context yet, instead of all of them every time; every skill's adapter step says so. Skills hold for any capable model; tuning for one model belongs to the using project.
+- PRINCIPLES §3.3: a description puts the main use first, leaves out how the skill works inside and is as short as the trigger evaluation allows. The existing descriptions are not changed yet.
+- README: says that skill selection has been tested only with Claude so far.
+- reviewing-dangerous-commands: three reads no longer ask the owner: `oc adm node-logs`, `oc image info`, and a `jsonpath` or `custom-columns` of a Secret that names only its type, name, times and similar facts.
+
 ### Fixed
-- reviewing-dangerous-commands: a message sent with `hc send` to a terminal where omp, Claude Code or Codex runs is no longer reviewed as a command because of the words in it. A text to a shell, with `--force`, or one the agent would run itself (`!`, `$`, `/command`) is reviewed as before.
-- reviewing-dangerous-commands: prose that only mentions Helm, `oc` or `kubectl` ("the Airflow Helm release waits") no longer asks the owner. In a text that nothing in the call can run, the word counts only with a verb the program has (`helm upgrade`); as a command an unknown subcommand still asks.
-- reviewing-dangerous-commands: fewer questions about calls that do nothing dangerous: search patterns (`grep`, `rg`, `git grep`, `ast-grep`), plain replacement texts of `sd` and `perl`, more reads of `oc`, the key names of a Secret, a namespace held in a variable, and tools inside a loop.
+- reviewing-dangerous-commands: fewer questions about calls that do nothing dangerous: search patterns (`grep`, `rg`, `git grep`, `ast-grep`), more reads of `oc`, the key names of a Secret, a namespace held in a variable, and tools inside a loop.
 - reviewing-dangerous-commands: temp folders are recognised after `cd /tmp` and in the Git Bash form `/c/...`, and `rm` of a folder outside the project passes when no file or link is in it and nothing in the call could fill it first.
+
+### Security
 - reviewing-dangerous-commands: a recursive delete that was not the first command of `bash -c`, `wsl` or `ssh` text, or stood in a loop, was allowed or only judged; it is reviewed like any other. So is one after a `cd` that ran in a subshell or may not have run.
-- reviewing-dangerous-commands: an option the reviewer does not know can no longer hide the verb of `oc` or `kubectl`, and `get secret -Ao yaml` asks.
+- reviewing-dangerous-commands: an option the reviewer does not know can no longer hide the verb of `oc` or `kubectl`.
+- reviewing-dangerous-commands: kubectl, oc and helm commands that passed or went to the judge because of how they are written now ask the owner: the value of grouped short flags (`get secret db -wo yaml`, `exec -itn other`, `helm -nother`), more objects behind `--`, and `--raw` paths of Secrets or of writes.
+
+## [0.14.0] - 2026-12-31
+
+### Added
+- writing-agents-md: a template for a project's AGENTS.md (`assets/agents-md-template.md`), used by starting-agent-ready-project.
+
+### Changed
+- writing-agents-md: write nothing into AGENTS.md that changes without the file being edited (agent names, versions, run times, current rights, status), with what to write instead; the audit of starting-agent-ready-project looks for such lines.
+- writing-session-handoffs: a handoff is named after its scope of work, one current file per scope, and a missing handoff no longer reads as "no work". Projects update the file name pattern in their adapter.
+
+## [0.13.0] - 2026-12-30
+
+### Added
+- writing-selectable-tests: with `slow_test_seconds` in the map a recorded run ends with a notice about tests over that time, new ones first. It never fails the run.
+
+### Changed
+- writing-selectable-tests: what a helper read for one test counts for the other tests that use the helper only when a result can have stayed behind (a cache, a global, a fixture value, a file, the environment), so a small change selects far fewer tests. The recorder version is 4: the first run records everything again.
+
+### Fixed
+- reviewing-dangerous-commands: a message sent with `hc send` to a terminal where omp, Claude Code or Codex works in this project is no longer reviewed as a command because of the words in it. A text to a shell, with `--force`, or one the agent would run itself (`!`, `$`, `/command`) is reviewed as before.
+- reviewing-dangerous-commands: prose that only mentions Helm, `oc` or `kubectl` ("the Airflow Helm release waits") no longer asks the owner when it is given to a program that only takes text, such as `gh pr create` or the documentation lookups of Context7 and CodeGraph.
+- reviewing-dangerous-commands: a command sent with `hc send` to a shell (`"cd x; rm -rf ..."`), or to an agent behind a `!`, was not seen; it is now reviewed like a command typed here. The generated judge rule reads such texts too: regenerate it.
+- reviewing-dangerous-commands: `hc keys` and `hc send --force` to a terminal that waits for an answer, or whose status is not known, and `hc connect` ask the owner (rule `hc-answers-dialog`), because an agent could answer another session's question to the owner.
 - reviewing-dangerous-commands: the model's explanation in the owner dialog could come in Japanese for `zh-TW`. The request now names the language in words, and an answer in the wrong language (checked for Chinese and Japanese) is not shown.
+- writing-selectable-tests: a script one test module loads by its path is no longer a dependency of every test, a result cached in a `conftest.py` global counts for the tests that receive it, and recording asks the file system less.
 
 ## [0.12.0] - 2026-12-30
 
@@ -381,7 +417,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.13.0...v0.14.0
+[0.13.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.9.3...v0.10.0

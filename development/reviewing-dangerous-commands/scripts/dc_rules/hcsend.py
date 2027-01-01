@@ -1,21 +1,31 @@
-"""`hc send <terminal> <text>` (herdr-core) types a text into another terminal. When a coding agent receives it, the text
-is a message, not a command: it is data to the rules, like the message of a commit. When a shell receives it, it runs.
+"""`hc send <terminal> <text>` (herdr-core) types a text into another terminal, `hc keys` presses keys there. When a coding
+agent of this project receives a text, it is a message, not a command: data to the rules, like the message of a commit.
+When a shell receives it, it runs. Keys can answer the dialog in which another session asks the owner.
 
-Only hc knows which of the two it is, so `without_agent_messages` asks it (`hc get <terminal> --json`), and only for a
-send whose reading in this shell is certain. Whatever is not certain keeps the text as it is, and every rule reads it."""
+Only hc knows what is in a terminal, so it is asked (`hc get <terminal> --json`):
+  without_agent_messages  takes messages out of a call, only where the reading of the call is certain; whatever is not
+                          certain keeps the text as it is, and every rule reads it
+  calls_of                the `hc` calls of a text that reach the program in another terminal, for the two below
+  typed                   the texts among them that a shell runs there, to be reviewed as commands
+  answers                 the finding for one that may answer a dialog there"""
 
 from __future__ import annotations
 
 import json
 import os
 import re
+import shlex
 import shutil
 import unicodedata
 from functools import lru_cache
-from typing import Any
+from pathlib import Path
+from typing import Any, NamedTuple
 
+from .commands import program, read
+from .core import Finding
 from .git import quiet_run
 from .shell import CD_WORDS, SKIP_FIRST, UNSURE_RE, plain_quoted, shell_words
+from .worktrees import in_repository
 
 
 SECONDS = 2  # one question to hc; no answer in time means no agent is known there
@@ -44,7 +54,24 @@ _REDIRECT_RE = re.compile(r"\d?>{1,2}(\S*)")
 _CLOSERS = {"'": re.compile("['\u2018-\u201b]"), '"': re.compile("[\"\u201c-\u201e]")}
 _OUTSIDE_RE = re.compile("[;&|<>(){}\\n\\r'\"`$@#\u2018-\u201e]")
 # what an agent runs itself: `!` (a shell command), `$` (Python in omp), `/name` (its own command, which may end it)
-_RUNS_RE = re.compile(r"[!$]|/[\w:-]+(?:\s|$)")
+_RUNS_RE = re.compile(r"[!$]|/[\w:-]+(?:\s|$)|(?:exit|quit|logout|bye|:q|:q!|:qa|:qa!|:wq|:x)\s*$", re.I)
+_CLI = ("hc", "herdr-core")  # two names of one program
+_TYPES = ("send", "keys", "connect")  # hc commands that can type: `connect` is the whole API over standard input
+_STOP_KEYS = ("esc", "escape", "ctrl+c")  # keys that answer no dialog with yes
+# in code: a string, and `"hc", ["keys", ...` or `["hc", "keys", ...` as arguments
+_STRING_RE = re.compile(r"\"((?:[^\"\\\n]|\\.)*)\"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`")
+_ARGV_RE = re.compile(r"([\"'`])[^\"'`\n]*?(?<![\w-])(?:hc|herdr-core)(?:\.exe)?\1\s*,\s*\[?([^\])]*)", re.I)
+# another session of hc, or another machine, than the one that is asked here
+_OTHER_HC_RE = re.compile(r"\bHC_\w+[\"']?\s*=|(?<![\w-])(?:ssh|plink|mosh|wsl)(?:\.exe)?\s|\s--on[\s=]", re.I)
+# time passes before a later command of the line: what hc says now is not what is true then
+_LATER_RE = re.compile(r"(?:^|[;&|(\n])\s*(?:sleep|start-sleep|wait|while|until|for|foreach|watch)\b|(?<![\w-])hc(?:\.exe)?[ \t]+(?:wait|run|interrupt)\b", re.I)
+
+
+class Call(NamedTuple):
+    verb: str        # one of _TYPES
+    terminal: str    # "" when none is written
+    rest: list[str]  # the text or the keys
+    force: bool
 
 
 def terminal_facts(terminal: str) -> str | None:
@@ -62,19 +89,32 @@ def _program(path: Any) -> str:
     return re.sub(r"\.(?:exe|[cm]?js)$", "", str(path).replace("\\", "/").lower())
 
 
-def _is_agent(facts: Any) -> bool:
-    """A live terminal whose program reports itself as a known agent and is still the one in front. The report alone is
-    not enough: on Windows hc keeps it after the agent ended and the shell is back."""
-    if not isinstance(facts, dict) or facts.get("state") != "live":
-        return False
-    status, front = facts.get("status"), facts.get("foreground")
-    if not isinstance(status, dict) or not isinstance(front, dict) or status.get("state") not in STATES:
-        return False
-    agent, argv = AGENTS.get(str(status.get("app"))), front.get("argv")
-    if agent is None or not isinstance(argv, list):
-        return False
-    name = _program(front.get("name")).rsplit("/", 1)[-1]
-    if name in ("herdr-core", "hc"):
+@lru_cache(maxsize=32)
+def _facts(terminal: str) -> dict[str, Any] | None:
+    """What hc says about a terminal; None when it says nothing that can be read."""
+    if not _TERMINAL_RE.fullmatch(terminal):
+        return None
+    try:
+        facts = json.loads(terminal_facts(terminal) or "null")
+    except ValueError:
+        return None
+    return facts if isinstance(facts, dict) and facts.get("state") in ("live", "finished") else None
+
+
+def forget() -> None:
+    """Ask hc again: an agent ends between two calls."""
+    _facts.cache_clear()
+
+
+def _front(facts: dict[str, Any]) -> dict[str, Any]:
+    front = facts.get("foreground")
+    return front if isinstance(front, dict) and isinstance(front.get("argv"), list) else {"argv": []}
+
+
+def _in_front(facts: dict[str, Any], agent: re.Pattern[str]) -> bool:
+    argv = _front(facts)["argv"]
+    name = _program(_front(facts).get("name", "")).rsplit("/", 1)[-1]
+    if name in _CLI:
         return argv[1:2] == ["__resume"]  # hc's own helper, there as long as the agent it brought back
     if name in _RUNTIMES:
         script = next((a for a in argv[1:] if not str(a).startswith("-")), "")
@@ -82,24 +122,206 @@ def _is_agent(facts: Any) -> bool:
     return agent.search(name) is not None
 
 
-@lru_cache(maxsize=32)
-def _receives_messages(terminal: str) -> bool:
-    try:
-        return _is_agent(json.loads(terminal_facts(terminal) or "null"))
-    except ValueError:
+def _status(facts: dict[str, Any]) -> dict[str, Any]:
+    status = facts.get("status")
+    return status if isinstance(status, dict) else {}
+
+
+def _is_agent(facts: dict[str, Any]) -> bool:
+    """The program reports itself as a known agent and is still the one in front. The report alone is not enough: on
+    Windows hc keeps it after the agent ended and the shell is back."""
+    agent = AGENTS.get(str(_status(facts).get("app")))
+    return agent is not None and _in_front(facts, agent)
+
+
+def _folder(facts: dict[str, Any]) -> str:
+    """The folder the program in front works in, else the one the terminal was started in; "" when neither is known."""
+    folder = _front(facts).get("cwd") or facts.get("cwd")
+    return folder if isinstance(folder, str) and os.path.isabs(folder) else ""
+
+
+def _receives_messages(terminal: str, root: Path) -> bool:
+    """A live agent of this project that is not waiting for an answer. A folder on another machine says nothing here."""
+    facts = _facts(terminal)
+    if facts is None or "/" in terminal or facts["state"] != "live" or not _is_agent(facts):
         return False
+    return _status(facts).get("state") in STATES and bool(_folder(facts)) and in_repository(_folder(facts), str(root))
 
 
-def forget() -> None:
-    """Ask hc again: an agent ends between two calls."""
-    _receives_messages.cache_clear()
+def _may_be_blocked(terminal: str) -> bool:
+    """The program there waits for an answer, or hc cannot say that it does not. A program that never reports has no
+    dialog hc knows of; a known agent that does not report may have one."""
+    facts = _facts(terminal)
+    if facts is None:
+        return True
+    if facts["state"] != "live":
+        return False
+    records = facts.get("records")
+    states = [r.get("state") for r in (_status(facts), *(records.values() if isinstance(records, dict) else ())) if isinstance(r, dict)]
+    return "blocked" in states or (not _status(facts) and any(_in_front(facts, agent) for agent in AGENTS.values()))
+
+
+def _value(raw: str) -> str:
+    """A word as a POSIX shell passes it on: quotes and escapes taken away, variables and substitutions left as written."""
+    out: list[str] = []
+    i = 0
+    while i < len(raw):
+        c = raw[i]
+        if c == "$" and raw[i + 1 : i + 2] == "'":
+            end = i + 2
+            while end < len(raw) and raw[end] != "'":
+                end += 2 if raw[end] == "\\" else 1
+            body = raw[i + 2 : end]
+            try:
+                out.append(body.encode("latin-1", "backslashreplace").decode("unicode_escape"))
+            except UnicodeDecodeError:
+                out.append(body)
+            i = end + 1
+        elif c == "'":
+            end = raw.find("'", i + 1)
+            end = len(raw) if end < 0 else end
+            out.append(raw[i + 1 : end])
+            i = end + 1
+        elif c == '"':
+            i += 1
+            while i < len(raw) and raw[i] != '"':
+                if raw[i] == "\\" and raw[i + 1 : i + 2] in ('"', "\\", "$", "`", "\n"):
+                    i += 1
+                    if raw[i] == "\n":
+                        i += 1
+                        continue
+                out.append(raw[i])
+                i += 1
+            i += 1
+        elif c == "\\":
+            out.append(raw[i + 1 : i + 2].replace("\n", ""))
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def calls_of(texts: list[str], depth: int = 0) -> list[Call]:
+    """Every `hc send|keys|connect` the command texts start, behind wrappers and other programs too, as in
+    `hc exec hc keys t1 enter`."""
+    out: list[Call] = []
+    for text in texts if depth < 4 else ():
+        if not _HC_RE.search(text) or not any(verb in text for verb in _TYPES):
+            continue
+        found = read(text)
+        for command in found.commands:
+            if program(command.words[0]) not in (*SKIP_FIRST, "git", "gh"):
+                out += _calls_in(command.words, depth)
+        for source in found.code:
+            out += calls_of(code_commands(source), depth + 1)
+    return out
+
+
+def _calls_in(words: list[str], depth: int) -> list[Call]:
+    for k, word in enumerate(words[:-1]):
+        if program(word) not in _CLI:
+            continue
+        values = [_value(w) for w in words[k + 1 :]]
+        verb = next((v for v in values if not v.startswith("-")), "")
+        if verb in ("run", "exec"):  # a command line in one word
+            inner = calls_of([v for v in values if re.search(r"\s", v)], depth + 1)
+            if inner:
+                return inner
+        if verb not in _TYPES or "--help" in values or "-h" in values:
+            continue
+        plain: list[str] = []
+        rest = iter(values[values.index(verb) + 1 :])
+        literal = False
+        for value in rest:
+            if literal or not value.startswith("-") or value == "-":
+                plain.append(value)
+            elif value == "--":
+                literal = True
+            elif value in _VALUE_FLAGS:
+                next(rest, None)
+        return [Call(verb, plain[0] if plain else "", plain[1:], "--force" in values)]
+    return []
+
+
+def code_commands(source: str) -> list[str]:
+    """The command texts with `hc` in code no view could be made of: its strings, its argument lists and the lines that
+    are a command themselves (`!hc ...`, a `%%bash` cell)."""
+    if not _HC_RE.search(source):
+        return []
+
+    def strings(text: str) -> list[str]:
+        return [next((g for g in m.groups() if g is not None), "") for m in _STRING_RE.finditer(text)]
+
+    out = [re.sub(r"\\([\"'`])", r"\1", s) for s in strings(source) if _HC_RE.search(s) and re.search(r"\s", s)]
+    out += [shlex.join(["hc", *strings(m.group(2))]) for m in _ARGV_RE.finditer(source)]
+    return out + [line.lstrip(" \t!") for line in source.splitlines() if re.match(r"\s*!*\s*(?:hc|herdr-core)(?:\.exe)?\s", line, re.I)]
+
+
+def _bang(text: str) -> str:
+    """What an agent runs in its shell of a text it is sent: from the first line that starts with `!` on."""
+    lines = text.splitlines()
+    for k, line in enumerate(lines):
+        start = next((i for i, c in enumerate(line) if unicodedata.category(c)[0] not in "CZ"), len(line))
+        if line[start : start + 1] == "!":
+            return "\n".join([line[start:].lstrip("!"), *(re.sub(r"^\s*!+", "", x) for x in lines[k + 1 :])])
+    return ""
+
+
+def typed(calls: list[Call]) -> list[tuple[str, str, bool]]:
+    """(command text, terminal, always) of every `hc send`: a text that a shell gets runs there (only `if` runs_in_shell
+    says so), and what follows a `!` is run by an agent and changes nothing for a shell (always)."""
+    out: list[tuple[str, str, bool]] = []
+    for call in calls:
+        message = " ".join(call.rest) if call.verb == "send" else ""
+        bang = _bang(message)
+        if bang:
+            out.append((bang, call.terminal, True))
+        if message:
+            out.append((message, call.terminal, False))
+    return out
+
+
+def runs_in_shell(terminal: str) -> bool:
+    """hc says that the terminal is live and no known agent is in front of it."""
+    facts = _facts(terminal)
+    return facts is not None and facts["state"] == "live" and not _is_agent(facts)
+
+
+def folder_of(terminal: str) -> str:
+    """The folder a command typed into the terminal starts in; "" when it is not known or on another machine."""
+    facts = _facts(terminal)
+    return _folder(facts) if facts and "/" not in terminal else ""
+
+
+def same_terminal(one: str, other: str) -> bool:
+    """Two words for one terminal: it has an address and may have a name."""
+    addresses = [(_facts(t) or {}).get("address") for t in (one, other)] if one != other else [""]
+    return None not in addresses and len(set(addresses)) == 1
+
+
+def answers(calls: list[Call], text: str) -> list[Finding]:
+    """The `ask` for keys, or a text sent with --force, that may answer a dialog in another terminal. An agent there may
+    have come to a dialog by the time a later command of text types, so then it counts as waiting."""
+    for k, call in enumerate(calls):
+        if (call.verb == "send" and not call.force) or (call.verb == "keys" and call.rest and all(key.lower() in _STOP_KEYS for key in call.rest)):
+            continue
+        facts = _facts(call.terminal)
+        later = facts is not None and facts["state"] == "live" and bool(_status(facts)) and (k > 0 or _LATER_RE.search(text, 0, text.rfind(call.verb)) is not None)
+        if later or _OTHER_HC_RE.search(text) or _may_be_blocked(call.terminal):
+            return [Finding(
+                "ask", "hc-answers-dialog",
+                f"`hc {call.verb}` types into terminal {call.terminal or '(not named)'}, whose program waits for an answer, may wait by then, or whose status cannot be read: "
+                "it could answer a question another session asks the owner, which only the owner does",
+            )]
+    return []
 
 
 def _is_message(word: str) -> bool:
     """The word is one text that no shell expands or ends early, and nothing in it is a command to the agent. Every line
     counts: a program that did not ask for bracketed paste gets each as an input of its own."""
     if re.fullmatch(r"[A-Za-z0-9][\w.-]*", word, re.A):
-        return True
+        return _RUNS_RE.match(word) is None
     if not plain_quoted(word):
         return False
     inner = word[1:-1]
@@ -170,10 +392,11 @@ def _message_of(raws: list[str]) -> tuple[str, int] | None:
     return (terminal, plain[1]) if _TERMINAL_RE.fullmatch(terminal) and _is_message(raws[plain[1]]) else None
 
 
-def without_agent_messages(text: str) -> str:
-    """text with the message of every `hc send` that a coding agent receives emptied (its line breaks stay, so the lines
-    keep their numbers); text itself when there is none. The line is read from its start up to the first command that
-    could end the agent, change what `hc` means or hide where a text ends; nothing from there on is emptied."""
+def without_agent_messages(text: str, root: Path) -> str:
+    """text with the message of every `hc send` that a coding agent of the project in root receives emptied (its line
+    breaks stay, so the lines keep their numbers); text itself when there is none. The line is read from its start up to
+    the first command that could end the agent, change what `hc` means or hide where a text ends; nothing from there on
+    is emptied, and of several sends to one terminal only the first is: it may have ended the agent."""
     if not _SEND_RE.search(text):
         return text
     commands = _commands(text)
@@ -191,6 +414,7 @@ def without_agent_messages(text: str) -> str:
 
     out: list[str] = []
     done = 0
+    sent: set[str] = set()
     for k, (spans, words) in enumerate(zip(commands, raws)):
         first = re.sub(r"\.exe$", "", words[0].lower())
         if first != "hc":
@@ -206,8 +430,12 @@ def without_agent_messages(text: str) -> str:
         if found is None or not ended(k):
             break
         start, end = spans[found[1]]
-        if UNSURE_RE.search(text[done:start]) or not _receives_messages(found[0]):
+        if UNSURE_RE.search(text[done:start]) or not _receives_messages(found[0], root):
             break
+        address = str((_facts(found[0]) or {}).get("address"))  # a terminal has a name too
+        if address in sent:
+            break
+        sent.add(address)
         out += [text[done:start], "'", "\n" * text.count("\n", start, end), "'"]
         done = end
         if "--wait" in words:  # the agent may have ended when the next command starts
