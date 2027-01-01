@@ -81,16 +81,18 @@ class DecisionTests(UnclearCase):
             "oc --context prod delete deployment web", "oc --as system:admin delete deployment web", "oc --cache-dir x delete deployment web",
             "oc project other && oc delete deployment web", "kubectl config set-context --current --namespace=other; kubectl delete deployment web",
             "HELM_NAMESPACE=other helm uninstall web", "export HELM_NAMESPACE=other; helm uninstall web", "oc login https://x; oc delete deployment web",
+            "kubectl config use prod; kubectl delete deployment web", "kubectl config set contexts.dev.namespace other; kubectl delete deployment web",
+            "gcloud container clusters get-credentials prod && kubectl delete deployment web", "source ./prod.env; oc delete deployment web", ". ./prod.env; oc delete deployment web",
+            "ssh prod-bastion oc delete deployment web",
         )
+        self.assert_judged("kubectl config view; kubectl delete deployment web", "export KUBECONFIG=~/.kube/demo; oc delete deployment web")
 
-    def test_kinds_and_manifests_the_reviewer_does_not_know_stay_with_the_owner(self) -> None:
-        for name, text in (("ok.yaml", "kind: Deployment\n"), ("m.yaml", "kind: Deployment\nmetadata:\n  namespace: other\n"), ("n.yaml", "kind: Namespace\n"), ("c.yaml", "kind: MachineConfig\n")):
-            (self.root / name).write_text(text, encoding="utf-8")
-        self.assert_judged("oc apply -f ok.yaml", "oc -n $NS apply -f ok.yaml")
+    def test_manifests_and_kinds_the_reviewer_does_not_know_stay_with_the_owner(self) -> None:
+        (self.root / "m.yaml").write_text("kind: Deployment\n", encoding="utf-8")
         self.assert_asks(
-            "oc apply -f m.yaml", "oc apply -f n.yaml", "oc apply -f c.yaml", "oc apply -f missing.yaml", "oc apply -f https://example.com/x.yaml",
-            "cat <<'X' | oc apply -f -\nkind: Deployment\nX", "cat > ok.yaml <<'X'\nkind: Namespace\nX\noc apply -f ok.yaml", "sed -i s/a/b/ ok.yaml; oc apply -f ./ok.yaml",
-            "oc delete machineconfig 99-worker", "oc patch oauth cluster -p x", "oc delete user alice",
+            "oc apply -f m.yaml", "oc -n $NS apply -f m.yaml", "oc apply -k .", "oc delete --filename=m.yaml", "cat m.yaml | oc apply -f -",
+            "oc delete machineconfig 99-worker", "oc patch oauth cluster -p x", "oc delete user alice", "oc patch ingress.config.openshift.io cluster --type=merge -p x",
+            "oc patch build.config.openshift.io/cluster --type=merge -p x", "oc delete pod/a,node/b", "oc delete pod,node x",
         )
 
     def test_a_name_counts_as_a_test_name_only_when_all_of_it_is_in_the_text(self) -> None:
@@ -104,6 +106,11 @@ class DecisionTests(UnclearCase):
         )
         self.assert_asks('db.run("DROP DATABASE drill-" + name)', 'db.run(f"DROP DATABASE drill-{name}")', 'db.run("DROP DATABASE " + name)', tool="eval")
         self.assert_asks('db.run("DROP SCHEMA x_sim" ", orders")', 'db.run("DROP SCHEMA x_sim" + rest)', 'sql = "DROP SCHEMA x_sim"\nsql += ", orders"\ndb.run(sql)', 'db.run(f"DROP SCHEMA x_sim{r}")', tool="eval")
+        self.assert_asks(
+            'sql = ("DROP SCHEMA x_sim")\nsql += ", orders"', 'db.run(("DROP SCHEMA x_sim").replace("x_sim", "orders"))', 'db.run(str("DROP SCHEMA x_sim") + ", orders")',
+            'subprocess.run(["oc", "-n", "demo-app", "delete", "pvc", "drill-a"] + ["data"])', tool="eval",
+        )
+        self.assert_asks("python - <<'X'\nimport subprocess\nsubprocess.run(['oc', '-n', 'demo-app', 'delete', 'pvc', 'drill-a'] + ['data'])\nX")
         self.assert_judged('db.run("DROP SCHEMA IF EXISTS x_sim CASCADE;")', tool="eval")
 
     def test_the_judge_is_told_what_is_a_test_object(self) -> None:

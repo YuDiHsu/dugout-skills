@@ -24,13 +24,14 @@ UNNAMED = frozenset(("k8s-foreign-write", "k8s-pod-access", "k8s-secret-foreign"
 # something in the call chooses the namespace or the cluster for the commands behind it, or quotes a word with `$'...'`,
 # which reads like a variable
 CHOOSES_NAMESPACE = re.compile(
-    r"\b(?:oc|kubectl)\b[^\n;|&]*?\s(?:(?:new-)?project\s+[^\s;|&]|login\b|(?:set|use)-context\b)|\bkube(?:ns|ctx)\b|\bHELM_(?:NAMESPACE|KUBE\w+)\b|(?:^|[\s=])\$[\"']", re.I
+    r"\b(?:oc|kubectl)\b[^\n;|&]*?\s(?:(?:new-)?project\s+[^\s;|&]|login\b|config\s+(?!view\b|get-|current-context\b))|\bkube(?:ns|ctx)\b|\bHELM_(?:NAMESPACE|KUBE\w+)\b"
+    r"|\bget-credentials\b|\bupdate-kubeconfig\b|\bssh\b|(?:^|[\s;&|(])(?:source|\.|eval)\s|(?:^|[\s=])\$[\"']", re.I
 )
 _NAME = r"(?:\w+(?:-\w+)*|\\?\"\w+(?:-\w+)*\\?\")"
 _DROP = rf"{SQL_ASK.pattern}\s+(?:IF\s+EXISTS\s+)?({_NAME}(?:\s*,\s*{_NAME})*)(?:\s+(?:CASCADE|RESTRICT))?\s*;?\s*"
-# the statement is the whole word behind `-c`, or the whole argument of a call: nothing can add a name to it
+# the statement is the whole word behind `-c`, or the whole argument of a call that runs it: nothing can add a name to it
 SHELL_DROP = re.compile(rf"\s-[A-Za-z]*c\s+([\"']){_DROP}\1(?=[\s;|&)]|$)", re.I)
-CODE_DROP = re.compile(rf"\(\s*([\"']){_DROP}\1\s*\)", re.I)
+CODE_DROP = re.compile(rf"\b(?:execute|run|query|sql)\(\s*([\"']){_DROP}\1\s*\)", re.I)
 
 
 def dropped(tool: str, text: str) -> tuple[str, ...]:
@@ -43,7 +44,10 @@ def dropped(tool: str, text: str) -> tuple[str, ...]:
 
 def test_names(f: Finding, ad: dict[str, Any], tool: str, text: str) -> tuple[str, ...]:
     """The names of what this finding deletes, when all of them are names of test objects by the adapter's list."""
-    names = f.names if f.rule == "k8s-volume-delete" and "`" not in text else dropped(tool, text) if f.rule == "sql-drop-database" else ()
+    if f.rule == "sql-drop-database":
+        names = dropped(tool, text)
+    else:  # in code, and in a here-document, a list of words can go on elsewhere
+        names = f.names if tool == "bash" and not re.search(r"`|<<|\[\s*[\"']", text) else ()
     patterns = [p.lower() for p in (ad["judge_unclear"] or {}).get("test_names", ())]
     return names if all(any(fnmatch.fnmatchcase(n.lower(), p) for p in patterns) for n in names) else ()
 
@@ -63,7 +67,5 @@ def judge_may_decide(f: Finding, ad: dict[str, Any], tool: str, text: str) -> bo
     if ad["judge_unclear"] is None:
         return False
     if f.rule in UNNAMED:
-        if f.inside is None or CHOOSES_NAMESPACE.search(text) or any(text.count(re.split(r"[\\/]", n)[-1]) != 1 for n in f.names):
-            return False  # `names`: the manifests, which must not be written by the same call
-        return all(i.decision == "judge" or (i.decision == "ask" and judge_may_decide(i, ad, tool, text)) for i in f.inside)
+        return f.inside is not None and not CHOOSES_NAMESPACE.search(text) and all(i.decision == "judge" or (i.decision == "ask" and judge_may_decide(i, ad, tool, text)) for i in f.inside)
     return f.rule in PLAIN or bool(test_names(f, ad, tool, text))
