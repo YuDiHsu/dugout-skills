@@ -61,6 +61,8 @@ Also rename a test whose name says the opposite of its body ("nothing is enforce
 - The same body in several test files over different tables: one parametrized test over the shared registry covers them and any item added later.
 Check by name and by body before deleting; keep the one that fails with the clearer message.
 
+Finding them: two tests with similar names or the same call of the code are candidates, not proof. Break the code they check, one break at a time (negate the condition, drop the write, return the old value), run both and note which fails. Tests that fail for the same breaks check the same thing; a test with one break of its own stays. Put the code back after each break.
+
 ## 5. Prose pinned as a document (DOC-TEXT)
 A docs-consistency check is worth keeping when it guards a rule (every alert has a runbook; every link resolves; a number appears once). It is not when it pins words.
 
@@ -79,6 +81,9 @@ The test runs the code and checks almost nothing.
 | `assert (cond, "message")` | a non-empty tuple is always true, and the parenthesised form is still a tuple (PEP 679 would have changed that and was rejected) | `assert cond, "message"` |
 
 A test without an assert is acceptable as the accepting half of a refuse/accept pair (`with pytest.raises(...)` for the invalid input, a bare call for the valid one): it passes by not raising, and the neighbour proves the refusal. Say so in the name, the docstring or a comment (`..._does_not_raise`, `..._is_accepted`, "should not crash"); the audit then leaves it alone, as it does when a `raises` block in the same file calls the same function. Also check for an assert that is always weaker than its name: `assert len(items) > 0` after a filter that should keep exactly three.
+
+## A test with an end
+A test that compares a new program with the one it replaces proves the move once. After the old program is gone it checks nothing, or keeps dead code alive. Write the end into the file when you write the test: what it compares, and the event after which it is deleted ("delete when the release that removes the old importer is accepted"). Delete it, the old program and its fixtures in the same change, after moving any expected result that still matters into an ordinary test.
 
 ## Keeping a change detector knowingly
 A change detector (a test that fails when the code is edited, not when behaviour breaks) stays only when all of these hold: the property matters to a consumer or an operator, no behavioural handle exists at a cost you accept (no database in the test environment, the engine runs only in a cluster), and the failure message tells the next person what to do. Typical reasons: a security setting must stay set and only the manifest can show it; a decision record fixes a number and an intended change edits both on purpose.

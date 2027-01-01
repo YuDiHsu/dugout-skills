@@ -27,7 +27,7 @@ Needs from the adapter (template: `assets/adapter-template.md`): the map and sto
 
 ## The layers
 - By cost: a commit runs only the fast checks (hooks: lint, format, types, secrets, syntax, the map check; seconds); a push runs the tests the selector picks; the full suite runs where the project chose, below. The selector is never the only gate; a failure it found that selection skipped is a recorder, map or test defect to fix, not a reason to run more once.
-- Slow tests are named: with the map key `slow_test_seconds`, a recorded run ends by naming its tests over the limit, new ones first (a notice, never a failure).
+- Slow tests are named: with the map key `slow_test_seconds`, a recorded run ends by naming its tests over the limit, new ones first (a notice, never a failure). How to shorten one and keep its check: [references/pytest-and-other-tools.md](references/pytest-and-other-tools.md), A slow test made faster.
   Give them smaller data, fewer seeds per run or one shared prepared table; a busy machine inflates the numbers.
 - The selected set is the floor, not the ceiling: run more when a change is cross-cutting, while debugging and before reporting a risky change done. `select_tests.py --explain` says why each file was picked.
 - Where the full run happens is one choice per project, never none:

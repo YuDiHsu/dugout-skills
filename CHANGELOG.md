@@ -4,6 +4,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- checking-test-value: how to find two tests that check the same thing (break the code on purpose and compare which fail), and a written end for a test that compares a new program with the one it replaces.
+- writing-selectable-tests: how to make a slow test faster and prove that it still checks the same.
+
 ### Changed
 - Nine skill descriptions no longer say how the skill works inside (PRINCIPLES §3.3); the situations that activate them are unchanged, and the trigger evaluation is as good as before.
 
