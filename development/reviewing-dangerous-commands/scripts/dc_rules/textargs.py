@@ -213,7 +213,10 @@ def without_text_arguments(text: str) -> str:
         return text
     commands = _commands(text)
     raws = [[text[a:b] for a, b in spans] for spans, _ in commands]
-    unsure = UNSURE_RE.search(_masked(text, commands))
+    masked = _masked(text, commands)
+    if re.search(r"[<>]\(|>\|", masked):
+        return text
+    unsure = UNSURE_RE.search(masked)
     sure = unsure.start() if unsure else len(text)  # up to here a quoted text starts and ends where shell_words says
 
     def seen_through(k: int) -> bool:
@@ -236,7 +239,7 @@ def without_text_arguments(text: str) -> str:
         if found and spans[found[-1]][0] <= sure and seen_through(k):
             empty += [spans[f] for f in found]
         sets_a_name = words[0] == "printf" and re.match(r"[\"']?-", " ".join(words[1:2]))
-        if found is None and (sets_a_name or words[0].removesuffix(".exe") not in _BEFORE):
+        if found is None and (sets_a_name or not _writes_nothing(words) or words[0].removesuffix(".exe") not in _BEFORE):
             break  # from here on the shell may read a name in another way
     out: list[str] = []
     done = 0

@@ -125,6 +125,12 @@ class ReadTests(Case):
         ), "k8s-secret-values")
         self.verdicts("ask", ("oc -n other get secret x -o jsonpath='{.type}'",), "k8s-secret-foreign")
 
+    def test_an_output_named_twice_shows_the_secret(self) -> None:
+        get = "oc get secret x -n demo-app -o jsonpath='{.metadata.name}' "
+        self.verdicts("ask", (
+            get + "'-o' yaml", get + "\"--output=yaml\"", get + "'--template={{.data}}'", get + "\\-o yaml", get + "-o yaml", "oc --unknown get secret x -n demo-app -o yaml", "oc --unknown get cm,secrets -n demo-app -o yaml",
+        ), "k8s-secret-values")
+
     def test_a_variable_with_one_value(self) -> None:
         self.verdicts("allow", ('n="-n demo-app"; oc $n get cluster; for p in 1 2; do oc $n get pod pg-$p; done', 'export KUBECONFIG=~/.kube/x\nn="-n demo-app"\noc ${n} get pods -o jsonpath=\'{"\\n"}\''))
         self.verdicts("judge", ('n="-n demo-app"; oc $n delete pod x', "NS=demo-app; oc -n $NS delete pod x", "NS=demo-app && oc --namespace=${NS} delete pod x"), "k8s-owned-write")
@@ -134,6 +140,19 @@ class ReadTests(Case):
             '(n="-n demo-app"); oc $n delete pod x', 'n="-n demo-app" & oc $n delete pod x', 'n="-n demo-app"; . ./x.sh; oc $n delete pod x', 'n="-n demo-app"; eval "$x"; oc $n delete pod x', 'n="-n demo-app"; unset n; oc $n delete pod x',
             'n="-n demo-app"; printf -vn "%s" "-n other"; oc $n delete pod x', 'n="-n demo-app"; declare -n r=n; r=x; oc $n delete pod x', 'n="-n $X"; oc $n delete pod x', "NS=demo-app; oc -n $NSX delete pod x", 'OC="oc -n other"; $OC delete pod x',
         ))
+
+    def test_a_variable_that_is_not_read_here_keeps_its_name(self) -> None:
+        """In single quotes, behind a backslash, in another shell or after a comment sign, $d is not the value."""
+        delete = "d=--dry-run=client; oc delete ns other "
+        self.verdicts("allow", (delete + "$d", delete + "\"$d\""))
+        self.verdicts("ask", (
+            delete + "'$d'", delete + "\\$d", delete + "\"\\$d\"", delete + "# $d", "d=--dry-run=client; bash -c 'oc delete ns other $d'", "d=--dry-run=client\nbash <<'EOF'\noc delete ns other $d\nEOF",
+            "UID=--dry-run=client; oc delete ns other $UID", "echo \\\nd=--dry-run=client; oc delete ns other $d", "v=get; oc '$v' delete ns other",
+        ))
+
+    def test_a_function_that_does_more_than_call_the_program(self) -> None:
+        self.verdicts("allow", ('oc() { command oc "$@"; }; oc get pods -n demo-app',))
+        self.verdicts("ask", ('oc() { command oc "$@" | sh; }; oc get cm x -n demo-app', 'oc() { command oc "$@" -n other; }; oc delete pod x -n demo-app'))
 
     def test_do_is_not_the_tool(self) -> None:
         self.verdicts("allow", ("for d in a b; do devbox purge --all $d; done", "if x; then devbox purge --all; fi", "while ! devbox purge --all; do sleep 1; done"))
@@ -176,7 +195,18 @@ class DeletedPathTests(Case):
             self.verdicts("ask", (f"cd /srv || cd {folder}; rm -rf x", f"false && cd {folder}; rm -rf data/raw", f"(cd {folder}); rm -rf data/raw"))
         self.verdicts("ask", ("cd /tmp; rm -rf ../etc", "cd /tmp; rm -rf /srv/x", "cd /tmpx; rm -rf y", "cd /tmp/..; rm -rf y", "false || cd /srv; rm -rf /srv/x"), "fs-outside")
 
+    def test_a_cd_that_may_not_hold(self) -> None:
+        for call in (
+            "cd /tmp/a; rm -rf build", "cd /tmp/a\nrm -rf *", "cd /tmp/a && ls; rm -rf build", "if false; then\ncd /tmp\nfi\nrm -rf build", "f() {\ncd /tmp\n}\nrm -rf build",
+            "cd /tmp; { cd /srv; }; rm -rf x", "cd /tmp; command cd /srv; rm -rf x", "cd /tmp; eval cd /srv; rm -rf x", "cd /tmp; . ./env.sh; rm -rf x", "cd /tmp \\\n| cat; rm -rf data/raw",
+        ):
+            with self.subTest(call=call):
+                self.assertNotEqual(classify(call)["decision"], "allow")
+        self.verdicts("allow", ("cd /tmp/a && rm -rf build", "cd /tmp/a || exit 1; rm -rf build"))
+
     def test_quoted_temp_variable_joined_to_a_path(self) -> None:
+        self.verdicts("ask", ('rm -rf "$TEMP"/x/../../y', 'rm -rf "$TEMP"/.omp', 'TEMP=/srv; rm -rf "$TEMP"/x'), "fs-outside")
+        self.verdicts("block", ('rm -rf "$TMPDIR"/..',), "fs-root")
         self.verdicts("judge", ('rm -rf "$TEMP"/select-tests-*', 'rm -rf "${TMPDIR}"/x'), "fs-variable")
         self.assertEqual(classify('rm -rf "$TEMP"/select-tests-*')["objects"], ["$TEMP/select-tests-*"])
         self.verdicts("block", ('rm -rf "$TEMP"/', 'rm -rf "$TEMP"/*', 'rm -rf "$X"/*'), "fs-root")
@@ -188,6 +218,21 @@ class DeletedPathTests(Case):
         self.verdicts("allow", (f"rm -rf /{temp[0].lower()}{temp[2:]}/evalan",))
         self.verdicts("ask", (f"rm -rf /{temp[0].lower()}{temp[2:]}/../x", "rm -rf /c/Windows/x", "rm -rf /q/x", "del /f /s x"), "fs-outside")
         self.verdicts("block", ("rm -rf /c/", "rm -rf /c/*"), "fs-root")
+
+
+class PlainReadingTests(Case):
+    def test_a_continued_line_is_one_command(self) -> None:
+        self.verdicts("block", ("git push \\\n  --force origin main", "git push \\\r\n  --force origin main"))
+        self.verdicts("ask", ("rm \\\n  -rf /srv/x", "oc delete \\\n  pod x \\\n  -n other", "deploy.sh \\\n  --env prod"))
+        self.verdicts("allow", ("oc get pods \\\n  -n demo-app",))
+        self.assertRegex("deploy.sh \\\n  --env prod", dc.prefilter_pattern(AD))  # a harness sends it to the classifier
+
+    def test_a_comment_changes_no_command(self) -> None:
+        self.verdicts("ask", ("oc delete ns other # --dry-run=client", "oc get secret x -n demo-app -o yaml # -o name", "# a \\\nrm -rf /srv/x"))
+        self.verdicts("allow", ("ls # rm -rf /srv/x", "echo 'a # b'; ls"))
+
+    def test_a_clobbering_redirection_is_no_pipe(self) -> None:
+        self.verdicts("ask", ("rm >| grep -rf /srv/x", "oc >| grep delete ns other", f"awk >| grep 'BEGIN{{system(\"{T}\")}}'"))
 
 
 class NothingThereTests(unittest.TestCase):

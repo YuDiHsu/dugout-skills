@@ -106,6 +106,7 @@ class KubeArgs:
         self.all_ns = False
         self.files: list[str] = []
         self.output: str | None = None
+        self.outputs: list[str] = []  # every one that is named: which one counts depends on the quotes
         self.template = False
         self.dry_run = False
         self.local = False
@@ -133,6 +134,7 @@ def parse_kube(args: list[str]) -> KubeArgs:
                 a.ns, a.grouped = value, True
             else:
                 a.output = value
+                a.outputs.append(value or "")
             i += 1 if grouped.group(3) else 2
             continue
         if REDIRECT_RE.match(t):
@@ -150,8 +152,10 @@ def parse_kube(args: list[str]) -> KubeArgs:
             a.files += [x for x in v.split(",") if x]
         elif name in ("-o", "--output"):
             a.output, i = (val, i + 1) if eq else (nxt, i + 2)
+            a.outputs.append(a.output or "")
         elif re.fullmatch(r"-o\S+", t):
             a.output, i = t[2:], i + 1
+            a.outputs.append(a.output)
         elif name == "--raw":
             a.raw, i = (val, i + 1) if eq else (nxt or "", i + 2)
         elif name == "--template":
@@ -345,6 +349,8 @@ def _kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose:
     a.ns = assumed or a.ns
     if a.dry_run or not a.pos:  # --dry-run, =client, =server: nothing changes
         return []
+    if a.sure == 0 and a.pos[0] in KUBE_READ and any(canon_kind(k) == "secret" for w in a.pos[1:] for k in re.split(r"[,/]", w)):
+        return [Finding("ask", "k8s-secret-values", f"{cli} {a.pos[0]} of a Secret behind a flag the reviewer does not know", "secret")]
     while a.sure == 0 and a.pos[0] in KUBE_READ and a.pos[1:]:
         a.pos = a.pos[1:]  # an unknown flag may take this word as its value: the next one may be the verb
     verb, rest = a.pos[0], a.pos[1:]
@@ -387,8 +393,8 @@ def _kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose:
 
     if read:
         if verb in ("get", "list", "describe") and "secret" in kinds:
-            values = verb != "describe" and (a.template or bool(a.output and SECRET_VALUE_OUTPUT.match(a.output)))
-            if values and not _prints_no_value(written):
+            values = verb != "describe" and (a.template or any(SECRET_VALUE_OUTPUT.match(o) for o in a.outputs))
+            if values and (len(a.outputs) != 1 or a.template or not _prints_no_value(written)):
                 return [Finding("ask", "k8s-secret-values", f"{label} prints Secret values", where)]
             if not owned:
                 return [Finding("ask", "k8s-secret-foreign", f"{label} reads Secrets outside the owned namespaces ({where})", where)]

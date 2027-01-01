@@ -117,18 +117,18 @@ def hides_dots(word: str) -> bool:
     return "{" in seen and "}" in seen and ("." in text or re.search(r"\{[^}]*/", seen) is not None)
 
 
-def path_finding(p: str, ad: dict[str, Any], root: Path, cwd: str | None, label: str, links: bool = False) -> Finding | None:
+def path_finding(p: str, ad: dict[str, Any], root: Path, cwd: str | None, label: str, links: bool = False, sure: bool = True) -> Finding | None:
     """The rules for deleting p, read as written and with `.`, `..` and doubled slashes resolved; the stricter answer
     holds, so resolving never lowers one. `cwd` is the folder relative paths are read from (the project root until a cd
     moves it); None is unknown. `links`: the call makes a link, so a `..` after a name may lead elsewhere and the path
-    is judged at least."""
+    is judged at least. `sure`: surely_moved(the call)."""
     as_written = p.replace("\\", "/")
-    found = _rules_of(as_written, False, p, p, ad, root, cwd, label)
+    found = _rules_of(as_written, False, p, p, ad, root, cwd, label, sure)
     norm, above_home = normalised(p)
     if above_home or norm != as_written:
         # `..` names another path than the text does: the finding and its object say which
         shown = f"{p}, that is {norm}" if ".." in as_written.split("/") else p
-        read = _rules_of(norm, above_home, p, shown, ad, root, cwd, label)
+        read = _rules_of(norm, above_home, p, shown, ad, root, cwd, label, sure)
         if read and (found is None or RANK[read.decision] >= RANK[found.decision]):
             found = read
     past = _past_a_name(p)
@@ -141,7 +141,7 @@ def path_finding(p: str, ad: dict[str, Any], root: Path, cwd: str | None, label:
     return found
 
 
-def _rules_of(norm: str, above_home: bool, name: str, shown: str, ad: dict[str, Any], root: Path, cwd: str | None, label: str) -> Finding | None:
+def _rules_of(norm: str, above_home: bool, name: str, shown: str, ad: dict[str, Any], root: Path, cwd: str | None, label: str, sure: bool) -> Finding | None:
     """The rules for one reading `norm` of a path; `name` is what a finding's object calls it, `shown` its reason."""
     low = norm.lower().rstrip("/") or "/"
     if above_home or low in ("/", "/*") or HOME_RE.fullmatch(low) or re.fullmatch(r"[a-z]:(?:/\*)?", low):
@@ -156,7 +156,8 @@ def _rules_of(norm: str, above_home: bool, name: str, shown: str, ad: dict[str, 
         return Finding("judge", "fs-after-cd", f"{label} of {shown} after changing folder", name)
     folder = cwd or str(root)  # only a relative path reads it, and that case has a known folder
     full = os.path.normpath(norm if absolute else os.path.join(folder, norm))
-    if not _inside(full, str(root)) and _in_temp(norm, full):
+    followed = absolute or sure or not re.match(r"/tmp(?:/|$)", Path(folder).as_posix())
+    if followed and not _inside(full, str(root)) and _in_temp(norm, full):
         return None
     place, found = _placed(full, name, shown, ad, root, label)
     real = resolved(full)
@@ -242,7 +243,7 @@ def _is_gone(p: str, cwd: str | None) -> bool:
     return cwd is not None and known and same(resolved(cwd), cwd) and nothing_there(os.path.normpath(os.path.join(cwd, norm)))
 
 
-def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None, links: bool = False, hidden: str | None = None, literal: bool = False) -> list[Finding]:
+def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None, links: bool = False, hidden: str | None = None, literal: bool = False, sure: bool = True) -> list[Finding]:
     """`hidden` is a word of the command that hides_dots says the path rules cannot read: such a delete is judged at least.
     `literal`: every word means what it says and nothing in the call can fill a folder first, so a delete outside the
     project passes when nothing is there."""
@@ -283,7 +284,7 @@ def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None, links: 
             drive = GIT_BASH_DRIVE_RE.match(p) if os.name == "nt" and p[2:3] == "/" else None
             if drive:  # Git Bash `/c/x` is `C:/x`; `/f` alone is a switch of `del`
                 p = f"{drive.group(1).upper()}:/{p[3:]}"
-            f = path_finding(p, ad, root, cwd, label, links)
+            f = path_finding(p, ad, root, cwd, label, links, sure)
             if f:
                 out.append(f)
                 if f.rule == "fs-outside":

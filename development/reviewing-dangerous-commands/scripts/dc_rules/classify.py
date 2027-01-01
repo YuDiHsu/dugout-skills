@@ -30,8 +30,8 @@ from .kube import helm, kube
 from .log import redact
 from .pyview import python_view
 from .shell import (
-    ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, Folders, KEYWORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _heredocs, literal_variables, own_cli_text, plain_quoted, runs_texts, shell_words,
-    split_operators, split_segments, texts_of, tokenize, tool_word, until_operator, with_values,
+    ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, Folders, KEYWORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _heredocs, literal_variables, own_cli_text, plain_quoted, plainly, runs_texts, shell_words,
+    split_operators, split_segments, surely_moved, texts_of, tokenize, tool_word, until_operator, with_values,
 )
 from .textargs import is_literal, makes_nothing, without_text_arguments
 from .unclear import judge_may_decide, reading
@@ -98,19 +98,21 @@ LOAD_RE = re.compile(r"\s*%load\s+(.+?)\s*")
 # `oc() { command oc "$@"; }`: the name still means the program
 SAME_COMMAND_RE = re.compile(r"(kubectl|oc|helm)\s*\(\)\s*\{\s*command\s+\1(?:\.exe)?\s+\"\$@\"")
 RM_RE = re.compile(r"\brm\s")
-TEMP_FOLDER_RE = re.compile(r"(?<!\S)\"(\$TEMP|\$TMP|\$TMPDIR|\$\{TEMP\}|\$\{TMP\}|\$\{TMPDIR\})\"(?=/[^\s/*])")
+TEMP_FOLDER_RE = re.compile(r"(?<!\S)\"(\$TEMP|\$TMP|\$TMPDIR|\$\{TEMP\}|\$\{TMP\}|\$\{TMPDIR\})\"(?=/(?!\S*\.\.)[^\s/*.])")
+TEMP_SET_RE = re.compile(r"\b(?:TEMP|TMP|TMPDIR)=")
 
 
-def _deletes(words: list[str], ad: dict[str, Any], root: Path, folders: Folders, links: bool, written: str, alone: bool = False) -> list[Finding]:
+def _deletes(words: list[str], ad: dict[str, Any], root: Path, folders: Folders, links: bool, written: str, alone: bool = False, sure: bool = True) -> list[Finding]:
     """fs() for a command `written` so, in the folder the shell is in. Outside the project, where a temp folder passes, it
-    must be there for certain: else the stricter answer of the folders it may be in. `alone`: makes_nothing(the call)."""
+    must be there for certain: else the stricter answer of the folders it may be in. `alone`: makes_nothing(the call),
+    `sure`: surely_moved(the call)."""
     raws = [written[a:b] for a, b, operator in shell_words(written) if not operator]
     hidden = next((w for w in raws if not w.startswith("-") and hides_dots(w)), None)
     others = folders.others()
     alone = alone and not others and is_literal(QUIET_TAIL_RE.sub("", written))
-    found = fs(words, ad, root, folders.now, links, hidden, alone)
+    found = fs(words, ad, root, folders.now, links, hidden, alone, sure)
     for folder in others if folders.now and not inside(folders.now, str(root)) else ():
-        other = fs(words, ad, root, folder, links, hidden)
+        other = fs(words, ad, root, folder, links, hidden, sure=sure)
         if max((RANK[f.decision] for f in other), default=0) > max((RANK[f.decision] for f in found), default=0):
             found = other
     return found
@@ -131,6 +133,8 @@ def _scan(
     known: dict[str, list[str]] = {}  # the variables of `values` set so far
     cd_unseen = False  # a cd the tracking missed (`{ cd x; ...}`, `bash -c "cd x && ..."`): git then runs in an unknown folder
     git_env = False  # GIT_DIR or GIT_WORK_TREE was set on this line: git then works on a repository we cannot name
+    sure = surely_moved(text)
+    temp_set = TEMP_SET_RE.search(text) is not None
     runs: bool | None = None  # something here may run a text it holds; read once, when a text names helm, oc or kubectl
     moved: set[str] = set()  # branch names an earlier command of this line renamed, copied or moved
     for seg, operator in split_operators(text) if split else ([(text.strip(), "")] if text.strip() else []):
@@ -138,7 +142,7 @@ def _scan(
         folders.enter(seg)
         ended = (operator, False)
         toks0 = tokenize(seg)
-        if not toks0 or SAME_COMMAND_RE.fullmatch(seg):
+        if not toks0 or (operator == ";" and SAME_COMMAND_RE.fullmatch(seg)):
             continue
         first = base(toks0[0])
         if first == "popd":
@@ -187,10 +191,10 @@ def _scan(
                             runs = runs_texts(tool, text) if runs is None else runs
                             if not runs:
                                 continue
-                        words = tokenize(QUIET_TAIL_RE.sub("", TEMP_FOLDER_RE.sub(r"\1", part)))
+                        words = tokenize(QUIET_TAIL_RE.sub("", part if temp_set else TEMP_FOLDER_RE.sub(r"\1", part)))
                         while words and words[0] in KEYWORDS:
                             words = words[1:]
-                        deletes += _deletes(words, ad, root, there, links, part, alone and s is seg)
+                        deletes += _deletes(words, ad, root, there, links, part, alone and s is seg, sure)
                     if s is seg and known:
                         ptoks = with_values(ptoks, known)
                     for i in range(len(ptoks)):
@@ -208,7 +212,7 @@ def _scan(
                         if tool_word(gtoks, i) == "git":
                             seg_findings += git(until_operator(gtoks[i + 1 :]), ad, repo, moved)
                 if s is seg and tool == "eval":
-                    deletes += _deletes(toks, ad, root, folders, links, s)
+                    deletes += _deletes(toks, ad, root, folders, links, s, sure=sure)
                 seg_findings += deletes
                 seg_findings += sql(s, code, ad)
                 seg_findings += storage(s, toks, ad)
@@ -266,11 +270,14 @@ def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str 
         elsewhere = _elsewhere(["\n".join(view[0]), *code_commands("\n".join(view[1]))], ad, root, depth)
         return _scan_view(view, ad, root, links, start) + elsewhere, "\n".join([*view[0], *view[1]])
     kept, bodies = _heredocs(text)
-    findings = _scan(
-        "bash", kept, ad, root, links=links, start=start, values={} if other_shell else literal_variables(kept),
-        alone=not other_shell and not bodies and RM_RE.search(kept) is not None and makes_nothing(kept),
-    ) + _elsewhere([text], ad, root, depth)
-    reviewed = [kept]
+    findings = _elsewhere([text], ad, root, depth)
+    reviewed = list(dict.fromkeys((kept, plainly(kept))))
+    for read in reviewed:
+        found = _scan(
+            "bash", read, ad, root, links=links, start=start, values={} if other_shell else literal_variables(read),
+            alone=not other_shell and not bodies and RM_RE.search(read) is not None and makes_nothing(read),
+        )
+        findings += [f for f in found if f not in findings]
     for body, view in bodies:  # `python - <<EOF`, `psql <<EOF`: the body is code
         if view is None:
             findings += _scan("eval", body, ad, root, links=links, start=start)

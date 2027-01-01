@@ -21,6 +21,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Security
 - reviewing-dangerous-commands: a recursive delete that was not the first command of `bash -c`, `wsl` or `ssh` text, or stood in a loop, was allowed or only judged; it is reviewed like any other. So is one after a `cd` that ran in a subshell or may not have run.
+- reviewing-dangerous-commands: a command continued on the next line with `\` (`git push \` and then `--force`), one with a flag that stands only in a comment (`# --dry-run`), and one with `>|` could pass; the call is now also read the way bash reads it, and the stricter answer counts.
 - reviewing-dangerous-commands: an option the reviewer does not know can no longer hide the verb of `oc` or `kubectl`.
 - reviewing-dangerous-commands: kubectl, oc and helm commands that passed or went to the judge because of how they are written now ask the owner: the value of grouped short flags (`get secret db -wo yaml`, `exec -itn other`, `helm -nother`), more objects behind `--`, and `--raw` paths of Secrets or of writes.
 

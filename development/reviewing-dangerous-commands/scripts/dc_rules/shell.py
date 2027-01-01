@@ -435,6 +435,51 @@ def _cd_folder(target: str | None, cwd: str | None) -> str | None:
     return None if cwd is None else os.path.normpath(os.path.join(cwd, norm))
 
 
+# constructs that may change the folder, or skip a cd, in a way Folders does not follow
+_UNSEEN_CD_RE = re.compile(
+    r"(?<![\w./-])(?:if|then|else|for|while|until|case|function|command|builtin|eval|source|exec|trap|alias)(?![\w./-])|(?:^|[;&|(\n])\s*[.!{]\s|\(\)"
+)
+_TMP_CD_RE = re.compile(r"(?<![\w./\\-])(?:cd|pushd)\s+[\"']?/tmp/+[^\s\"';&|]+[\"']?")
+_OR_ELSE_RE = re.compile(r"\s*\|\|\s*(?:exit|return|cd\s+/tmp(?![\w/.-]))")
+_DELETE_WORD_RE = re.compile(r"(?<![\w.-])(?:rm|rmdir|find)(?![\w.-])")
+
+
+def surely_moved(text: str) -> bool:
+    """A delete behind `cd /tmp...` in text runs there: nothing in the text hides another cd, and one to a folder that may be
+    missing leads to the delete through `&&` only, or ends the call when it fails."""
+    if _UNSEEN_CD_RE.search(text):
+        return False
+    last = max((m.start() for m in _DELETE_WORD_RE.finditer(text)), default=0)
+    return all(_OR_ELSE_RE.match(text, m.end()) or not re.search(r"[;\n|]", text[m.end() : last]) for m in _TMP_CD_RE.finditer(text))
+
+
+def plainly(text: str) -> str:
+    """text as bash reads it where that differs from its look: continued lines joined, comments left out, `>|` written `>`
+    and `\\-x` written `-x`. It is read in addition to text, so a mistake here never lets anything pass."""
+    if not re.search(r"\\\r?\n|#|>\||\\-", text):
+        return text
+    text = re.sub(r"\\\r?\n", "", text)
+    out: list[str] = []
+    quote = ""
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        starts = not quote and (i == 0 or text[i - 1] in " \t\n;&|()")
+        if c == "#" and starts:
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        if c == "\\" and quote != "'" and i + 1 < n:
+            out.append(text[i + 1] if starts and text[i + 1] == "-" else text[i : i + 2])
+            i += 2
+            continue
+        if c in "\"'" and quote in ("", c):
+            quote = "" if quote else c
+        out.append(c)
+        i += 2 if not quote and text[i : i + 2] == ">|" else 1
+    return "".join(out)
+
+
 class Folders:
     """The folder relative paths are read from along a line. `now` is None once a cd led somewhere unknown. `also` holds
     the folders the shell may be in instead: a `cd` behind `&&` did not run when the command before it failed, one behind
@@ -527,14 +572,27 @@ KEYWORDS = ("do", "then", "else", "elif", "if", "while", "until", "!", "{")
 _LITERAL_RE = re.compile(r"([A-Za-z_]\w*)=(?:\"([\w./:=,@ -]*\w)\"|'([\w./:=,@ -]*\w)'|([\w./:=,@-]+))")
 # with one of these a name may get another value in a way that does not show it
 _RENAMES_RE = re.compile(
-    r"(?<![\w-])(?:(?:eval|source|IFS|alias|trap|read|mapfile|readarray|getopts|declare|typeset|local)(?!\w)|printf\s+[\"']?-)|(?:^|[;&|\n])\s*\.\s"
+    r"(?<![\w-])(?:(?:eval|source|IFS|alias|trap|read|mapfile|readarray|getopts|declare|typeset|local|unset)(?!\w)|printf\s+[\"']?-)|(?:^|[;&|\n])\s*\.\s"
 )
+
+
+# names the shell itself gives a value
+_SHELL_NAMES = ("_", "UID", "EUID", "PPID", "RANDOM", "SRANDOM", "LINENO", "SECONDS", "SHLVL", "OPTIND", "OPTARG", "REPLY", "PWD", "OLDPWD", "HISTCMD")
+
+
+def _only_read_plainly(name: str, text: str) -> bool:
+    """Every mention of $name is a word of the line itself that bash replaces: in single quotes, behind a backslash, or in a
+    text that another shell runs, it means something else."""
+    use = rf"\$(?:{name}|\{{{name}\}})"
+    word = re.compile(rf"(?:-n=?|--namespace=)?(?:{use}|\"{use}\")")
+    seen = sum(word.fullmatch(text[a:b]) is not None for a, b, operator in shell_words(text) if not operator)
+    return seen == len(re.findall(rf"\$\{{?[!#]?{name}(?!\w)", text))
 
 
 def literal_variables(text: str) -> dict[str, list[str]]:
     """The words of each variable that a bash text sets once, as a command of its own before any compound command, to a
     literal, and names nowhere else but to read it (`n="-n demo"; oc $n get pods`)."""
-    if "=" not in text or "$" not in text or _RENAMES_RE.search(text):
+    if "=" not in text or "$" not in text or "<<" in text or _RENAMES_RE.search(text):
         return {}
     out: dict[str, list[str]] = {}
     before = ";"
@@ -544,7 +602,7 @@ def literal_variables(text: str) -> dict[str, list[str]]:
         m = _LITERAL_RE.fullmatch(seg)
         if m and before == ";" and operator in (";", "&&"):
             named = re.findall(rf"(?<![\w$\\-])(?<!\$\{{){m.group(1)}(?!\w)", text)
-            if len(named) == 1:
+            if len(named) == 1 and m.group(1) not in _SHELL_NAMES and _only_read_plainly(m.group(1), text):
                 out[m.group(1)] = (m.group(2) or m.group(3) or m.group(4) or "").split()
         before = operator
     return out
