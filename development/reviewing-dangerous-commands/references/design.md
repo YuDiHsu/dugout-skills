@@ -30,7 +30,8 @@ Accepted: a message that an agent of the same project receives is not reviewed b
 ## The judge for what is unclear
 - It separates "the text shows that it is someone else's" from "the review could not tell": in one project's log nearly every foreign write the owner was asked about was a command without `-n` or prose that names `helm`, and he approved all of them.
 - A missing namespace is the easiest way to look unclear, so such a command is read a second time as if it ran in the project's own namespace, where the rules for Secrets, volumes and protected objects apply.
-- A test name counts only when the whole name is in the text: `drill-$X`, `"drill-" + x`, a selector or a file can name anything.
+- "No namespace in the text" is a fact to check, not what is left when none was found: the first version took `-itn other`, `-nother` (helm), `-n other>/dev/null`, `-n $'other'` and `delete --raw /api/v1/namespaces/other/...` for a missing one. So the flags, kinds and forms that are understood are listed, and any other goes to the owner. The same holds for a manifest nobody can read, and for `oc project other` or `HELM_NAMESPACE=` earlier in the call.
+- A test name counts only when nothing can add to the statement: `drill-$X`, `"drill-" + x`, a selector, `drill-a -- data`, `orders--x_sim` (a comment), `"... x_sim" ", orders"` and a statement that goes on in the next line all name something else.
 - A refusal is remembered by what the command acts on, since all commands without a namespace have the same object.
 - That the owner never refused shows that too much was asked, not that everything is safe: his log holds almost no really dangerous call.
 - Tried and dropped: an omp command `/away` for the hours the owner is gone. It worked in omp only, and a short `owner_dialog.timeout_minutes` does the same without a second state.

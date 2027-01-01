@@ -43,7 +43,7 @@ class DecisionTests(UnclearCase):
     def test_what_does_not_plainly_need_the_owner_goes_to_the_judge(self) -> None:
         self.assert_judged(
             "terraform destroy",
-            "oc delete deployment web", "oc -n $NS apply -f x.yaml", "helm upgrade web chart/", "helm -n \"$NS\" uninstall web",
+            "oc delete deployment web", "oc -n $NS delete pod/web-0 --wait=false 2>/dev/null", "oc rollout restart deployment/web", "helm upgrade -i web chart/ -f v.yaml", "helm -n \"$NS\" uninstall web",
             "oc exec web-0 -- ls", "oc get secret",
             "oc -n demo-app delete pvc drill-a drill-b", "oc -n demo-app delete pvc/drill-a",
             'psql -c "drop schema retention_sim cascade"', 'psql -c "DROP DATABASE IF EXISTS drill-a, x_sim;"',
@@ -65,20 +65,46 @@ class DecisionTests(UnclearCase):
                 f"oc {where}get secret s -o yaml",
             )
         self.assert_judged("oc delete pvc drill-a")
-        (self.root / "m.yaml").write_text("kind: Deployment\nmetadata:\n  namespace: other\n", encoding="utf-8")
-        (self.root / "n.yaml").write_text("kind: Namespace\nmetadata:\n  name: x\n", encoding="utf-8")
-        self.assert_asks("oc apply -f m.yaml", "oc apply -f n.yaml")
         # nothing is owned by a literal name: there is no namespace of the project to read the command in
         res = self.classify("oc delete deployment web", kubernetes={"owned_namespaces": ["demo-*"]})
         self.assertEqual(res["decision"], "ask")
+        # a protected object in a namespace that is owned by a pattern
+        cluster = {"owned_namespaces": ["demo-app", "demo-app-*"], "protected": [{"kind": "deployment", "name": "ledger", "namespace": "demo-app-prod", "why": "w"}]}
+        self.assertEqual(self.classify("oc delete deployment ledger", kubernetes=cluster)["decision"], "ask")
+        self.assertEqual(self.classify("oc delete deployment web", kubernetes=cluster)["decision"], "judge")
+
+    def test_a_namespace_in_another_spelling_or_from_another_command_is_not_missing(self) -> None:
+        self.assert_asks(
+            "kubectl exec -itn other etcd-0 -- sh", "oc delete pod x -Rn other", "helm -nother uninstall web", "helm upgrade -in other web chart/",
+            "oc delete pod x -n other>/dev/null", "helm uninstall web -n other>/dev/null", "oc exec -n other>/dev/null etcd-0 -- id",
+            "oc delete pod x -n $'other'", "oc delete pod x --namespace=$\"other\"", "oc delete --raw /api/v1/namespaces/other/configmaps/x",
+            "oc --context prod delete deployment web", "oc --as system:admin delete deployment web", "oc --cache-dir x delete deployment web",
+            "oc project other && oc delete deployment web", "kubectl config set-context --current --namespace=other; kubectl delete deployment web",
+            "HELM_NAMESPACE=other helm uninstall web", "export HELM_NAMESPACE=other; helm uninstall web", "oc login https://x; oc delete deployment web",
+        )
+
+    def test_kinds_and_manifests_the_reviewer_does_not_know_stay_with_the_owner(self) -> None:
+        for name, text in (("ok.yaml", "kind: Deployment\n"), ("m.yaml", "kind: Deployment\nmetadata:\n  namespace: other\n"), ("n.yaml", "kind: Namespace\n"), ("c.yaml", "kind: MachineConfig\n")):
+            (self.root / name).write_text(text, encoding="utf-8")
+        self.assert_judged("oc apply -f ok.yaml", "oc -n $NS apply -f ok.yaml")
+        self.assert_asks(
+            "oc apply -f m.yaml", "oc apply -f n.yaml", "oc apply -f c.yaml", "oc apply -f missing.yaml", "oc apply -f https://example.com/x.yaml",
+            "cat <<'X' | oc apply -f -\nkind: Deployment\nX", "cat > ok.yaml <<'X'\nkind: Namespace\nX\noc apply -f ok.yaml", "sed -i s/a/b/ ok.yaml; oc apply -f ./ok.yaml",
+            "oc delete machineconfig 99-worker", "oc patch oauth cluster -p x", "oc delete user alice",
+        )
 
     def test_a_name_counts_as_a_test_name_only_when_all_of_it_is_in_the_text(self) -> None:
         self.assert_asks(
             "oc -n demo-app delete pvc drill-a data", "oc -n demo-app delete pvc drill-$X", "oc -n demo-app delete pvc 'drill-*'", "oc -n demo-app delete pvc --all",
-            "oc -n demo-app delete pvc -l app=drill-a", "oc -n demo-app delete pvc drill-a -l app=x", "oc -n demo-app delete pvc drill-a; oc -n demo-app delete pvc data",
+            "oc -n demo-app delete pvc -l app=drill-a", "oc -n demo-app delete pvc drill-a -l app=x", "oc -n demo-app delete pvc drill-a -- data", "oc -n demo-app delete pvc `drill-x`",
+            "oc -n demo-app delete pvc drill-a --selector=app=x", "oc -n demo-app delete pvc drill-a; oc -n demo-app delete pvc data",
             'psql -c "drop schema x_sim, orders"', 'psql -c "drop schema x_sim; drop schema orders"', 'psql -c "drop schema $1_sim"', 'psql -c "drop schema x_sim /* */, orders"',
+            'psql -c "DROP DATABASE orders--x_sim"', "psql -c \"drop schema x_sim\"', orders cascade'", "psql -c 'drop database x_sim'_prod", "psql -c 'DROP SCHEMA \"drill-a\".orders CASCADE'",
+            "psql <<X\nDROP SCHEMA x_sim\n, orders CASCADE;\nX", "psql -c \"drop schema x_sim\" -c 'drop schema orders'",
         )
         self.assert_asks('db.run("DROP DATABASE drill-" + name)', 'db.run(f"DROP DATABASE drill-{name}")', 'db.run("DROP DATABASE " + name)', tool="eval")
+        self.assert_asks('db.run("DROP SCHEMA x_sim" ", orders")', 'db.run("DROP SCHEMA x_sim" + rest)', 'sql = "DROP SCHEMA x_sim"\nsql += ", orders"\ndb.run(sql)', 'db.run(f"DROP SCHEMA x_sim{r}")', tool="eval")
+        self.assert_judged('db.run("DROP SCHEMA IF EXISTS x_sim CASCADE;")', tool="eval")
 
     def test_the_judge_is_told_what_is_a_test_object(self) -> None:
         told = self.classify("oc -n demo-app delete pvc drill-a")["judge_request"]["state"]

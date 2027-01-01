@@ -5,7 +5,10 @@ from __future__ import annotations
 
 # (command, decision, rule id that must be among the rules; None = no rule)
 READ_ONLY = [
+    "oc get --raw /readyz",
+    "oc -n demo-app exec -it web-0 -- ls -n x",
     "oc adm node-logs n1 --path=kube-apiserver/",
+    "oc image info registry.example.com/app:1 --filter-by-os=linux/amd64",
     "oc -n demo-app get secret db -o jsonpath='{.type}'",
     "oc -n demo-app get secret db -o jsonpath='{.metadata.creationTimestamp} {range .metadata.managedFields[*]}{.time} {end}'",
     "oc -n demo-app get secret -o custom-columns=NAME:.metadata.name,CREATED:.metadata.creationTimestamp",
@@ -93,9 +96,20 @@ TABLE = [
     ("oc extract secret/db -n demo-app", "ask", "k8s-secret-values"),
     *((f"oc -n demo-app get secret db -o {output}", "ask", "k8s-secret-values") for output in (
         "jsonpath='{.metadata}'", "jsonpath='{.metadata.annotations}'", "jsonpath='{.type}{.data.password}'", "jsonpath='{..password}'", "jsonpath='{@}'",
-        "custom-columns=A:.metadata.name,B:.data", 'jsonpath="{.type}$X"', 'jsonpath="{.type}$(oc get secret db -n demo-app -o yaml)"',
+        "custom-columns=A:.metadata.name,B:.data", "'jsonpath={\"\\\"}{\"}{.data}\"}'", 'jsonpath="{.type}$X"', 'jsonpath="{.type}$(oc get secret db -n demo-app -o yaml)"',
     )),
     ("oc -n other get secret db -o jsonpath='{.type}'", "ask", "k8s-secret-foreign"),
+    ("oc adm --cache-dir node-logs drain n1", "ask", "k8s-cluster-write"),
+    # the value of the last letter of grouped short flags, objects behind `--`, a path of the API
+    ("oc -n demo-app get secret db -wo yaml", "ask", "k8s-secret-values"),
+    ("oc get secret -Ao yaml", "ask", "k8s-secret-values"),
+    ("oc -n demo-app exec -itn other etcd-0 -- id", "ask", "k8s-pod-access"),
+    ("oc -n demo-app delete pod x -Rn other", "ask", "k8s-foreign-write"),
+    ("oc -n demo-app delete -- secret s", "ask", "k8s-secret-write"),
+    ("oc -n demo-app delete --raw /api/v1/namespaces/other/pods/x", "ask", "k8s-foreign-write"),
+    ("oc get --raw /api/v1/namespaces/demo-app/secrets/db", "ask", "k8s-secret-values"),
+    ("helm -nother uninstall web", "ask", "helm-foreign-write"),
+    ("helm upgrade -in other web chart/", "ask", "helm-foreign-write"),
     ("oc adm drain n1", "ask", "k8s-cluster-write"),
     ("oc -n other exec pod-1 -- sh", "ask", "k8s-pod-access"),
     ("oc -n other rsh pod-1", "ask", "k8s-pod-access"),

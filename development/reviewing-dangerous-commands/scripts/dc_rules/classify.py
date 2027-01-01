@@ -534,13 +534,13 @@ def _delegate(result: dict[str, Any], findings: list[Finding], tool: str, text: 
     a judge reads, one with something to redact (what is redacted may run), and one that says `danger-review` anywhere,
     which the judge could take for the reviewer's words."""
     asking = [f for f in findings if f.decision == "ask"]
-    if any(f.review_error for f in findings) or not all(judge_may_decide(f, ad) for f in asking):
+    if any(f.review_error for f in findings) or not all(judge_may_decide(f, ad, tool, text) for f in asking):
         return
     if len(text) > JUDGE_CHARS or (tool == "eval" and text.lstrip().startswith("%load")):
         return
     if redact(text) != text or "danger-review" in text.lower():
         return
-    context = _context_line({**result, "reasons": list(dict.fromkeys(reading(f, ad) for f in sorted(findings, key=lambda f: -RANK[f.decision])))})
+    context = _context_line({**result, "reasons": list(dict.fromkeys(reading(f, ad, tool, text) for f in sorted(findings, key=lambda f: -RANK[f.decision])))})
     state = f"{'//' if language == 'js' else '#'} {redact(context)}\n{text}"
     result.update(decision="judge", strict=True, delegated=sorted({f.rule for f in asking}), context=context, judge_request=judge_request(ad, state))
 

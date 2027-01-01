@@ -13,7 +13,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - PRINCIPLES §3.2: a skill reads its adapter and only those AGENTS.md files that are not in context yet, instead of all of them every time; every skill's adapter step says so. Skills hold for any capable model; tuning for one model belongs to the using project.
 - PRINCIPLES §3.3: a description puts the main use first, leaves out how the skill works inside and is as short as the trigger evaluation allows. The existing descriptions are not changed yet.
 - README: says that skill selection has been tested only with Claude so far.
-- reviewing-dangerous-commands: two reads no longer ask the owner: `oc adm node-logs`, and a `jsonpath` or `custom-columns` of a Secret that names only its type, name, times and similar facts.
+- reviewing-dangerous-commands: three reads no longer ask the owner: `oc adm node-logs`, `oc image info`, and a `jsonpath` or `custom-columns` of a Secret that names only its type, name, times and similar facts.
+
+### Security
+- reviewing-dangerous-commands: kubectl, oc and helm commands that passed or went to the judge because of how they are written now ask the owner: the value of grouped short flags (`get secret db -wo yaml`, `exec -itn other`, `helm -nother`), more objects behind `--`, and `--raw` paths of Secrets or of writes.
 
 ## [0.14.0] - 2026-12-31
 
