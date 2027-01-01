@@ -333,7 +333,7 @@ def pre(payload: dict[str, Any], env: dict[str, str], root: Path, ad: dict[str, 
     if adapter_error is None and not extra and re.search(prefilter_pattern(ad), text, re.I) is None:
         return NOOP
     if adapter_error is None:
-        res = classify("bash", text, ad, root, strict_judge=True)
+        res = classify("bash", text, ad, root, strict_judge=True, other_shell=tool != "Bash")
     elif (
         not extra
         and set(tool_input) <= {"command", "description", "timeout"}

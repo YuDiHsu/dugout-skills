@@ -179,7 +179,7 @@ class QuotingTests(unittest.TestCase):
         self.assertIn(f"另有 {13 - dialog.SHOWN_LINES} 行觸發審查", d["findings"])
 
     def test_the_classifier_command_sends_a_bounded_dialog(self) -> None:
-        payload = {"tool": "bash", "text": "rm -rf " + " ".join(f"/etc/f{i}" for i in range(3000))}
+        payload = {"tool": "bash", "text": "/bin/rm -rf " + " ".join(f"/etc/f{i}" for i in range(3000))}
         with tempfile.TemporaryDirectory() as tmp:
             project(tmp, {"owner_dialog": ZH["owner_dialog"]})
             shown = json.loads(cli("--no-log", "classify", stdin=payload, root=tmp))["dialog"]

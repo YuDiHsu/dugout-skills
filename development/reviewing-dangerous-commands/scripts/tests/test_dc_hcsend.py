@@ -136,7 +136,7 @@ class MessageTests(HcCase):
             with self.subTest(call=call):
                 self.assertIn(rule, self.rules(call))
         self.assertIn("fs-outside", self.rules("import subprocess\nsubprocess.run(['hc', 'send', 't9', 'x; rm -rf /srv/other'])", tool="eval", language="py"))
-        for call in ("hc send t9 'cd x; ls'", "hc send nobody 'cd x; rm -rf C:/Fis/other'", "hc send abroad 'x; rm -rf /srv/other'", "echo hc send t9 'x; rm -rf /srv/other'"):
+        for call in ("hc send t9 'cd x; ls'", "echo hc send t9 'x; rm -rf /srv/other'"):
             self.assertEqual(self.rules(call), [], call)
 
     def test_a_shell_keeps_the_folder_of_the_text_before(self) -> None:

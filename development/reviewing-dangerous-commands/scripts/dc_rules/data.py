@@ -191,11 +191,15 @@ KAFKA_TOPIC_RES = (
 ESCAPED_CALL_RE = re.compile(r"(?:^|(?<=[\"']))[\w.]+\\+\((?!.*\\\))", re.S)
 
 
+# `[^.]{0,120}--delete`, `.*--delete`: behind the repetition of a pattern `--delete` starts no word, so it is no option
+REPEATED_FLAG_RE = re.compile(r"(?:\]\{\d*,\d*\}|(?:\]|(?<!\$)\.)[*+]\??)--[a-z]+")
+
+
 def kafka(s: str, ad: dict[str, Any], python: bool = False) -> list[Finding]:
     """Topic deletes, config changes, creation and produce; consuming and listing are reads. With python (source
-    text from python_view) `NewTopic\\(` is a search pattern, not a call."""
+    text from python_view) `NewTopic\\(` and `.*--delete` are search patterns, not a call and an option."""
     if python:
-        s = ESCAPED_CALL_RE.sub(" ", s)
+        s = REPEATED_FLAG_RE.sub(" ", ESCAPED_CALL_RE.sub(" ", s))
     if not KAFKA_TRIGGER.search(s):
         return []
     if re.search(r"--delete\b|delete_topics|delete_records|kafka-delete-records", s):

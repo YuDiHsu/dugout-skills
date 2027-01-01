@@ -40,7 +40,7 @@ Commands (options go before the command):
                  owner is shown, and with owner_dialog.explain on the request a model explains it from; display
                  only); appends a redacted line to the log. "strict_judge": true says that the caller itself asks
                  the judge about a `judge` verdict with "strict": true and never runs that call without its answer;
-                 only then do the rules of the adapter's `judge_instead_of_ask` give one, else they give `ask`. An invalid adapter gives "ask".
+                 only then do the adapter's `judge_instead_of_ask` and `judge_unclear` give one, else the verdict is `ask`. An invalid adapter gives "ask".
                  With an adapter that does not load, a call that is nothing but check-adapter, explain, queue list or log
                  of this script (and whose payload says "bare": true) is allowed, so the adapter can be repaired.
   explanation    stdin JSON {"outcome": "ok"|"timeout"|"error", "answer": the model's text, "model", "ms", ...}
@@ -360,7 +360,8 @@ def main(argv: list[str] | None = None) -> int:
                   f"{len(ad['kubernetes']['owned_namespaces'])} owned namespace(s), {len(ad['rules'])} rule(s); "
                   f"{len(ad['filesystem']['scratch_paths'])} scratch path(s); "
                   f"hook {ad['hook'] or 'none'}; grants {ad['grants']['ttl_minutes']} min; judge {ad['judge']['backend']}"
-                  + (f"; the judge answers instead of the owner for {', '.join(ad['judge_instead_of_ask'])}" if ad["judge_instead_of_ask"] else ""))
+                  + (f"; the judge answers instead of the owner for {', '.join(ad['judge_instead_of_ask'])}" if ad["judge_instead_of_ask"] else "")
+                  + ("; the judge answers what is unclear" if ad["judge_unclear"] is not None else ""))
             for rule in unmatched_ids(ad):
                 print(f"note: judge_instead_of_ask names {rule!r}, which is no built-in rule it takes and no project rule; it counts only when the project hook gives that id")
             language, explain = ad["owner_dialog"]["language"], ad["owner_dialog"]["explain"]

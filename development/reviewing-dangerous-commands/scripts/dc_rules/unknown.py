@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 from .core import Finding
-from .shell import CD_WORDS, LIST_WORD_RE, SHELLS, SKIP_FIRST, TOK_RE, WRAPPERS, _command_start, _quoted, _tool_name, _value_flag, split_segments, without_redirects
+from .shell import CD_WORDS, KEYWORDS, LIST_WORD_RE, SHELLS, SKIP_FIRST, TOK_RE, WRAPPERS, _command_start, _quoted, _tool_name, _value_flag, split_segments, without_redirects
 
 
 # A command whose tool the rules above do not model is read by its words. Only a word in verb position
@@ -31,6 +31,8 @@ WEAK_KEYWORDS = (
     "unregister", "revoke", "overwrite",
 )
 UNKNOWN_KEYWORDS = STRONG_KEYWORDS + WEAK_KEYWORDS
+# strong words that are programs of their own; `drop` starts a line of SQL, the files of `truncate` follow the path rules (fs)
+WIPE_PROGRAMS = tuple(w for w in STRONG_KEYWORDS if w not in ("drop", "truncate", "erase"))
 FLAG_KEYWORDS = ("force",)
 # tools whose every subcommand the rules above model; the keyword rule leaves them to those rules
 KNOWN_TOOLS = frozenset({
@@ -115,7 +117,12 @@ def unknown_tool(seg: str, ad: dict[str, Any], depth: int = 0) -> list[Finding]:
     command to the judge on every call, `allow` lets an unmodelled tool's delete words pass, strong ones
     too. A strong word that `allow` does not cover goes to the owner, which outranks `deny`'s judge."""
     raws = without_redirects([m.group(0) for m in TOK_RE.finditer(seg)])
-    i = _command_start(raws)
+    behind = next((k for k, r in enumerate(raws) if r not in KEYWORDS), 0)
+    start = behind + _command_start(raws[behind:])
+    if start < len(raws) and not _modelled(_tool_name(raws[start]), raws[start + 1 :]):
+        i = start
+    else:  # in front of a tool with rules of its own, or of a text that may go on to a shell, `do` itself is the tool
+        i = _command_start(raws)
     if i >= len(raws):
         return []
     tool, rest = _tool_name(raws[i]), raws[i + 1 :]
@@ -149,6 +156,9 @@ def unknown_tool(seg: str, ad: dict[str, Any], depth: int = 0) -> list[Finding]:
         # gh deletes the head branch only after the merge succeeded, and GitHub restores the head branch of a
         # closed pull request: the flag is not a delete word here
         rest = [r for r in rest if r.lower() != "-d" and not r.lower().startswith("--delete-branch")]
+    if tool in WIPE_PROGRAMS:
+        out.append(Finding("ask", "unknown-tool-strong-keyword", f"{tool} is a program that deletes for good by its name, which the owner decides", tool))
+        return out
     weak = None
     after_flag = False
     for r in rest:

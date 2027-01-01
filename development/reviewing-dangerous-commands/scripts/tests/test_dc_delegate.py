@@ -23,7 +23,7 @@ from dc_rules.core import DELEGABLE, OWNER_ONLY
 from dc_rules.judge import JUDGE_CHARS, JUDGE_IDS
 
 
-OUTSIDE = "rm -rf /srv/other/build"
+OUTSIDE = "/bin/rm -rf /srv/other/build"  # nothing is there, and a plain `rm` of nothing passes
 DEPLOY = "./deploy.sh --env prod"  # the demo adapter's ask rule `no-prod-deploy`
 
 

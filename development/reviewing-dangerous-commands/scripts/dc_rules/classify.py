@@ -17,7 +17,7 @@ from typing import Any
 
 from .adapter import AdapterError, DEFAULTS, _copy_defaults
 from .core import CONTEXT, DECISIONS, Finding, MARKER_GUARD_RE, QUEUE_GIT_READERS, QUEUE_READERS, QUEUE_REL, QUEUE_WRITE_COMMAND_RE, RANK, base
-from .commands import forges_approval
+from .commands import forges_approval, shell_text
 from .data import INLINE_CODE_RE, kafka, qdrant, sql, storage
 from .dialog import compose, items_of, load_labels, locate, search_until
 from .explain import request
@@ -29,7 +29,12 @@ from .judge import JUDGE_CHARS, JUDGE_IDS, judge_pattern, judge_request, prefilt
 from .kube import helm, kube
 from .log import redact
 from .pyview import python_view
-from .shell import ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _cd_folder, _cd_target, _heredocs, own_cli_text, plain_quoted, runs_texts, shell_words, split_segments, texts_of, tokenize, tool_word, until_operator
+from .shell import (
+    ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, Folders, KEYWORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _heredocs, literal_variables, own_cli_text, plain_quoted, plainly, runs_texts, shell_words,
+    split_operators, split_segments, substitutions, surely_moved, texts_of, tokenize, tool_word, until_operator, with_values,
+)
+from .textargs import is_literal, makes_nothing, without_text_arguments
+from .unclear import judge_may_decide, reading
 from .unknown import unknown_tool
 from .worktrees import forget as forget_worktrees
 
@@ -90,36 +95,78 @@ def hook_findings(ad: dict[str, Any], root: Path, tool: str, text: str, context:
 UNREADABLE = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, re.error)
 GIT_ENV_RE = re.compile(r"\bGIT_(?:DIR|WORK_TREE)=", re.I)
 LOAD_RE = re.compile(r"\s*%load\s+(.+?)\s*")
+# `oc() { command oc "$@"; }`: the name still means the program
+SAME_COMMAND_RE = re.compile(r"(kubectl|oc|helm)\s*\(\)\s*\{\s*command\s+\1(?:\.exe)?\s+\"\$@\"")
+RM_RE = re.compile(r"\brm\s")
+TEMP_FOLDER_RE = re.compile(r"(?<!\S)\"(\$TEMP|\$TMP|\$TMPDIR|\$\{TEMP\}|\$\{TMP\}|\$\{TMPDIR\})\"(?=/(?!\S*\.\.)[^\s/*.])")
+TEMP_SET_RE = re.compile(r"\b(?:TEMP|TMP|TMPDIR)=")
 
 
-def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = True, links: bool = False, start: str | None = None) -> list[Finding]:
+def _deletes(words: list[str], ad: dict[str, Any], root: Path, folders: Folders, links: bool, written: str, alone: bool = False, sure: bool = True) -> list[Finding]:
+    """fs() for a command `written` so, in the folder the shell is in. Where it may be in
+    another one, the stricter answer counts. `alone`: makes_nothing(the call),
+    `sure`: surely_moved(the call)."""
+    raws = [written[a:b] for a, b, operator in shell_words(written) if not operator]
+    hidden = next((w for w in raws if not w.startswith("-") and hides_dots(w)), None)
+    others = folders.others()
+    alone = alone and not others and is_literal(QUIET_TAIL_RE.sub("", written))
+    found = fs(words, ad, root, folders.now, links, hidden, alone, sure)
+    for folder in others:
+        other = fs(words, ad, root, folder, links, hidden, sure=sure)
+        if max((RANK[f.decision] for f in other), default=0) > max((RANK[f.decision] for f in found), default=0):
+            found = other
+    return found
+
+
+def _scan(
+    tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = True, links: bool = False, start: str | None = None, values: dict[str, list[str]] | None = None,
+    alone: bool = False, known: dict[str, list[str]] | None = None, posix: bool = True,
+) -> list[Finding]:
     """The generic findings of one text: `bash` is read as commands, `eval` as a code cell. With split=False
     the whole text is one segment (a call's source from python_view, which may span lines). `start` is the folder the
-    call starts in (the project root unless given)."""
+    call starts in (the project root unless given), `values` the variables of literal_variables, `alone` makes_nothing(text),
+    `known` the variables set before it, `posix`: a shell like bash reads it, not PowerShell or cmd."""
     findings: list[Finding] = []
     allow_rules = [r for r in ad["rules"] if r["decision"] == "allow"]
     start = start or str(root)
-    cwd: str | None = start  # the folder relative paths mean now; None once a cd leads somewhere unknown
-    pushed: list[str | None] = []
+    folders = Folders(start)
+    ended = ";"  # the operator that ended the segment before
+    known = dict(known or {})  # the variables of `values` set so far
     cd_unseen = False  # a cd the tracking missed (`{ cd x; ...}`, `bash -c "cd x && ..."`): git then runs in an unknown folder
     git_env = False  # GIT_DIR or GIT_WORK_TREE was set on this line: git then works on a repository we cannot name
+    sure = posix and surely_moved(text)  # another shell may have no `/tmp` to go to
+    temp_set = TEMP_SET_RE.search(text) is not None
     runs: bool | None = None  # something here may run a text it holds; read once, when a text names helm, oc or kubectl
     moved: set[str] = set()  # branch names an earlier command of this line renamed, copied or moved
-    for seg in split_segments(text) if split else ([text.strip()] if text.strip() else []):
+
+    def substituted(s: str, folder: str | None) -> list[Finding]:
+        """The findings of the commands bash runs to build a word of s: also in front of a tool that only prints."""
+        out: list[Finding] = []
+        for inner in substitutions(s, posix):
+            inner = inner if folder else "cd -\n" + inner  # the folder is not known
+            out += _scan("bash", inner, ad, root, links=links, start=folder, known=known, posix=posix)
+        return out
+
+    for seg, operator in split_operators(text, tool == "bash" and posix) if split else ([(text.strip(), "")] if text.strip() else []):
+        folders.leave(ended)
+        folders.enter(seg)
+        ended = operator
         toks0 = tokenize(seg)
-        if not toks0:
+        if not toks0 or (operator == ";" and SAME_COMMAND_RE.fullmatch(seg)):
             continue
+        if tool == "bash":
+            findings += [f for f in substituted(seg, folders.now) if f not in findings]
         first = base(toks0[0])
         if first == "popd":
-            cwd = pushed.pop() if pushed else None
+            folders.popd()
             continue
         if first in CD_WORDS:
-            if first == "pushd":
-                pushed.append(cwd)
-            target = _cd_target(toks0[1:])
-            # tokenize drops backticks, so a command substitution is looked for in the segment itself
-            cwd = None if "`" in seg or (first == "pushd" and target is None) else _cd_folder(target, cwd)
+            folders.cd(seg, [first, *toks0[1:]], operator)
             continue
+        cwd = folders.now
+        name = seg.partition("=")[0]
+        if values and name in values and ASSIGN_RE.fullmatch(seg):
+            known[name] = values[name]
         if first in SKIP_FIRST or first.startswith(("print(", "#", "//")) or own_cli_text(toks0):
             continue
         seg_findings: list[Finding] = []
@@ -130,12 +177,39 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
         if first == "git":
             seg_findings += git(tokenize(seg, True, True)[1:], ad, repo, moved)  # quoted text after git (a commit message) is not a command
         else:
-            for s in texts_of(seg):
+            texts = texts_of(seg)
+            inner = shell_text(seg) if tool == "bash" and "\n" in seg else None
+            if inner and "\n" in inner:  # texts_of reads the strings of one line
+                texts += texts_of(inner)
+            for s in texts:
                 toks = tokenize(s)
-                for part in split_segments(s):  # a string may hold several commands: each is read on its own
+                there = folders if s is seg else Folders(cwd)
+                part_ended = ";"
+                deletes: list[Finding] = []
+                if s is not seg and tool == "bash" and re.search(r"[$<>]\(|`", s):
+                    runs = runs_texts(tool, text) if runs is None else runs
+                    seg_findings += substituted(s, cwd) if runs else []
+                for k, (part, part_operator) in enumerate(split_operators(s, tool == "bash" and posix)):  # a string may hold several commands: each is read on its own
+                    if s is not seg:
+                        there.leave(part_ended)
+                        there.enter(part)
+                        part_ended = part_operator
                     ptoks = tokenize(part, True)
                     if not ptoks or base(ptoks[0]) in SKIP_FIRST:
                         continue
+                    if s is not seg and base(ptoks[0]) in CD_WORDS:
+                        there.cd(part, [base(ptoks[0]), *ptoks[1:]], part_operator)
+                    elif s is not seg or tool == "bash":
+                        if s is not seg and k and not deletes:  # behind a separator in a text: prose, unless something may run it
+                            runs = runs_texts(tool, text) if runs is None else runs
+                            if not runs:
+                                continue
+                        words = tokenize(QUIET_TAIL_RE.sub("", part if temp_set else TEMP_FOLDER_RE.sub(r"\1", part)))
+                        while words and words[0] in KEYWORDS:
+                            words = words[1:]
+                        deletes += _deletes(words, ad, root, there, links, part, alone and s is seg, sure)
+                    if s is seg and known:
+                        ptoks = with_values(ptoks, known)
                     for i in range(len(ptoks)):
                         b = tool_word(ptoks, i)
                         if b not in ("kubectl", "oc", "helm"):
@@ -145,15 +219,14 @@ def _scan(tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = Tr
                         if b == "helm":
                             seg_findings += helm(until_operator(ptoks[i + 1 :]), ad, prose)
                         else:
-                            seg_findings += kube(b, until_operator(ptoks[i + 1 :]), ad, cwd, prose)
+                            seg_findings += kube(b, until_operator(ptoks[i + 1 :]), ad, there.now, prose, part)
                     gtoks = tokenize(part, True, True) if "git" in part.lower() else []
                     for i in range(len(gtoks)):
                         if tool_word(gtoks, i) == "git":
                             seg_findings += git(until_operator(gtoks[i + 1 :]), ad, repo, moved)
-                words = tokenize(QUIET_TAIL_RE.sub("", seg)) if tool == "bash" and s == seg else toks
-                written = [s[a:b] for a, b, operator in shell_words(s) if not operator]
-                hidden = next((w for w in written if not w.startswith("-") and hides_dots(w)), None)
-                seg_findings += fs(words, ad, root, cwd, links, hidden)
+                if s is seg and tool == "eval":
+                    deletes += _deletes(toks, ad, root, folders, links, s, sure=sure)
+                seg_findings += deletes
                 seg_findings += sql(s, code, ad)
                 seg_findings += storage(s, toks, ad)
                 seg_findings += kafka(s, ad, python=not split)
@@ -186,19 +259,19 @@ def _elsewhere(texts: list[str], ad: dict[str, Any], root: Path, depth: int) -> 
     sent: list[tuple[str, str, bool]] = []
     for command, terminal, always in typed(calls):
         # `cd -`: paths mean nothing until the terminal's folder is known
-        alone = _review("bash", "cd -\n" + command, ad, root, None, None, depth + 1)[0]
+        alone = _review("bash", "cd -\n" + command, ad, root, None, None, True, depth + 1)[0]  # which shell runs there is not known
         if alone and (always or runs_in_shell(terminal)):
             before = [c for c, name, how in sent if how == always and same_terminal(name, terminal)]
             folder = folder_of(terminal)
             if folder:
-                findings += _review("bash", "\n".join([*before, command]), ad, root, None, folder, depth + 1)[0]
+                findings += _review("bash", "\n".join([*before, command]), ad, root, None, folder, True, depth + 1)[0]
             if before or not folder:
                 findings += alone
         sent.append((command, terminal, always))
     return findings
 
 
-def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None, start: str | None, depth: int = 0) -> tuple[list[Finding], str]:
+def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None, start: str | None, other_shell: bool = False, depth: int = 0) -> tuple[list[Finding], str]:
     """(findings, reviewed): the generic findings of text, and the text the adapter's ask and judge rules run
     over: for bash the text without data heredoc bodies and without parsed Python bodies, plus each parsed
     body's view; for an eval cell with a view, the view."""
@@ -210,8 +283,14 @@ def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str 
         elsewhere = _elsewhere(["\n".join(view[0]), *code_commands("\n".join(view[1]))], ad, root, depth)
         return _scan_view(view, ad, root, links, start) + elsewhere, "\n".join([*view[0], *view[1]])
     kept, bodies = _heredocs(text)
-    findings = _scan("bash", kept, ad, root, links=links, start=start) + _elsewhere([text], ad, root, depth)
-    reviewed = [kept]
+    findings = _elsewhere([text], ad, root, depth)
+    reviewed = list(dict.fromkeys((kept, plainly(kept))))
+    for read in reviewed:
+        found = _scan(
+            "bash", read, ad, root, links=links, start=start, values={} if other_shell else literal_variables(read),
+            alone=not other_shell and not bodies and RM_RE.search(read) is not None and makes_nothing(read), posix=not other_shell,
+        )
+        findings += [f for f in found if f not in findings]
     for body, view in bodies:  # `python - <<EOF`, `psql <<EOF`: the body is code
         if view is None:
             findings += _scan("eval", body, ad, root, links=links, start=start)
@@ -383,7 +462,7 @@ def from_folder(text: str, root: Path, cwd: Path | None) -> str:
 GUARDS = frozenset(("approval-forgery", "approval-marker", "grants-file", "queue-file"))
 
 
-def analyse(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, cwd: Path | None = None) -> list[Finding]:
+def analyse(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, cwd: Path | None = None, other_shell: bool = False) -> list[Finding]:
     if MARKER_GUARD_RE.match(text):
         return [Finding("block", "approval-marker", "a first line that starts with `danger-review:` (owner-approved, reviewed, context) is added by the danger-review extension; a call may not carry it. Remove that line and run the command again", "")]
     names_grants = GRANTS_NAME in text.lower()
@@ -407,9 +486,11 @@ def analyse(tool: str, text: str, ad: dict[str, Any], root: Path, language: str 
         return [QUEUE_BLOCK]
     if names_grants or GRANTS_NAME in text.lower():
         return [Finding("block", "grants-file", "the owner's grants file is written by the danger-review extension only; a command or code may not name, read or change it. Remove it from the call", "")]
-    findings, reviewed = _review(tool, text, ad, root, language, folders[0])
+    if tool == "bash" and not other_shell:
+        text = without_text_arguments(text)
+    findings, reviewed = _review(tool, text, ad, root, language, folders[0], other_shell)
     for other in folders[1:]:
-        findings += _review(tool, text, ad, root, language, other)[0]
+        findings += _review(tool, text, ad, root, language, other, other_shell)[0]
     blocked = strip_message_values(text) if any(r["decision"] == "block" for r in ad["rules"]) else text
     for r in ad["rules"]:
         if r["decision"] == "allow":
@@ -478,7 +559,10 @@ def _result(findings: list[Finding], owner: str, decision: str | None = None, ma
         "rules": list(dict.fromkeys(f.rule for f in shown)),
         "objects": list(dict.fromkeys(f.obj for f in shown if f.obj)),
         "owner": owner,
-        "findings": list({(f.decision, f.rule, f.why, f.obj): {"decision": f.decision, "rule": f.rule, "why": f.why, "obj": f.obj} for f in shown}.values()),
+        "findings": list({
+            (f.decision, f.rule, f.why, f.obj, f.subject): {"decision": f.decision, "rule": f.rule, "why": f.why, "obj": f.obj, **({"subject": f.subject} if f.subject else {})}
+            for f in shown
+        }.values()),
         "mark": mark,
         "context": context,
         "granted": granted or [],
@@ -523,24 +607,28 @@ def owner_dialog(findings: list[Finding], tool: str, text: str, ad: dict[str, An
 
 
 def _delegate(result: dict[str, Any], findings: list[Finding], tool: str, text: str, ad: dict[str, Any], language: str | None) -> None:
-    """Turn an `ask` into a strict `judge` verdict when the adapter's `judge_instead_of_ask` names every rule that asks:
+    """Turn an `ask` into a strict `judge` verdict when the adapter hands every finding that asks to the judge (its keys
+    `judge_instead_of_ask` and `judge_unclear`, unclear.py):
     the harness then asks the judge and runs the call only on its answer. The verdict stays `ask` when the review failed
     anywhere, and for a call the judge could not read as it is: a `%load` cell (its text is not the code), one longer than
     a judge reads, one with something to redact (what is redacted may run), and one that says `danger-review` anywhere,
     which the judge could take for the reviewer's words."""
-    asks = {f.rule for f in findings if f.decision == "ask"}
-    if not asks <= set(ad["judge_instead_of_ask"]) or any(f.review_error for f in findings):
+    asking = [f for f in findings if f.decision == "ask"]
+    if any(f.review_error for f in findings) or not all(judge_may_decide(f, ad, tool, text) for f in asking):
         return
     if len(text) > JUDGE_CHARS or (tool == "eval" and text.lstrip().startswith("%load")):
         return
     if redact(text) != text or "danger-review" in text.lower():
         return
-    context = _context_line(result)
+    context = _context_line({**result, "reasons": list(dict.fromkeys(reading(f, ad, tool, text) for f in sorted(findings, key=lambda f: -RANK[f.decision])))})
     state = f"{'//' if language == 'js' else '#'} {redact(context)}\n{text}"
-    result.update(decision="judge", strict=True, delegated=sorted(asks), context=context, judge_request=judge_request(ad, state))
+    result.update(decision="judge", strict=True, delegated=sorted({f.rule for f in asking}), context=context, judge_request=judge_request(ad, state))
 
 
-def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, hook_context: dict[str, Any] | None = None, cwd: Path | None = None, strict_judge: bool = False) -> dict[str, Any]:
+def classify(
+    tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, hook_context: dict[str, Any] | None = None, cwd: Path | None = None, strict_judge: bool = False,
+    other_shell: bool = False,
+) -> dict[str, Any]:
     """Classify one bash command or code cell. language is the code cell's language (`js` is not read as Python).
     The result holds decision, reasons, rules, objects, owner and
       findings  every finding as {decision, rule, why, obj}
@@ -549,12 +637,13 @@ def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str
       context   for a judge decision, the line that tells the judge model how the classifier read the call
       granted   the "rule obj" grants that applied
       strict    only with `strict_judge` (the caller asks the judge itself and never runs the call without its answer): true
-                when the judge decides instead of the owner (adapter key `judge_instead_of_ask`), with `delegated`, the
+                when the judge decides instead of the owner (adapter keys `judge_instead_of_ask`, `judge_unclear`), with `delegated`, the
                 rules that asked, and `judge_request`, what the omp extension asks; the findings still say `ask`
       dialog    only for ask and judge: what the owner dialog shows (dialog.py); absent when it cannot be built
     A project hook (adapter key `hook`) adds findings; it can raise a decision, never lower it.
     `cwd` is the folder the call starts in when the harness says it (relative paths are read from there); a project hook
-    then gets the text behind a `cd` to it.
+    then gets the text behind a `cd` to it. `other_shell`: PowerShell or cmd may run the text, so nothing is allowed for
+    what only bash reads as text (textargs.py) or as a variable.
     When something is found, the message of a `hc send` to a coding agent is emptied and the rest reviewed again
     (hcsend.py): hc is asked who receives it only then."""
     owner = ad.get("owner", DEFAULTS["owner"]) if isinstance(ad, dict) else DEFAULTS["owner"]
@@ -565,17 +654,19 @@ def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str
     def with_hook(source: str, found: list[Finding]) -> list[Finding]:
         if not ad.get("hook") or any(f.decision == "block" for f in found):
             return found
+        if tool == "bash" and not other_shell:
+            source = without_text_arguments(source)
         return found + hook_findings(ad, root, tool, from_folder(source, root, cwd) if tool == "bash" else source, hook_context)
 
     read = text
     try:
-        findings = analyse(tool, text, ad, root, language, cwd)
+        findings = analyse(tool, text, ad, root, language, cwd, other_shell)
         fast = time.monotonic() - started < 1.0  # a slow reading (git probes) is not repeated to find lines
         findings = with_hook(text, findings)
         if findings and tool == "bash" and not any(f.rule in GUARDS for f in findings):
             read = without_agent_messages(text, root)
             if read != text:
-                findings = with_hook(read, analyse(tool, read, ad, root, language, cwd))
+                findings = with_hook(read, analyse(tool, read, ad, root, language, cwd, other_shell))
     except UNREADABLE as exc:
         # fail closed: a text the reviewer cannot read goes to the owner
         failed = [Finding("ask", "classifier-error", f"classifier error, the owner decides: {type(exc).__name__}: {exc}", review_error=True)]

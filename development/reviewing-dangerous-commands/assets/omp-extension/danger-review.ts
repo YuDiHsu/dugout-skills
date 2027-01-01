@@ -22,7 +22,7 @@
 //          before": the owner decides in a dialog, so an owner's chat approval has a way to unlock a refused
 //          command (the refusal message tells the agent to run it once more unchanged). `block` is never
 //          lowered or touched by this.
-//          A verdict with `strict: true` is an `ask` the adapter's `judge_instead_of_ask` hands to the judge. The
+//          A verdict with `strict: true` is an `ask` the adapter hands to the judge (`judge_instead_of_ask`, `judge_unclear`). The
 //          interceptor fails open, so this handler asks the `judge` model itself (askNative) and waits: every
 //          probability below the threshold runs the call with `danger-review: reviewed` as its first line; anything
 //          else (a refusal, no model, a timeout, an error, a missing or odd answer) is the `ask` it was, below. The
@@ -275,6 +275,7 @@ interface Finding {
 	rule: string;
 	why: string;
 	obj: string;
+	subject: string; // what the command acts on, when `obj` only says that it names no namespace; else `obj`
 }
 interface Verdict {
 	decision: Decision;
@@ -344,7 +345,7 @@ function pathOf(root: string, obj: string): string {
 }
 // The rule and object of every finding that asks: a file rule's object as its path, any other one as it is.
 function askPairs(v: Verdict, root: string): string[] {
-	const asks = v.findings.filter((f) => f.decision === "ask").map((f) => [f.rule, f.obj]);
+	const asks = v.findings.filter((f) => f.decision === "ask").map((f) => [f.rule, f.subject]);
 	const all = asks.length > 0 ? asks : v.rules.map((rule) => [rule, v.objects.join(" ")]);
 	return [...new Set(all.map(([rule, obj]) => JSON.stringify([rule, rule.startsWith("fs-") ? pathOf(root, obj) : obj])))];
 }
@@ -400,7 +401,8 @@ function parseFindings(value: unknown): Finding[] {
 		if (!f || typeof f !== "object" || !("decision" in f) || !("rule" in f)) continue;
 		const { decision, rule } = f;
 		if (decision !== "allow" && decision !== "judge" && decision !== "ask" && decision !== "block") continue;
-		out.push({ decision, rule: String(rule), why: "why" in f ? String(f.why) : "", obj: "obj" in f ? String(f.obj) : "" });
+		const obj = "obj" in f ? String(f.obj) : "";
+		out.push({ decision, rule: String(rule), why: "why" in f ? String(f.why) : "", obj, subject: "subject" in f ? String(f.subject) : obj });
 	}
 	return out;
 }

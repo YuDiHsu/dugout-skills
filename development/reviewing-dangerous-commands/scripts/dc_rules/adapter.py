@@ -27,6 +27,7 @@ DEFAULTS: dict[str, Any] = {
     "queue": {"file": QUEUE_REL, "expiry_hours": 24},
     "judge": {"backend": "claude-cli", "model": None, "threshold": 0.7, "timeout_seconds": 60, "max_turns": 1},
     "judge_instead_of_ask": [],
+    "judge_unclear": None,
     "claude_code": {"ask_in_bypass": False, "ask_nested_print": True},
     "codex": {"ask_nested_exec": True},
     "hook": None,
@@ -295,6 +296,21 @@ def _delegated(value: Any, errors: list[str]) -> list[str]:
     return ids
 
 
+def _unclear(value: Any, errors: list[str]) -> dict[str, Any] | None:
+    """judge_unclear: with the key, the judge answers what unclear.py names; `test_names` are names of objects made to be deleted."""
+    if not isinstance(value, dict):
+        errors.append("judge_unclear must be an object such as {\"test_names\": [\"drill-*\"]}, or {}; delete the key to ask the owner")
+        return None
+    extra = sorted(set(value) - {"test_names"})
+    if extra:
+        errors.append(f"judge_unclear: unknown key(s) {', '.join(extra)} (known: test_names)")
+    names = _strings(value.get("test_names", []), "judge_unclear.test_names", errors)
+    for name in names:
+        if "[" in name or len(re.sub(r"[*?]", "", name)) < 3:
+            errors.append(f"judge_unclear.test_names entry {name!r} needs at least three characters besides `*` and `?`, and no `[`")
+    return {"test_names": names}
+
+
 def unmatched_ids(ad: dict[str, Any]) -> list[str]:
     """The ids of judge_instead_of_ask that name neither a built-in rule nor a project rule: a finding of the project
     hook, which only the hook knows, or a slip of the pen, which hands over nothing."""
@@ -392,6 +408,8 @@ def validate_adapter(data: Any, source: str = "adapter") -> dict[str, Any]:
         out["judge"] = _judge(data["judge"], errors)
     if "judge_instead_of_ask" in data:
         out["judge_instead_of_ask"] = _delegated(data["judge_instead_of_ask"], errors)
+    if "judge_unclear" in data:
+        out["judge_unclear"] = _unclear(data["judge_unclear"], errors)
     for section in ("claude_code", "codex"):
         if section in data:
             out[section] = _switches(data[section], section, errors)

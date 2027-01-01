@@ -5,6 +5,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ## [Unreleased]
 
 ### Added
+- reviewing-dangerous-commands: the adapter key `judge_unclear`. With it the judge model answers, in every harness, the questions where a call does not show that it touches what is the owner's: `kubectl`, `oc` or `helm` without a namespace, a strong delete word of an unknown tool, and deleting databases or volume claims with a declared test name. Without the key nothing changes. Copy the extension again after upgrading.
 - reviewing-dangerous-commands: `references/design.md` records why the strict rules are strict, the bypasses that security reviews found and the known gaps, to be read before a rule is loosened.
 
 ### Changed
@@ -12,6 +13,21 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - PRINCIPLES §3.2: a skill reads its adapter and only those AGENTS.md files that are not in context yet, instead of all of them every time; every skill's adapter step says so. Skills hold for any capable model; tuning for one model belongs to the using project.
 - PRINCIPLES §3.3: a description puts the main use first, leaves out how the skill works inside and is as short as the trigger evaluation allows. The existing descriptions are not changed yet.
 - README: says that skill selection has been tested only with Claude so far.
+- reviewing-dangerous-commands: three reads no longer ask the owner: `oc adm node-logs`, `oc image info`, and a `jsonpath` or `custom-columns` of a Secret that names only its type, name, times and similar facts.
+
+### Fixed
+- reviewing-dangerous-commands: fewer questions about calls that do nothing dangerous: search patterns (`grep`, `rg`, `git grep`, `ast-grep`), more reads of `oc`, the key names of a Secret, a namespace held in a variable, and tools inside a loop.
+- reviewing-dangerous-commands: temp folders are recognised after `cd /tmp` and in the Git Bash form `/c/...`, and `rm` of a folder outside the project passes when no file or link is in it and nothing in the call could fill it first.
+
+### Security
+- reviewing-dangerous-commands: a recursive delete that was not the first command of `bash -c`, `wsl` or `ssh` text, or stood in a loop, was allowed or only judged; it is reviewed like any other. So is one after a `cd` that ran in a subshell or may not have run.
+- reviewing-dangerous-commands: a command continued on the next line with `\` (`git push \` and then `--force`), one with a flag that stands only in a comment (`# --dry-run`), and one with `>|` could pass; the call is now also read the way bash reads it, and the stricter answer counts.
+- reviewing-dangerous-commands: commands that bash runs to build a word (`x=$(rm -rf ...)`, `echo $(oc delete ...)`, backticks, `<(...)`) could pass; they are reviewed like any other.
+- reviewing-dangerous-commands: a program that deletes by its own name (`shred`, `wipe`, `purge`) asks the owner, and `truncate` follows the rules for deleted paths. Regenerate the judge rule.
+- reviewing-dangerous-commands: where a `cd` may not have run, failed or ran beside the line (`cd x && y & rm -rf z`), the delete behind it is read in the strictest folder it may run in.
+- reviewing-dangerous-commands: the generated judge rule matches commands over continued lines, and a `--dry-run` in a comment no longer hides one from it. Regenerate it.
+- reviewing-dangerous-commands: an option the reviewer does not know can no longer hide the verb of `oc` or `kubectl`.
+- reviewing-dangerous-commands: kubectl, oc and helm commands that passed or went to the judge because of how they are written now ask the owner: the value of grouped short flags (`get secret db -wo yaml`, `exec -itn other`, `helm -nother`), more objects behind `--`, and `--raw` paths of Secrets or of writes.
 
 ### Fixed
 - writing-selectable-tests: when a session or module fixture set an environment variable or changed a module (a Spark session, for example), the first test of each process that used it passed its own later reads on to all tests of that process, so a change selected too many. Those reads now stay with that test; what the fixture itself was given still counts for all.
