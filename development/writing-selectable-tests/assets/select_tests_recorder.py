@@ -20,11 +20,9 @@ setup of a session or module fixture counts for every test that uses it (also on
 request.getfixturevalue); work done between tests (conftest hooks at session start, collection and session end)
 counts for every test.
 A result can stay behind for a later test that only receives it (lru_cache, a module singleton). So after every scope the
-state of the repository's modules and shared fixture values is compared with the one before. When it changed, or a file, a
-thread or an environment variable was left behind, or it cannot be told, the reads, listings and program starts of the
-scope also count for every test that reaches a repository file whose code had a part in them (one with a frame on the call
-stack), as does what a module read while it was imported. With no change they stay with the test. What is caught and what
-is not: references/model.md of the skill, "Attribution to code".
+state of the repository's modules and shared fixture values is compared with the one before. When a module keeps something
+else, or it cannot be told, the data read while its code was on the call stack also counts for every test that runs its
+code, as does what a module read while it was imported. With no change the reads stay with the test. What is caught and what is not: references/model.md of the skill, "What one test leaves behind for another".
 
 Python processes started by a test are traced by a bootstrap: before each test the plugin puts a folder with a
 `sitecustomize.py` first on PYTHONPATH (also into an explicit `env=` of subprocess.Popen) and sets the variables that
@@ -63,6 +61,7 @@ import functools
 import gc
 import hashlib
 import importlib
+import importlib.machinery
 import importlib.util
 import json
 import operator
@@ -79,7 +78,7 @@ import weakref
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-RECORDER_VERSION = 4
+RECORDER_VERSION = 5
 ENV_DIR = "SELECT_TESTS_REC_DIR"
 ENV_KEY = "SELECT_TESTS_REC_KEY"
 ENV_ROOT = "SELECT_TESTS_REC_ROOT"
@@ -118,7 +117,7 @@ class Events:
 
     __slots__ = (
         "opens", "loads", "writes", "dirs", "trees", "absent", "spawns", "forks", "exec", "child_files", "markers",
-        "by_origin", "kept", "fresh", "changed", "wide",
+        "by_origin", "changed",
     )
 
     def __init__(self) -> None:
@@ -135,23 +134,18 @@ class Events:
         self.markers: Set[str] = set()  # child processes that started under this scope (one name each)
         # the rest decides who inherits the events of this scope when it ends (Plugin._settle)
         self.by_origin: Dict[str, "Events"] = {}  # repository file on the call stack -> the events it had a part in
-        self.kept: Set[str] = set()  # absolute paths written, in and outside the repository
-        self.fresh: Set[str] = set()  # temporary files and folders made under a unique name: nobody finds them by name
         self.changed: Set[str] = set()  # repository files whose state changed
-        self.wide = False  # something changed that belongs to no module: every file on the call stack inherits
 
     def keep_origins(self, other: "Events") -> None:
         for origin, part in other.by_origin.items():
             events_of(self.by_origin, origin).merge(part, own=False)
 
-    def merge(self, other: "Events", own: bool = True, loads: bool = True) -> None:
+    def merge(self, other: "Events", own: bool = True) -> None:
         """Add another scope's events. `own=False` leaves out what is the other's alone: a write (it must never take a read away
         from another test) and the code it executed."""
         self.opens |= other.opens
-        if loads:
-            self.loads |= other.loads
+        self.loads |= other.loads
         if own:
-            self.kept |= other.kept
             self.writes |= other.writes
             self.exec |= other.exec
         self.dirs |= other.dirs
@@ -162,11 +156,17 @@ class Events:
         self.child_files.update(other.child_files)
         self.markers |= other.markers
 
+    def merge_data(self, other: "Events") -> None:
+        """Add what a kept result can have been made from: the data files and listings, not the code that made it."""
+        self.opens |= {p for p in other.opens if not p.endswith(".py")}
+        self.dirs |= other.dirs
+        self.child_files.update(other.child_files)
+
     def to_json(self) -> dict:
         return {
             "opens": sorted(self.opens), "loads": sorted(self.loads), "writes": sorted(self.writes), "dirs": sorted(self.dirs),
             "trees": sorted(self.trees), "absent": sorted(self.absent), "spawns": list(self.spawns.values()), "forks": self.forks,
-            "exec": sorted(self.exec), "child_files": self.child_files, "kept": sorted(self.kept),
+            "exec": sorted(self.exec), "child_files": self.child_files,
         }
 
     @classmethod
@@ -175,7 +175,6 @@ class Events:
         ev.opens, ev.writes, ev.dirs = set(data.get("opens", ())), set(data.get("writes", ())), set(data.get("dirs", ()))
         ev.loads, ev.trees, ev.absent = set(data.get("loads", ())), set(data.get("trees", ())), set(data.get("absent", ()))
         ev.spawns, ev.forks = {s["id"]: s for s in data.get("spawns", ())}, int(data.get("forks", 0))
-        ev.kept = set(data.get("kept", ()))
         ev.exec, ev.child_files = set(data.get("exec", ())), dict(data.get("child_files", {}))
         return ev
 
@@ -187,9 +186,7 @@ class Rec:
     root_n = ""  # normalised for comparison
     stack: List[Events] = []  # scopes that receive every event
     graph: Dict[str, Set[str]] = {}  # importing file -> files it imported
-    imported: Set[str] = set()  # files another file imported
     file_events: Dict[str, Events] = {}  # repository file -> the events whose result can have stayed in it (Plugin._settle)
-    late_threads: Set[Optional[int]] = set()  # threads a scope left running: what they do later belongs to no scope
     stores: Set[tuple] = set()  # executed lines that assign to something that outlives the call, since the last harvest
     state: Optional["State"] = None  # what the repository's modules keep between tests (test process only)
     first: Dict[str, str] = {}  # repository file -> the hash it had when the run first touched it
@@ -198,6 +195,11 @@ class Rec:
     boot_dir: Optional[str] = None
     in_test = False
     muted = 0  # while above zero the recorder's own work is not recorded
+    kept: Dict[str, Events] = {}  # repository file -> the data read for a result it keeps (a cache), for the tests that run its code
+    load_ran: Dict[str, Set[str]] = {}  # module -> the files with a function that ran while it was loaded: its names may hold the result
+    load_seen: Set[str] = set()  # names of the modules whose first load was looked at
+    cov: Any = None  # the measurement, while it runs in the test process
+    caches: Dict[int, list] = {}  # an lru_cache of the repository: the object, its file, its calls at the last harvest
     idle: Optional["Events"] = None  # the between-tests scope, once the session runs
     spawn_n = 0
     next_spawn: Optional[str] = None  # the id subprocess.Popen gave the child it is about to start
@@ -379,10 +381,9 @@ def _record(add, any_caller: bool = False, to_files: bool = True) -> None:
 
 def _attribute(add, scopes: List[Events], origins: Dict[str, bool]) -> None:
     """Note which repository files had a part in an event. Whether their other users inherit it is decided when the scope
-    ends (Plugin._settle), except for what a module read while it was imported and what a left-over thread does."""
-    late = threading.get_ident() in Rec.late_threads
+    ends (Plugin._settle), except for what a module read while it was imported."""
     for origin, loading in origins.items():
-        if loading or late:
+        if loading:
             add(events_of(Rec.file_events, origin))
         for ev in scopes:
             add(events_of(ev.by_origin, origin))
@@ -440,9 +441,7 @@ def _on_open(a: tuple) -> None:
         except (ValueError, NotImplementedError):
             return
         loader = True
-    if write:
-        _on_keep((path,))
-    elif mode is None and sys._getframe(2).f_code.co_name.startswith("_rmtree"):
+    if not write and mode is None and sys._getframe(2).f_code.co_name.startswith("_rmtree"):
         return  # shutil.rmtree opens folders by their name inside another one: nothing is read
     rel = rel_of(path)
     if not rel:
@@ -464,45 +463,8 @@ def _on_open(a: tuple) -> None:
         _record(lambda ev: ev.opens.add(rel), True)
 
 
-def _on_keep(a: tuple) -> None:
-    """A path written, or the new name of a renamed or linked one: the scope's work can reach a later test through it, unless
-    it lies in a temporary folder made under a unique name, which nobody finds by its name."""
-    path = abs_of(a[0])
-    if path is None or ".pyc" in os.path.basename(path) or path.startswith(("/dev/", "/proc/", "\\\\.\\")) or _pytest_makes_folder():
-        return
-    ups = [path]
-    while os.path.dirname(ups[-1]) != ups[-1]:
-        ups.append(os.path.dirname(ups[-1]))
-    for ev in Rec.stack:
-        if ev.fresh.isdisjoint(ups):
-            ev.kept.add(path)
-
-
 def _on_link(a: tuple) -> None:  # os.rename, os.link, os.symlink, _winapi.CreateJunction (source, destination)
     _REAL_DIRS.clear()
-    _on_keep((a[1],))
-
-
-def _on_fresh(a: tuple) -> None:  # tempfile.mkdtemp, tempfile.mkstemp
-    for ev in Rec.stack:
-        ev.fresh.add(abs_of(a[0]) or "")
-
-
-def _pytest_makes_folder() -> bool:
-    """True when pytest's own tmp_path code makes this event (its folders, lock file and `current` links)."""
-    f: Any = sys._getframe(3)
-    for _ in range(6):
-        if f is not None and f.f_code.co_filename.endswith((f"_pytest{os.sep}tmpdir.py", f"_pytest{os.sep}pathlib.py")):
-            return True
-        f = f.f_back if f is not None else None
-    return False
-
-
-def _on_mkdir(a: tuple) -> None:
-    """The numbered folder of tmp_path and tmp_path_factory.mktemp; not the base folder `pytest-N`, which every test can name."""
-    name = os.path.basename(abs_of(a[0]) or "")
-    if name[-1:].isdigit() and not re.match(r"pytest-\d+$", name) and _pytest_makes_folder():
-        _on_fresh(a)
 
 
 def _on_list(a: tuple) -> None:
@@ -733,7 +695,6 @@ HANDLERS = {
     "shutil.copytree": _on_tree, "shutil.copyfile": _on_tree, "shutil.move": _on_tree, "shutil.make_archive": _on_archive,
     "shutil.unpack_archive": _on_unpack,
     "os.rename": _on_link, "os.link": _on_link, "os.symlink": _on_link, "_winapi.CreateJunction": _on_link,
-    "tempfile.mkdtemp": _on_fresh, "tempfile.mkstemp": _on_fresh, "os.mkdir": _on_mkdir,
 }
 
 
@@ -759,17 +720,63 @@ def _prefixes(name: str) -> List[str]:
     return [".".join(parts[: i + 1]) for i in range(len(parts))]
 
 
-def _traced(call, importer_file: object, absname: Optional[str], fromlist: Iterable[str]):
+_loading: List[str] = []  # the repository modules being imported, innermost last
+
+
+def _repository_module(name: str) -> Optional[str]:
+    """The repository file an import of `name` is about to load, None for any other module."""
+    parent = sys.modules.get(name.rpartition(".")[0]) if "." in name else None
+    if "." in name and parent is None:
+        return None
+    Rec.muted += 1
+    try:
+        spec = importlib.machinery.PathFinder.find_spec(name, getattr(parent, "__path__", None))
+        origin = getattr(spec, "origin", None)
+        return rel_of(origin) if origin and origin.endswith(".py") else None
+    except Exception:
+        return None
+    finally:
+        Rec.muted -= 1
+
+
+def _while_loading(namespace: Optional[Dict[str, Any]]) -> bool:
+    """The top level of the module with these names is running (not one of its functions, called later)."""
+    f: Any = sys._getframe(2)
+    while f is not None:
+        if f.f_globals is namespace and f.f_code.co_name == "<module>":
+            return True
+        f = f.f_back
+    return False
+
+
+def _traced(call, namespace: Optional[Dict[str, Any]], absname: Optional[str], fromlist: Iterable[str]):
     """Run an import; record the edge importer -> imported files and the files a failed import looked for."""
     names: List[str] = []
     if absname:
         names = _prefixes(absname) + [absname + "." + f for f in fromlist if isinstance(f, str) and f != "*"]
     fresh = [n for n in names if n not in sys.modules] if Rec.state is not None else []
+    loading = None
+    if fresh and Rec.cov is not None and fresh[0] not in Rec.load_seen:
+        Rec.load_seen.add(fresh[0])  # once: loaded again later (a test that clears sys.modules), the same functions run
+        loading = _repository_module(fresh[0])
+    if loading:  # what runs from here on belongs to the modules that are loaded, what ran before to the open scopes
+        before = harvest(Rec.cov)
+        if _loading:
+            Rec.load_ran.setdefault(_loading[-1], set()).update(before)
+        else:
+            for ev in Rec.stack:
+                ev.exec |= before
+        _loading.append(loading)
     try:
         result = call()
     except ImportError as exc:
         _missing_import(getattr(exc, "name", None) or absname)
         raise
+    finally:
+        if loading:
+            _loading.pop()
+            if Rec.cov is not None:
+                Rec.load_ran.setdefault(loading, set()).update(harvest(Rec.cov))
     if absname and fromlist:  # `from app import local_settings`: `app` imports, the name is no attribute and no submodule (a file added later)
         members = getattr(result, "__dict__", {})
         for n in fromlist:
@@ -788,14 +795,19 @@ def _traced(call, importer_file: object, absname: Optional[str], fromlist: Itera
                 if r:
                     imported.append(r)
                     note_first(r)
+        importer_file = (namespace or {}).get("__file__")
         importer = rel_of(importer_file) if isinstance(importer_file, str) and importer_file.endswith(".py") else None
         if importer:
             key = (importer, absname, tuple(fromlist) if fromlist else ())
-            if key not in Rec.seen_imports:
+            if key in Rec.seen_imports or not imported:
+                pass
+            elif not _while_loading(namespace):  # an import inside a function: only the tests that get there depend on it
+                for ev in Rec.stack:
+                    ev.loads.update(imported)
+            else:
                 Rec.seen_imports.add(key)
                 edges = Rec.graph.setdefault(importer, set())
                 edges.update(r for r in imported if r != importer)
-                Rec.imported.update(r for r in imported if r != importer)
     except Exception:
         pass
     return result
@@ -837,8 +849,7 @@ def _import(name, globals=None, locals=None, fromlist=(), level=0):  # noqa: A00
             absname = f"{base}.{name}" if name else base
         except Exception:
             absname = None
-    file = (globals or {}).get("__file__") if globals is not None else None
-    return _traced(lambda: _orig_import(name, globals, locals, fromlist, level), file, absname, fromlist or ())
+    return _traced(lambda: _orig_import(name, globals, locals, fromlist, level), globals, absname, fromlist or ())
 
 
 def _import_module(name, package=None):
@@ -851,10 +862,10 @@ def _import_module(name, package=None):
         except Exception:
             absname = None
     try:
-        file = sys._getframe(1).f_globals.get("__file__")
+        namespace: Optional[Dict[str, Any]] = sys._getframe(1).f_globals
     except ValueError:
-        file = None
-    return _traced(lambda: _orig_import_module(name, package), file, absname, ())
+        namespace = None
+    return _traced(lambda: _orig_import_module(name, package), namespace, absname, ())
 
 
 _orig_copy2 = shutil.copy2
@@ -948,8 +959,32 @@ def make_coverage():
     return cov
 
 
-def harvest(cov, restart: bool = True) -> Set[str]:
-    """Stop the measurement, return the repository files with an executed line, clear it and (by default) start again."""
+_BODIES: Dict[str, Optional[Set[int]]] = {}
+
+
+def _ran_a_function(path: str, lines: Iterable[int]) -> bool:
+    """One of the executed lines is inside a function; the others ran because the file was imported."""
+    if path not in _BODIES:
+        Rec.muted += 1
+        try:
+            here = os.path.dirname(os.path.abspath(__file__))
+            if here not in sys.path:
+                sys.path.insert(0, here)
+            from select_tests import function_lines  # noqa: PLC0415
+
+            with open(path, "rb") as fh:
+                _BODIES[path] = function_lines(fh.read())
+        except OSError:
+            _BODIES[path] = None
+        finally:
+            Rec.muted -= 1
+    bodies = _BODIES[path]
+    return bodies is None or not bodies.isdisjoint(lines)
+
+
+def harvest(cov, restart: bool = True, script: bool = False) -> Set[str]:
+    """Stop the measurement, return the repository files of which a function ran (`script`: any line), clear it and (by
+    default) start again. A file that was only imported is found by its import."""
     out: Set[str] = set()
     if cov is None:
         return out
@@ -961,14 +996,22 @@ def harvest(cov, restart: bool = True) -> Set[str]:
             if lines:
                 r = rel_of(f)
                 if r:
-                    out.add(r)
+                    if script or _ran_a_function(f, lines):
+                        out.add(r)
                     note_first(r)
                     if Rec.state is not None and r.rsplit("/", 1)[-1] not in _OWN_FILES:
                         Rec.stores.update((f, n) for n in store_lines(f).keys() & set(lines))
-        cov.erase()
+        data.erase()  # the data only: cov.erase() would set the whole measurement up again, 20 ms for every test
+        for entry in Rec.caches.values():  # a call the cache answered runs no line
+            calls = sum(entry[0].cache_info()[:2])
+            if calls > entry[2]:
+                out.add(entry[1])
+            entry[2] = calls
     finally:
         if restart:
             cov.start()
+        elif not script:
+            Rec.cov = None
     return out
 
 
@@ -1072,6 +1115,9 @@ class Kept:
                 take(_names_of(o))
             elif kind == CACHE:  # its links are in the order of the last use: follow the entries, do not compare the order
                 code = getattr(getattr(o, "__wrapped__", None), "__code__", None)
+                rel = rel_of(code.co_filename) if code is not None and id(o) not in Rec.caches else None
+                if rel:
+                    Rec.caches[id(o)] = [o, rel, 0]
                 if code is None or not code.co_filename.startswith(_STDLIB) or "site-packages" in code.co_filename:  # not urlsplit and the like
                     for x in gc.get_referents(o):
                         take(x)
@@ -1114,51 +1160,42 @@ class Kept:
 
 
 class State:
-    """What the repository's modules keep between the scopes of this process, and the environment and the threads around them."""
+    """What the repository's modules keep between the scopes of this process."""
 
     def __init__(self) -> None:
         self.modules: Dict[int, Kept] = {}
         self.watched: Set[int] = set()  # ids of the namespaces of these modules
         self.known: Dict[str, Any] = {}  # name in sys.modules -> weak reference to the module looked at
         self.find_modules()
-        self.environ = self._environ()
-        self.first_threads = self.threads = set(threading.enumerate())
 
-    @staticmethod
-    def _environ() -> Dict[str, str]:
-        return {k: v for k, v in os.environ.items() if not k.startswith(("SELECT_TESTS_", "PYTEST_")) and k != "PYTHONPATH"}
+    def find_modules(self) -> None:
+        """Watch the repository modules that came without an import statement."""
+        for name, module in list(sys.modules.items()):
+            self.watch(name, module)
 
-    def find_modules(self) -> bool:
-        """Watch the repository modules that came without an import statement; True when there are any."""
-        return any([self.watch(name, module) for name, module in list(sys.modules.items())])
-
-    def watch(self, name: str, module: Any) -> bool:
-        """Compare the state of this module from now on, if it is one of the repository and not watched yet (True then)."""
+    def watch(self, name: str, module: Any) -> None:
+        """Compare the state of this module from now on, if it is one of the repository and not watched yet."""
         last = self.known.get(name)
         if (last is not None and last() is module) or not issubclass(type(module), types.ModuleType):  # cffi's only claims to be one
-            return False
+            return
         names = _names_of(module)
         if getattr(names.get("__spec__"), "_initializing", False):
-            return False  # an import cycle: the import that started it watches the module when it is complete
+            return  # an import cycle: the import that started it watches the module when it is complete
         self.known[name] = weakref.ref(module)
         rel = rel_of(names.get("__file__"))
         if not rel or not rel.endswith(".py") or _is_foreign(names) or id(names) in self.watched:
-            return False
+            return
         self.watched.add(id(names))
         self.modules[id(names)] = Kept(self.watched, rel, names, module)
-        return True
 
-    def settle(self, ev: Events, skip: Set[str]) -> None:
-        """Note in `ev` the files whose state changed since the last scope ended, and whether something changed that no module
-        holds. `skip`: test modules no code of this scope can reach."""
-        ev.wide = self.find_modules() or ev.wide
+    def settle(self, ev: Events) -> None:
+        """Note in `ev` the files whose state changed since the last scope ended."""
+        self.find_modules()
         classes: Dict[str, Set[str]] = {}
         for key, kept in list(self.modules.items()):
             if kept.module is None or kept.module() is None:
                 del self.modules[key]
                 self.watched.discard(key)
-                continue
-            if kept.rel in skip:
                 continue
             if kept.changed() or (kept.opaque and (kept.rel in ev.exec or kept.rel in ev.by_origin)):
                 ev.changed.add(kept.rel)
@@ -1168,11 +1205,6 @@ class State:
         for file, line in stores:  # it may have stored a value equal to the one before, which the comparison cannot see
             cls = store_lines(file)[line]
             ev.changed |= classes.get(cls, set()) if cls else {rel_of(file) or ""}
-        environ, threads = self._environ(), set(threading.enumerate())
-        if environ != self.environ or threads - self.threads or any(map(os.path.lexists, ev.kept)):
-            ev.wide = True
-        self.environ, self.threads = environ, threads
-        Rec.late_threads = {t.ident for t in threads - self.first_threads}
 
 
 _STORES: Dict[str, Dict[int, str]] = {}
@@ -1285,7 +1317,7 @@ def _child_finish() -> None:
     events: Events = _child["events"]  # type: ignore[assignment]
     cov = _child["cov"]
     try:
-        files = harvest(cov, restart=False) if cov is not None else set()
+        files = harvest(cov, restart=False, script=True) if cov is not None else set()
         events.exec |= files
         files |= repo_modules() | {r for r in events.opens if r.endswith(".py")}
         children = {}
@@ -1688,6 +1720,12 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
             self.startup_key = _key("s_", "startup")
             self.startup = self._push(self.startup_key)
             self.startup_open = True
+            self.ran_at_startup: Set[str] = set()
+            self._measure()
+
+        def _measure(self) -> None:
+            self.cov.start()
+            Rec.cov = self.cov
 
         # ---- scopes
         def _activate(self) -> None:
@@ -1751,79 +1789,36 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
             else:
                 self._deactivate()
 
-        def _settle(self, ev: Events, total: Events, current: Optional[str], used: Iterable[Any] = (), sources: Iterable[Events] = ()) -> None:
-            """Decide at the end of a scope who inherits its events (`sources`: the scope's own and those of its fixtures and
-            collection, merged in `total`). When a module other tests can reach keeps something else than before, or something
-            changed that belongs to no module, or it cannot be told: every file on the call stack of each event, because its
-            other users may be given the kept result instead of reading again. A changed module that had no part in any event
-            was handed the result by other code: it inherits all events. With no change the events stay with the scope."""
-            private = self._compare(ev, current)
-            try:
-                for fd in used if Rec.state is not None else ():
-                    self._settle_fixture(fd, ev, total)
-            except Exception as exc:
-                self._cannot_compare(ev, exc)
-            sources = [ev, *sources]
-            for rel in ev.changed:
-                if rel in private or not any(rel in s.by_origin for s in sources):
-                    events_of(Rec.file_events, rel).merge(total, own=False, loads=False)
-            if ev.wide or ev.changed - private:
-                for s in sources:
-                    for origin, part in s.by_origin.items():
-                        events_of(Rec.file_events, origin).merge(part, own=False)
+        def _settle(self, ev: Events, used: Iterable[Any] = (), sources: Iterable[Events] = ()) -> None:
+            """At the end of a scope (`sources`: what its fixtures and its collection did before): a module that keeps something
+            else than before may have kept a result of what was read while its code was on the call stack. The data files among it
+            count for every test that runs the module's code later, because a cache may answer instead of reading again. What
+            stays behind in another way (the environment, a file, a module the reader only hands it to) is not followed: the whole
+            suite finds it. Following it made every test depend on nearly everything the others did."""
+            if Rec.state is not None:
+                try:
+                    Rec.state.settle(ev)
+                    for fd in used:
+                        self._settle_fixture(fd, ev, sources)
+                except Exception as exc:
+                    sys.stderr.write(f"select_tests_recorder: cannot compare the state of the modules, selection gets wider: {exc!r}\n")
+                    Rec.state = None
+            for part in [ev, *sources]:
+                for rel, events in part.by_origin.items():
+                    if rel in ev.changed or Rec.state is None:
+                        events_of(Rec.kept, rel).merge_data(events)
 
-        def _compare(self, ev: Events, current: Optional[str]) -> Set[str]:
-            """Note in `ev` what changed since the last comparison; returns the test modules no other file imports."""
-            private = ({rel for rel, _, _ in self.modules.values() if rel} | {current or ""}) - Rec.imported
-            if Rec.state is None:
-                ev.wide = True
-                return private
-            try:
-                Rec.state.settle(ev, private - {current or ""})
-            except Exception as exc:
-                self._cannot_compare(ev, exc)
-            return private
-
-        def _cannot_compare(self, ev: Events, exc: Exception) -> None:
-            sys.stderr.write(f"select_tests_recorder: cannot compare the state of the modules, selection gets wider: {exc!r}\n")
-            Rec.state, ev.wide = None, True
-
-        def _given(self, fixturedef: Any, request: Any) -> List[Events]:
-            """What a wider fixture that is about to be set up can have been given: the fixtures that are set up, what the scopes
-            around it did until now, and the collection of the test module when the fixture belongs to it, has a parameter, or a
-            scope around it left something behind. What these scopes do after it is not in its result."""
-            item = getattr(request, "_pyfuncitem", None)
-            outers = [ev for ev in Rec.stack if ev is not self.idle]
-            if outers:  # a change made before the fixture is the outer scope's, not the fixture's
-                self._compare(outers[-1], self._item_rel(item) if item is not None else None)
-            found: List[Events] = []
-            for outer in outers:
-                before = Events()
-                before.merge(outer, own=False)
-                before.keep_origins(outer)
-                found.append(before)
-            defs = getattr(request, "_fixture_defs", None)  # by name, all that the test has asked for until now
-            found += self.fixtures.values() if not isinstance(defs, dict) else [
-                self.fixtures[id(fd)] for fd in defs.values() if fd is not fixturedef and id(fd) in self.fixtures
-            ]
-            base = str(getattr(fixturedef, "baseid", ""))
-            own = base.endswith(".py") or "::" in base or hasattr(request, "param")
-            if item is None:
-                found += self.collect.values()
-            elif own or any(ev.changed or ev.wide for ev in outers):
-                found += [self.collect[node.nodeid] for node in item.listchain() if node.nodeid in self.collect]
-            return found
-
-        def _settle_fixture(self, fd: Any, ev: Events, total: Events) -> None:
+        def _settle_fixture(self, fd: Any, ev: Events, sources: Iterable[Events]) -> None:
             kept = self.shared.get(id(fd))
             if kept is None:
                 return
             if kept.opaque:  # a connection, a process: what a test left there cannot be seen, its users share what the same code did
                 table = self.linked.setdefault(id(fd), {})
                 for origin, part in ev.by_origin.items():
-                    events_of(table, origin).merge(part, own=False)
+                    events_of(table, origin).merge_data(part)
             elif kept.changed():
-                self.fixtures.setdefault(id(fd), Events()).merge(total, own=False)
+                for part in [ev, *sources]:
+                    self.fixtures.setdefault(id(fd), Events()).merge_data(part)
 
         def _open_idle(self) -> None:
             if not self._scope:
@@ -1846,6 +1841,7 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
         def pytest_sessionstart(self, session):  # type: ignore[no-untyped-def]
             if self.startup_open:  # conftest and plugin loading is over; the controller starts its workers after this
                 self.startup_open = False
+                self.ran_at_startup = harvest(self.cov, restart=False)
                 self._pop(self.startup, self.startup_key)
             self.is_worker = hasattr(self.config, "workerinput")
             if self.is_worker:
@@ -1895,6 +1891,7 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
             key = _key("c_", collector.nodeid)
             ev = self._push(key)
             failed = False
+            self._measure()
             try:
                 outcome = yield
                 try:
@@ -1902,8 +1899,9 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                 except BaseException:  # the collector raised: the module is broken until it collects again
                     failed = True
             finally:
+                ev.exec |= harvest(self.cov, restart=False)
                 self._pop(ev, key)
-                self._settle(ev, ev, self._item_rel(collector))
+                self._settle(ev)
                 kept = self.collect.setdefault(collector.nodeid, Events())
                 kept.merge(ev)
                 kept.keep_origins(ev)
@@ -1948,7 +1946,6 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
             before = harvest(self.cov)  # what the test executed so far goes to the test, the fixture starts clean
             for outer in Rec.stack:
                 outer.exec |= before
-            sources = self._given(fixturedef, request)
             ev = self._push(key)
             try:
                 yield
@@ -1956,10 +1953,7 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                 got = harvest(self.cov)
                 ev.exec |= got
                 self._pop(ev, key)
-                total = Events()
-                for part in [*sources, ev]:
-                    total.merge(part, own=part is ev)
-                self._settle(ev, total, self._item_rel(request.node), (), sources)
+                self._settle(ev)
                 kept = self.fixtures.setdefault(id(fixturedef), Events())
                 kept.merge(ev)
                 kept.keep_origins(ev)
@@ -1985,7 +1979,7 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
             key = _key("t_", item.nodeid)
             ev = self._push(key)
             Rec.in_test = True
-            self.cov.start()
+            self._measure()
             try:
                 yield
             finally:
@@ -1998,7 +1992,7 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                     total = Events()
                     for part in [*sources, ev]:
                         total.merge(part)
-                    self._settle(ev, total, self._item_rel(item), used or (), sources)
+                    self._settle(ev, used or (), sources)
                     total.merge(self.startup)
                     links = [id(fd) for fd in used or ()]
                     self.partials[item.nodeid] = (self._item_rel(item), total, links)
@@ -2023,6 +2017,7 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
         def _assemble(self, test_rel: Optional[str], total: Events, links: Iterable[int] = ()) -> dict:
             """The record of one test: its own scopes, the between-tests work, and what can have stayed in the code it reaches."""
             tables = [Rec.file_events] + [self.linked[i] for i in links if i in self.linked]
+            ran = set(self.ran_at_startup)
             total.merge(self.idle)
             base = {test_rel} if test_rel else set()
             if test_rel:
@@ -2035,22 +2030,29 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                         break
                     folder = os.path.dirname(folder)
             base |= self.global_roots
-            merged: Set[str] = set()
-            while True:  # the events of every file the test reaches, and the files those events reach in turn
-                roots = set(base) | total.exec | {r for r in total.opens | total.loads | set(total.child_files) if r.endswith(".py")}
-                reach = _closure(roots)
-                fresh = reach - merged
-                if not fresh:
+            direct = set(Rec.graph.get(test_rel, ())) | total.loads if test_rel else set(total.loads)  # the names the test itself can use
+            used: Set[str] = set()
+            given: Set[str] = set()
+            while True:  # what the modules the test uses read while they were loaded or keep, and the code that runs for them
+                ran = ran | base | total.exec
+                near = (ran | direct) - used
+                if not near and not (ran & Rec.kept.keys()) - given:
                     break
-                merged |= fresh
-                for m in fresh:
+                used |= near
+                ran = ran.union(*(Rec.load_ran.get(m, ()) for m in near))
+                for m in sorted(near):
                     for table in tables:
-                        got = table.get(m)
-                        if got is not None:
-                            total.merge(got)
+                        if m in table:
+                            total.merge(table[m])
+                for m in sorted((ran & Rec.kept.keys()) - given):  # a cache answers only when the code of its module is called
+                    given.add(m)
+                    total.merge(Rec.kept[m])
+            reach = _closure(ran | direct | {r for r in total.opens | total.loads | set(total.child_files) if r.endswith(".py")})
             facts = spawn_facts(list(total.spawns.values()))
             attempted = total.opens | total.absent
             paths = (reach | total.exec | total.opens | total.loads | set(total.child_files) | facts["files"] | total.absent) - total.writes
+            whole = base | ran | total.exec | total.opens | set(total.child_files) | facts["files"]
+            imported = {p for p in paths - whole if p.endswith(".py")}
             deps = []
             for p in sorted(paths):
                 h = hash_file(p)
@@ -2070,7 +2072,7 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                 incomplete = "a Python process the test started was not traced (explicit env, python -S/-I, os.spawnve ...)"
             return {
                 "file": test_rel, "deps": deps, "dirs": sorted(total.dirs), "programs": sorted(facts["programs"]),
-                "folders": sorted(facts["folders"] | total.trees), "incomplete": incomplete,
+                "folders": sorted(facts["folders"] | total.trees), "incomplete": incomplete, "imported": sorted(imported),
             }
 
         def pytest_runtest_logreport(self, report):  # type: ignore[no-untyped-def]
@@ -2166,8 +2168,13 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                     for key in ("dirs", "programs", "folders"):
                         rec[key] = sorted(set(rec[key]) | set(controller_record[key]))
                     rec["incomplete"] = rec["incomplete"] or controller_record["incomplete"]
+            store_path = Path(self.root) / self.cfg["store"]
+            old = st.load_store(store_path)
+            earlier = old["tests"] if old is not None and old["fingerprint"] == self.fingerprint else None
             for nodeid, outcome in self.outcomes.items():  # a test whose process died has a report but no record
                 if nodeid not in records:
+                    if outcome != "failed" and nodeid in (earlier or ()):
+                        continue  # the earlier record still says what it reads: it is selected again only when that changed
                     f = self._nodeid_file(nodeid)
                     if f:
                         cause = "" if outcome == "failed" else "the process ended before the recorder wrote the record of this test"
@@ -2198,10 +2205,12 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                 got = lower.get(p.lower())
                 return got
 
+            shapes: Dict[str, Optional[str]] = {}
             for nodeid, rec in records.items():
                 file = rec.get("file")
                 if not file:
                     continue
+                imported = set(rec.get("imported", ()))
                 file = canon(file) or file
                 if rec.get("module") and not st.is_test_file(file, self.cfg):  # a package or helper module with no test is no test file
                     continue
@@ -2213,7 +2222,12 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                         continue
                     if len(entry) > 2 and c not in fileset and c in written:  # a generated file the run itself rewrote: the next run starts from what this one left
                         h = entry[2]
-                    deps.append([c, h])
+                    if p in imported and h is not None and h == self.disk.hash(c):
+                        if c not in shapes:
+                            shapes[c] = self.disk.shape(c)
+                        deps.append([c, h, shapes[c]])
+                    else:
+                        deps.append([c, h])
                 watches = []
                 ext = self.cfg["external_reads"]
                 for prog in rec["programs"]:
@@ -2245,21 +2259,26 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                 }
                 if nodeid in self.seconds:
                     new[nodeid]["seconds"] = round(sum(self.seconds[nodeid].values()), 1)
-            store_path = Path(self.root) / self.cfg["store"]
-            old = st.load_store(store_path)
             tests: Dict[str, dict] = {}
-            if old is not None and old["fingerprint"] == self.fingerprint:
+            if earlier is not None:
                 collected = {self._nodeid_file(n) for n in seen}
                 partial = self._partial_files()
                 if getattr(self.config.option, "lf", False):  # --lf filters at collection and reports nothing deselected
                     partial = partial | collected
-                for k, v in old["tests"].items():
+                for k, v in earlier.items():
                     f = v.get("file")
                     if f not in fileset or k in new:
                         continue
                     if f in collected and f not in partial and k not in seen:
                         continue  # its file was collected whole and the test is gone
                     tests[k] = v  # it did not run this time: keep what was recorded
+            elif old is not None:
+                left = {v.get("file") for v in old["tests"].values()} & fileset - {v["file"] for v in new.values()}
+                if left:  # a run of some tests, under other rules or from another branch: one whole run is worth more than these
+                    self.notice = [f"select_tests_recorder: not recorded, {self.cfg['store']} belongs to another environment or version of the "
+                                   f"always_all files and holds {len(left)} test file(s) this run did not cover; a whole run replaces it"]
+                    self.disk.close()
+                    return
             tests.update(new)
             st.write_store(store_path, {"version": st.STORE_VERSION, "fingerprint": self.fingerprint, "tests": tests})
             self.disk.close()

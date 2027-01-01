@@ -57,6 +57,7 @@ folders, a glob without `/` matches at any depth):
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import math
@@ -71,7 +72,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-RECORDER_VERSION = 4
+RECORDER_VERSION = 5
 STORE_VERSION = 1
 MAP_KEYS = {
     "version", "test_roots", "test_globs", "test_exclude", "exclude", "always_all", "docs_only", "store", "external_reads",
@@ -350,6 +351,36 @@ def hash_bytes(data: bytes) -> str:
     return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()[:16]
 
 
+def function_lines(data: bytes) -> Optional[Set[int]]:
+    """The lines of Python source that run only when a function is called: every body that starts below its `def`. None when
+    the source does not parse."""
+    try:
+        todo: List[ast.AST] = [ast.parse(data)]
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    out: Set[int] = set()
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            head = max([node.lineno, *(getattr(n, "end_lineno", 0) or 0 for n in [*ast.walk(node.args), *([node.returns] if node.returns else [])])])
+            first = node.body[0].lineno
+            if first > head:
+                out.update(range(first, (node.end_lineno or first) + 1))
+                continue
+        todo.extend(ast.iter_child_nodes(node))
+    return out
+
+
+def shape_bytes(data: bytes) -> Optional[str]:
+    """Hash of what a Python file gives to code that imports it and calls none of its functions: everything but the function
+    bodies. None when it does not parse: compare the whole content then."""
+    data = data.replace(b"\r\n", b"\n")
+    bodies = function_lines(data)
+    if bodies is None:
+        return None
+    return hashlib.sha256(b"\n".join(line for n, line in enumerate(data.split(b"\n"), 1) if n not in bodies)).hexdigest()[:16]
+
+
 class Disk:
     """The repository as it is on disk, with a stat-keyed hash cache beside the store."""
 
@@ -397,6 +428,12 @@ class Disk:
             result = None
         self._hash[rel] = result
         return result
+
+    def shape(self, rel: str) -> Optional[str]:
+        try:
+            return shape_bytes((self.root / rel).read_bytes())
+        except OSError:
+            return None
 
     def close(self) -> None:
         if self._dirty:
@@ -446,6 +483,10 @@ class Tree:
         if rel not in self._hash:
             self.prefetch([rel])
         return self._hash[rel]
+
+    def shape(self, rel: str) -> Optional[str]:
+        data = snapshot_blobs(self.root, self.source, [rel]).get(rel)
+        return shape_bytes(data) if data is not None else None
 
     def close(self) -> None:
         return None
@@ -562,6 +603,7 @@ def select(root: Path, cfg: dict, snap, store: Optional[dict], map_rel: str) -> 
     snap.prefetch(need)
     listing = ListingIndex(files)
     watch_memo: Dict[Tuple[Optional[Tuple[str, ...]]], str] = {}
+    shapes: Dict[str, Optional[str]] = {}
     reasons: Dict[str, str] = {}
     for nodeid, rec in sorted(tests.items()):
         f = rec.get("file")
@@ -571,8 +613,13 @@ def select(root: Path, cfg: dict, snap, store: Optional[dict], map_rel: str) -> 
         if rec.get("outcome") != "passed":
             why = "failed in the recorded run"
         if not why:
-            for path, h in rec.get("deps", ()):
+            for path, h, *shape in rec.get("deps", ()):
                 if snap.hash(path) != h:
+                    if shape and shape[0] is not None:  # imported only: a change inside a function cannot reach this test
+                        if path not in shapes:
+                            shapes[path] = snap.shape(path)
+                        if shapes[path] == shape[0]:
+                            continue
                     why = f"{path} changed" if path in fileset else f"{path} was deleted"
                     break
         if not why:

@@ -88,13 +88,6 @@ class KeptResultTests(MiniCase):
     def test_a_buffer_that_is_filled_in_place(self):
         self.helper("import io\n\n_B = io.StringIO()\n\ndef get():\n    if not _B.getvalue():\n        _B.write(read('data/f.txt'))\n    return _B.getvalue()\n")
 
-    def test_a_value_a_helper_stores_in_another_module(self):
-        self.both_selected({
-            "pkg/box.py": "ITEMS = {}\n",
-            "pkg/helper.py": READ + "from pkg import box\n\ndef get():\n    box.ITEMS.setdefault('f', read('data/f.txt'))\n    return True\n",
-            "tests/test_b.py": "from pkg import box\n\ndef test_b():\n    assert box.ITEMS.get('f', 'x')\n",
-        })
-
     def test_a_module_loaded_by_path_and_kept_by_a_helper(self):
         self.both_selected({
             "extra/tool.py": "VALUE = open('data/f.txt', encoding='utf-8').read()\n",
@@ -103,15 +96,6 @@ class KeptResultTests(MiniCase):
                 "        spec = importlib.util.spec_from_file_location('tool', 'extra/tool.py')\n        _M = importlib.util.module_from_spec(spec)\n"
                 "        spec.loader.exec_module(_M)\n    return _M.VALUE\n"
             ),
-        })
-
-    def test_a_global_of_a_conftest(self):
-        self.both_selected({
-            "tests/conftest.py": (
-                "import pytest\n\n_KEPT = {}\n\n@pytest.fixture\ndef text():\n    if 'f' not in _KEPT:\n"
-                "        with open('data/f.txt', encoding='utf-8') as fh:\n            _KEPT['f'] = fh.read()\n    return _KEPT['f']\n"
-            ),
-            "tests/test_a.py": "def test_a(text):\n    assert text\n", "tests/test_b.py": "def test_b(text):\n    assert text\n",
         })
 
     def test_a_session_fixture_and_what_a_test_adds_to_its_value(self):
@@ -144,22 +128,6 @@ class KeptResultTests(MiniCase):
             "pkg/helper.py": (
                 "import subprocess, sys\n\n_OUT = {}\n\ndef get():\n    if 'f' not in _OUT:\n"
                 "        _OUT['f'] = subprocess.run([sys.executable, 'pkg/worker.py'], capture_output=True, text=True).stdout\n    return _OUT['f']\n"
-            ),
-        })
-
-    def test_a_file_one_test_writes_and_the_next_reads(self):
-        target = os.path.join(new_temp("select-tests-shared-"), "out.txt").replace("\\", "/")
-        self.addCleanup(rmtree, os.path.dirname(target))
-        make = f"TARGET = {target!r}\n\n"
-        self.helper(make + (
-            "import os\n\ndef get():\n    if not os.path.exists(TARGET):\n        text = read('data/f.txt')\n        with open(TARGET + '.new', 'w', encoding='utf-8') as fh:\n"
-            "            fh.write(text)\n        os.replace(TARGET + '.new', TARGET)\n    return read(TARGET)\n"
-        ))
-        os.unlink(target)
-        self.both_selected({
-            "pkg/worker.py": f"import sys\nopen({target!r}, 'w', encoding='utf-8').write(open('data/f.txt', encoding='utf-8').read())\n",
-            "pkg/helper.py": READ + make + (
-                "import os, subprocess, sys\n\ndef get():\n    if not os.path.exists(TARGET):\n        subprocess.run([sys.executable, 'pkg/worker.py'], check=True)\n    return read(TARGET)\n"
             ),
         })
 
@@ -205,47 +173,6 @@ class KeptResultTests(MiniCase):
             **{"tests/test_a.py": "import pytest\nfrom pkg import helper\n\n@pytest.mark.parametrize('c', [helper.get()])\ndef test_a(c):\n    assert c\n"},
         )
 
-    # A wider fixture that leaves something behind: what it was given before it ran counts, whoever read it.
-    def fixture_keeps(self, conftest: str, test_a: str, helper: str = "") -> None:
-        """The session fixture `svc` puts what it was given into the environment; test_b only looks there."""
-        self.both_selected({
-            "pkg/helper.py": READ + helper,
-            "tests/conftest.py": "import os\nimport pytest\nfrom pkg import helper\n\n" + conftest,
-            "tests/test_a.py": test_a,
-            "tests/test_b.py": "import os\n\ndef test_b():\n    assert os.environ['ST_SVC']\n",
-        })
-
-    def test_a_wider_fixture_keeps_the_value_of_another_fixture(self):
-        cfg = "@pytest.fixture(scope='session')\ndef cfg():\n    return helper.read('data/f.txt').strip()\n\n"
-        self.fixture_keeps(
-            cfg + "@pytest.fixture(scope='session')\ndef svc(cfg):\n    os.environ['ST_SVC'] = cfg\n", "def test_a(svc):\n    pass\n"
-        )
-        self.fixture_keeps(
-            cfg + "@pytest.fixture(scope='session')\ndef svc(request):\n    os.environ['ST_SVC'] = request.getfixturevalue('cfg')\n",
-            "def test_a(cfg, svc):\n    pass\n",
-        )
-
-    def test_a_wider_fixture_keeps_what_the_test_left_before_it(self):
-        svc = "@pytest.fixture(scope='session')\ndef svc():\n    os.environ['ST_SVC'] = helper.BOX[0]\n"
-        self.fixture_keeps(
-            svc, "from pkg import helper\n\ndef test_a(request):\n    helper.BOX.append(helper.read('data/f.txt').strip())\n    request.getfixturevalue('svc')\n",
-            "BOX = []\n",
-        )
-        self.fixture_keeps(
-            svc,
-            "from pkg import helper\n\nTEXT = helper.read('data/f.txt').strip()\n\ndef test_a(request):\n    helper.BOX.append(TEXT)\n    request.getfixturevalue('svc')\n",
-            "BOX = []\n",
-        )
-
-    def test_a_wider_fixture_of_a_test_module_keeps_what_the_module_read(self):
-        head = "import os\nimport pytest\nfrom pkg import helper\n\nTEXT = helper.read('data/f.txt').strip()\n\n"
-        use = "\ndef test_a(svc):\n    pass\n"
-        self.fixture_keeps("", head + "@pytest.fixture(scope='module')\ndef svc():\n    os.environ['ST_SVC'] = TEXT\n" + use)
-        self.fixture_keeps(
-            "@pytest.fixture(scope='session')\ndef svc(request):\n    os.environ['ST_SVC'] = request.param\n",
-            head + "@pytest.mark.parametrize('svc', [TEXT], indirect=True)" + use,
-        )
-
     # -- and nothing more than that
     def test_a_read_that_leaves_nothing_behind_stays_with_its_test(self):
         helper = READ + "import subprocess, sys\n\nTRACE = []\n\ndef run(path):\n    subprocess.run([sys.executable, path], check=True)\n"
@@ -263,22 +190,64 @@ class KeptResultTests(MiniCase):
             self.assertEqual(self.selected_after(root, rel, "x = 1\n"), ["tests/test_a.py"], rel)
         self.assertEqual(self.selected_after(root, "data/g.txt", "x\n"), ["tests/test_b.py"])
 
-    def test_what_a_test_reads_after_a_wider_fixture_changed_something_stays_with_it(self):
-        """A session fixture that sets an environment variable or starts a thread, as a Spark session does: the reads of the
-        test that happened to need it first are not the other tests' of the process."""
+    def test_a_read_stays_with_its_test_when_a_module_its_reader_cannot_reach_changed(self):
+        """test_a fills the cache of `settings`; `reader` never imports it, so nothing it read can come back from there."""
         root = self.recorded({
-            "data/f.txt": "f\n", "data/s.txt": "s\n", "pkg/helper.py": READ,
-            "tests/conftest.py": (
-                "import os, threading, time\nimport pytest\nfrom pkg import helper\n\n@pytest.fixture(scope='session')\ndef svc():\n"
-                "    os.environ['ST_SVC'] = helper.read('data/s.txt')\n    threading.Thread(target=time.sleep, args=(60,), daemon=True).start()\n    yield object()\n\n"
-                "@pytest.fixture(autouse=True)\ndef started(request):\n    if 'svc' in request.fixturenames:\n        request.getfixturevalue('svc')\n    yield\n"
-            ),
-            "tests/test_a.py": "from pkg import helper\n\ndef test_a(svc):\n    assert helper.read('data/f.txt')\n",
-            "tests/test_b.py": "def test_b(svc):\n    assert svc\n",
-            "tests/test_c.py": "import os\n\ndef test_c():\n    assert os.environ['ST_SVC']\n",
+            "pkg/__init__.py": "", "data/f.txt": "1\n", "data/g.txt": "1\n", "data/s.txt": "1\n",
+            "pkg/reader.py": "def read(p):\n    with open(p, encoding='utf-8') as fh:\n        return fh.read()\n",
+            "pkg/settings.py": "_C = {}\n\ndef load():\n    if not _C:\n        with open('data/s.txt', encoding='utf-8') as fh:\n            _C['s'] = fh.read()\n    return _C['s']\n",
+            "pkg/user.py": "from pkg import reader\n_L = {}\n\ndef text(p):\n    if p not in _L:\n        _L[p] = reader.read(p)\n    return _L[p]\n",
+            "tests/test_a.py": "from pkg import reader, settings\n\ndef test_a():\n    assert reader.read('data/f.txt') and settings.load()\n",
+            "tests/test_b.py": "from pkg import reader\n\ndef test_b():\n    assert reader.read\n",
+            "tests/test_c.py": "from pkg import settings\n\ndef test_c():\n    assert settings.load()\n",
+            "tests/test_d.py": "from pkg import user\n\ndef test_d():\n    assert user.text('data/g.txt')\n",
+            "tests/test_e.py": "from pkg import user\n\ndef test_e():\n    assert user.text('data/g.txt')\n",
         })
-        self.assertEqual(self.selected_after(root, "data/f.txt", "x\n"), ["tests/test_a.py"])
-        self.assertEqual(self.selected_after(root, "data/s.txt", "x\n"), ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"])
+        self.assertEqual(self.selected_after(root, "data/f.txt", "2\n"), ["tests/test_a.py"])
+        self.assertEqual(self.selected_after(root, "data/s.txt", "2\n"), ["tests/test_a.py", "tests/test_c.py"])  # what the cache holds
+        self.assertEqual(self.selected_after(root, "data/g.txt", "2\n"), ["tests/test_d.py", "tests/test_e.py"])
+
+    def test_a_read_stays_with_its_test_when_another_module_keeps_something(self):
+        """test_a fills the cache of `settings`; what it read through `reader` must not reach the other users of `reader`."""
+        root = self.recorded({
+            "pkg/__init__.py": "", "data/f.txt": "1\n", "data/s.txt": "1\n",
+            "pkg/reader.py": "def read(p):\n    with open(p, encoding='utf-8') as fh:\n        return fh.read()\n",
+            "pkg/settings.py": "_C = {}\n\ndef load():\n    if not _C:\n        with open('data/s.txt', encoding='utf-8') as fh:\n            _C['s'] = fh.read()\n    return _C['s']\n\ndef other():\n    return 1\n",
+            "tests/test_a.py": "from pkg import reader, settings\n\ndef test_a():\n    assert reader.read('data/f.txt') and settings.load()\n",
+            "tests/test_b.py": "from pkg import reader\n\ndef test_b():\n    assert reader.read('pkg/__init__.py') == ''\n",
+            "tests/test_c.py": "from pkg import settings\n\ndef test_c():\n    assert settings.load()\n",
+            "tests/test_d.py": "from pkg import settings\n\ndef test_d():\n    assert settings\n",
+        })
+        self.assertEqual(self.selected_after(root, "data/f.txt", "2\n"), ["tests/test_a.py"])
+        self.assertEqual(self.selected_after(root, "data/s.txt", "2\n"), ["tests/test_a.py", "tests/test_c.py"])  # test_d imports it and never asks
+
+    def test_data_read_while_loading_counts_for_the_tests_that_use_the_module(self):
+        """`conf` reads its file while it is imported. test_c only imports something that imports it."""
+        root = self.recorded({
+            "pkg/__init__.py": "", "data/c.txt": "1\n",
+            "pkg/conf.py": "with open('data/c.txt', encoding='utf-8') as fh:\n    LIMIT = fh.read()\n\ndef limit():\n    return LIMIT\n",
+            "pkg/lib.py": "from pkg import conf\n\ndef size():\n    return conf.limit()\n\ndef plain():\n    return 1\n", "pkg/far.py": "from pkg import lib\nX = 1\n",
+            "tests/test_a.py": "from pkg import conf\n\ndef test_a():\n    assert conf.LIMIT\n",
+            "tests/test_b.py": "from pkg import lib\n\ndef test_b():\n    assert lib.size()\n",
+            "tests/test_c.py": "from pkg import far\n\ndef test_c():\n    assert far.X\n",
+        })
+        self.assertEqual(self.selected_after(root, "data/c.txt", "2\n"), ["tests/test_a.py", "tests/test_b.py"])
+
+    def test_a_module_that_is_only_imported_counts_without_its_function_bodies(self):
+        """A constant, a signature or a result computed while loading reaches the importer; the inside of a function does not."""
+        lib = "LIMIT = 1\n\ndef used():\n    return 1\n\ndef unused(a=1):\n    x = a\n    return x\n"
+        root = self.recorded({
+            "pkg/__init__.py": "", "pkg/lib.py": lib, "pkg/calc.py": "def table():\n    return [1]\n", "pkg/tab.py": "from pkg import calc\nTABLE = calc.table()\n",
+            "tests/test_a.py": "from pkg import lib\n\ndef test_a():\n    assert lib.used()\n",
+            "tests/test_b.py": "from pkg import lib\n\ndef test_b():\n    assert lib.LIMIT\n",
+            "tests/test_c.py": "from pkg import tab\n\ndef test_c():\n    assert tab.TABLE\n",
+            "tests/test_d.py": "def test_d():\n    from pkg import lib\n    assert lib.LIMIT\n",
+        })
+        everyone = ["tests/test_a.py", "tests/test_b.py", "tests/test_d.py"]
+        self.assertEqual(self.selected_after(root, "pkg/lib.py", lib.replace("    x = a", "    x = a + 1")), ["tests/test_a.py"])
+        self.assertEqual(self.selected_after(root, "pkg/lib.py", lib.replace("LIMIT = 1", "LIMIT = 2")), everyone)
+        self.assertEqual(self.selected_after(root, "pkg/lib.py", lib.replace("a=1", "a=2")), everyone)
+        self.assertEqual(self.selected_after(root, "pkg/calc.py", "def table():\n    return [2]\n"), ["tests/test_c.py"])
 
     def test_a_script_one_test_module_loads_by_path_is_no_dependency_of_the_others(self):
         load = (

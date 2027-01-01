@@ -4,6 +4,12 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Changed
+- `writing-selectable-tests`: a test no longer depends on what other tests touched. A file counts in full when code of it ran, and without its function bodies when it was only imported; state left behind in the environment, a file, a thread or a foreign module is no longer followed (the whole suite finds it). On a suite of 222 test files the median commit selects 32 files instead of 173. The recorder version is 5: the next run records everything once.
+
+### Fixed
+- `writing-selectable-tests`: a run of some tests under another fingerprint (an older branch, another recorder version) no longer replaces the record of the whole suite, and a passed test whose worker process died keeps its earlier record instead of depending on every file.
+
 ## [0.15.3] - 2027-01-02
 
 ### Fixed
