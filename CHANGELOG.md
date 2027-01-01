@@ -13,6 +13,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - PRINCIPLES §3.3: a description puts the main use first, leaves out how the skill works inside and is as short as the trigger evaluation allows. The existing descriptions are not changed yet.
 - README: says that skill selection has been tested only with Claude so far.
 
+### Fixed
+- writing-selectable-tests: when a session or module fixture set an environment variable or changed a module (a Spark session, for example), the first test of each process that used it passed its own later reads on to all tests of that process, so a change selected too many. Those reads now stay with that test; what the fixture itself was given still counts for all.
+
 ## [0.14.0] - 2026-12-31
 
 ### Added

@@ -1757,23 +1757,12 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
             changed that belongs to no module, or it cannot be told: every file on the call stack of each event, because its
             other users may be given the kept result instead of reading again. A changed module that had no part in any event
             was handed the result by other code: it inherits all events. With no change the events stay with the scope."""
-            state = Rec.state
-            private: Set[str] = set()
+            private = self._compare(ev, current)
             try:
-                if state is None:
-                    ev.wide = True
-                else:
-                    private = ({rel for rel, _, _ in self.modules.values() if rel} | {current or ""}) - Rec.imported  # test modules
-                    state.settle(ev, private - {current or ""})
-                    for fd in used:
-                        self._settle_fixture(fd, ev, total)
+                for fd in used if Rec.state is not None else ():
+                    self._settle_fixture(fd, ev, total)
             except Exception as exc:
-                sys.stderr.write(f"select_tests_recorder: cannot compare the state of the modules, selection gets wider: {exc!r}\n")
-                Rec.state, ev.wide = None, True
-            for outer in Rec.stack:  # what an outer scope did before belongs to this change as well
-                if outer is not self.idle and outer is not ev:
-                    outer.changed |= ev.changed
-                    outer.wide = outer.wide or ev.wide
+                self._cannot_compare(ev, exc)
             sources = [ev, *sources]
             for rel in ev.changed:
                 if rel in private or not any(rel in s.by_origin for s in sources):
@@ -1782,6 +1771,48 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                 for s in sources:
                     for origin, part in s.by_origin.items():
                         events_of(Rec.file_events, origin).merge(part, own=False)
+
+        def _compare(self, ev: Events, current: Optional[str]) -> Set[str]:
+            """Note in `ev` what changed since the last comparison; returns the test modules no other file imports."""
+            private = ({rel for rel, _, _ in self.modules.values() if rel} | {current or ""}) - Rec.imported
+            if Rec.state is None:
+                ev.wide = True
+                return private
+            try:
+                Rec.state.settle(ev, private - {current or ""})
+            except Exception as exc:
+                self._cannot_compare(ev, exc)
+            return private
+
+        def _cannot_compare(self, ev: Events, exc: Exception) -> None:
+            sys.stderr.write(f"select_tests_recorder: cannot compare the state of the modules, selection gets wider: {exc!r}\n")
+            Rec.state, ev.wide = None, True
+
+        def _given(self, fixturedef: Any, request: Any) -> List[Events]:
+            """What a wider fixture that is about to be set up can have been given: the fixtures that are set up, what the scopes
+            around it did until now, and the collection of the test module when the fixture belongs to it, has a parameter, or a
+            scope around it left something behind. What these scopes do after it is not in its result."""
+            item = getattr(request, "_pyfuncitem", None)
+            outers = [ev for ev in Rec.stack if ev is not self.idle]
+            if outers:  # a change made before the fixture is the outer scope's, not the fixture's
+                self._compare(outers[-1], self._item_rel(item) if item is not None else None)
+            found: List[Events] = []
+            for outer in outers:
+                before = Events()
+                before.merge(outer, own=False)
+                before.keep_origins(outer)
+                found.append(before)
+            defs = getattr(request, "_fixture_defs", None)  # by name, all that the test has asked for until now
+            found += self.fixtures.values() if not isinstance(defs, dict) else [
+                self.fixtures[id(fd)] for fd in defs.values() if fd is not fixturedef and id(fd) in self.fixtures
+            ]
+            base = str(getattr(fixturedef, "baseid", ""))
+            own = base.endswith(".py") or "::" in base or hasattr(request, "param")
+            if item is None:
+                found += self.collect.values()
+            elif own or any(ev.changed or ev.wide for ev in outers):
+                found += [self.collect[node.nodeid] for node in item.listchain() if node.nodeid in self.collect]
+            return found
 
         def _settle_fixture(self, fd: Any, ev: Events, total: Events) -> None:
             kept = self.shared.get(id(fd))
@@ -1917,6 +1948,7 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
             before = harvest(self.cov)  # what the test executed so far goes to the test, the fixture starts clean
             for outer in Rec.stack:
                 outer.exec |= before
+            sources = self._given(fixturedef, request)
             ev = self._push(key)
             try:
                 yield
@@ -1924,7 +1956,10 @@ def _make_plugin(config, map_option, root_option):  # type: ignore[no-untyped-de
                 got = harvest(self.cov)
                 ev.exec |= got
                 self._pop(ev, key)
-                self._settle(ev, ev, self._item_rel(request.node))
+                total = Events()
+                for part in [*sources, ev]:
+                    total.merge(part, own=part is ev)
+                self._settle(ev, total, self._item_rel(request.node), (), sources)
                 kept = self.fixtures.setdefault(id(fixturedef), Events())
                 kept.merge(ev)
                 kept.keep_origins(ev)
