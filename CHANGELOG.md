@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.15.0] - 2027-01-01
+
 ### Added
 - reviewing-dangerous-commands: the adapter key `judge_unclear`. With it the judge model answers, in every harness, the questions where a call does not show that it touches what is the owner's: `kubectl`, `oc` or `helm` without a namespace, a strong delete word of an unknown tool, and deleting databases or volume claims with a declared test name. Without the key nothing changes. Copy the extension again after upgrading.
 - reviewing-dangerous-commands: `references/design.md` records why the strict rules are strict, the bypasses that security reviews found and the known gaps, to be read before a rule is loosened.
@@ -423,7 +425,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.11.0...v0.12.0
