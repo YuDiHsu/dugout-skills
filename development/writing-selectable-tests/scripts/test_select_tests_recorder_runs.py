@@ -40,14 +40,19 @@ class RunTests(ProjectCase):
         self.assertEqual({k: v for k, v in after.items() if "test_bad" not in k}, {k: v for k, v in before.items() if "test_bad" not in k})
         self.assertEqual(select(root), [])
 
-    def test_a_run_under_another_fingerprint_starts_a_new_store(self):
+    def test_under_another_fingerprint_only_a_whole_run_starts_a_new_store(self):
         root = self.project()
         self.assertEqual(run_pytest(root).returncode, 0)
+        before = store_of(root)
         write(root, "uv.lock", "# another lock\n")
         self.assertEqual(select(root), ["ALL"])
-        self.assertEqual(run_pytest(root, "tests/test_always.py").returncode, 0)
-        self.assertEqual({r["file"] for r in store_of(root)["tests"].values()}, {"tests/test_always.py"})
-        self.assertEqual(select(root), sorted(set(TESTS) - {"tests/test_always.py"}))  # the others have no record yet
+        done = run_pytest(root, "tests/test_always.py")  # from another branch, for instance: the whole record is worth more
+        self.assertEqual(done.returncode, 0)
+        self.assertIn("not recorded", done.stdout)
+        self.assertEqual(store_of(root), before)
+        self.assertEqual(run_pytest(root).returncode, 0)
+        self.assertNotEqual(store_of(root)["fingerprint"], before["fingerprint"])
+        self.assertEqual(select(root), [])
 
     def test_recording_can_be_switched_off_and_the_tests_that_ran_are_selected_again(self):
         root = self.project()

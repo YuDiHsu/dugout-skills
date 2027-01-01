@@ -178,5 +178,23 @@ class ProcessTests(MiniCase):
         self.assertEqual(self.selected_after(root, "data/a.txt", "changed\n"), ["tests/test_shell.py"])
 
 
+@unittest.skipUnless(HAVE and HAVE_XDIST, "needs pytest, coverage and pytest-xdist")
+class LostWorkerTests(MiniCase):
+    def test_a_passed_test_of_a_worker_that_died_keeps_its_earlier_record(self):
+        root = self.recorded({
+            "data/a.txt": "1\n", "other.txt": "1\n",
+            "tests/test_a.py": "def test_a():\n    assert open('data/a.txt', encoding='utf-8').read()\n",
+            "tests/test_z.py": "def test_z():\n    pass\n",
+        })
+        before = store_of(root)["tests"]["tests/test_a.py::test_a"]
+        write(root, "tests/test_z.py", "import os\n\ndef test_z():\n    os._exit(3)\n")
+        run_pytest(root, "-n", "1")
+        self.assertEqual(store_of(root)["tests"]["tests/test_a.py::test_a"], before)
+        write(root, "other.txt", "2\n")
+        self.assertEqual(select(root), ["tests/test_z.py"])
+        write(root, "data/a.txt", "2\n")
+        self.assertEqual(select(root), ["tests/test_a.py", "tests/test_z.py"])
+
+
 if __name__ == "__main__":
     unittest.main()
