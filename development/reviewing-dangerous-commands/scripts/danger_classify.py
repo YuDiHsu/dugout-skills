@@ -41,6 +41,8 @@ Commands (options go before the command):
                  only); appends a redacted line to the log. "strict_judge": true says that the caller itself asks
                  the judge about a `judge` verdict with "strict": true and never runs that call without its answer;
                  only then do the rules of the adapter's `judge_instead_of_ask` give one, else they give `ask`. An invalid adapter gives "ask".
+                 "away": true: the owner's away mode is on, and the judge may also decide what dc_rules/away.py names
+                 (needs the adapter's `away` key and "strict_judge").
                  With an adapter that does not load, a call that is nothing but check-adapter, explain, queue list or log
                  of this script (and whose payload says "bare": true) is allowed, so the adapter can be repaired.
   explanation    stdin JSON {"outcome": "ok"|"timeout"|"error", "answer": the model's text, "model", "ms", ...}
@@ -266,6 +268,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-log", action="store_true", help="do not write the log")
     ap.add_argument("--tool", default="bash", choices=("bash", "eval"), help="explain: what the text is (default bash)")
     ap.add_argument("--language", choices=("py", "js"), help="explain: the language of an eval cell (js is not read as Python)")
+    ap.add_argument("--away", action="store_true", help="explain: what the call is while the owner's away mode is on")
     ap.add_argument("--check", type=Path, metavar="FILE", help="judge-rule: exit 1 unless FILE contains the block verbatim; claude-settings: exit 1 unless the settings file holds the block; codex-settings: the project's .codex folder, exit 1 unless its hooks.json and rule file hold what is generated")
     ap.add_argument("--platform", choices=("windows", "posix"), default="windows" if os.name == "nt" else "posix", help="claude-settings: the launcher to write (py -3 or python3)")
     ap.add_argument("--skill-path", help="claude-settings, codex-settings: the skill folder relative to the project (default: where the project's skills lock puts the copy for that harness)")
@@ -297,6 +300,7 @@ def main(argv: list[str] | None = None) -> int:
                 "dialog_timeout_minutes": ad["owner_dialog"]["timeout_minutes"],
                 "queue_file": ad["queue"]["file"],
                 "queue_expiry_hours": ad["queue"]["expiry_hours"],
+                "away": {"hours": ad["away"]["hours"], "labels": {k: v for k, v in load_labels(ad["owner_dialog"]["language"]).items() if k.startswith("away_")}} if ad["away"] else None,
                 "grants_file": GRANTS_NAME + ".json",  # file tools may not touch it
                 "queue_file_name": ad["queue"]["file"].rsplit("/", 1)[-1],  # file tools may read it, not write it
             }
@@ -360,7 +364,8 @@ def main(argv: list[str] | None = None) -> int:
                   f"{len(ad['kubernetes']['owned_namespaces'])} owned namespace(s), {len(ad['rules'])} rule(s); "
                   f"{len(ad['filesystem']['scratch_paths'])} scratch path(s); "
                   f"hook {ad['hook'] or 'none'}; grants {ad['grants']['ttl_minutes']} min; judge {ad['judge']['backend']}"
-                  + (f"; the judge answers instead of the owner for {', '.join(ad['judge_instead_of_ask'])}" if ad["judge_instead_of_ask"] else ""))
+                  + (f"; the judge answers instead of the owner for {', '.join(ad['judge_instead_of_ask'])}" if ad["judge_instead_of_ask"] else "")
+                  + (f"; away mode {ad['away']['hours']} h" if ad["away"] else ""))
             for rule in unmatched_ids(ad):
                 print(f"note: judge_instead_of_ask names {rule!r}, which is no built-in rule it takes and no project rule; it counts only when the project hook gives that id")
             language, explain = ad["owner_dialog"]["language"], ad["owner_dialog"]["explain"]
@@ -374,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
         if not a.text:
             ap.error("explain needs the command text")
         try:
-            res = classify(a.tool, " ".join(a.text), load_adapter(adapter_path), root, a.language, strict_judge=True)
+            res = classify(a.tool, " ".join(a.text), load_adapter(adapter_path), root, a.language, strict_judge=True, away=a.away)
         except AdapterError as exc:
             res = adapter_failure(exc)
         res.get("dialog", {}).pop("items", None)  # for the Claude Code hook, in process; the extension never reads it
@@ -424,12 +429,12 @@ def main(argv: list[str] | None = None) -> int:
         print('error: classify needs {"tool": "bash"|"eval", "text": string, optional "language": string}', file=sys.stderr)
         return 2
     try:
-        res = classify(tool, text, load_adapter(adapter_path), root, language, strict_judge=payload.get("strict_judge") is True)
+        res = classify(tool, text, load_adapter(adapter_path), root, language, strict_judge=payload.get("strict_judge") is True, away=payload.get("away") is True)
     except AdapterError as exc:
         # `bare`: the caller saw no input beside the command that changes where or how it runs
         repair = payload.get("bare") is True and is_repair(tool, text, root, Path(__file__).resolve())
         res = repair_verdict(text) if repair else adapter_failure(exc)
-    if res["decision"] == "ask" or res.get("strict"):
+    if res["decision"] in ("ask", "judge"):  # a judged call waits for the owner when the judge refuses it while they are away
         res["bound"] = bound_digest(text, root)  # an approval of this call holds only while these files stay as they are
     if not a.no_log:
         append_log(log_path, log_entry("classified", payload, res))

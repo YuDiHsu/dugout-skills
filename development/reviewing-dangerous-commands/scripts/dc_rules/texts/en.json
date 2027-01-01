@@ -57,5 +57,15 @@
  "question_other-owner": "Does it change or delete a live resource this project does not own?",
  "question_service-outage": "Does it take a running service down in a way that cannot be undone easily?",
  "question_secret-shown": "Does it show or copy the value of a secret?",
- "question_history": "Does it rewrite or delete published git history of a shared or protected branch?"
+ "question_history": "Does it rewrite or delete published git history of a shared or protected branch?",
+ "away_title": "Away mode for {hours} hour(s), until {until}?",
+ "away_body": "While you are away nothing waits for a dialog in this omp session and its subagents:\n- What does not plainly touch others' resources, the only copy of data, a Secret or published git history: the judge model decides at once.\n- Everything else, and what the judge refuses or cannot answer: it does not run, waits in the list, and the agent goes on with other work.\n- What is always refused stays refused.\n/away off ends it and shows the list.",
+ "away_start": "Start away mode",
+ "away_cancel": "Cancel",
+ "away_on": "Away mode is on until {until}. /away off ends it.",
+ "away_none": "Away mode is off. /away starts it for {hours} hour(s), /away 8 for 8 hours.",
+ "away_ended": "Away mode ended: the judge model let {ran} call(s) run that would have asked you, {waiting} call(s) wait for you.",
+ "away_usage": "Use /away, /away <hours, 1 to 72>, /away status or /away off.",
+ "away_unset": "Away mode is not set up in this project: the adapter has no `away` key.",
+ "away_bar": "away until {until}"
 }

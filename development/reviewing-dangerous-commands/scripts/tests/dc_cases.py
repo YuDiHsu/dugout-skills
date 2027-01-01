@@ -5,6 +5,10 @@ from __future__ import annotations
 
 # (command, decision, rule id that must be among the rules; None = no rule)
 READ_ONLY = [
+    "oc adm node-logs n1 --path=kube-apiserver/",
+    "oc -n demo-app get secret db -o jsonpath='{.type}'",
+    "oc -n demo-app get secret db -o jsonpath='{.metadata.creationTimestamp} {range .metadata.managedFields[*]}{.time} {end}'",
+    "oc -n demo-app get secret -o custom-columns=NAME:.metadata.name,CREATED:.metadata.creationTimestamp",
     "oc get pods -A",
     "oc get pods",
     "oc get widgets.example.io -A",
@@ -87,6 +91,12 @@ TABLE = [
     ("kubectl -n demo-app get secret db -ojson", "ask", "k8s-secret-values"),
     ("kubectl get secret db -n demo-app -o jsonpath={.data}", "ask", "k8s-secret-values"),
     ("oc extract secret/db -n demo-app", "ask", "k8s-secret-values"),
+    *((f"oc -n demo-app get secret db -o {output}", "ask", "k8s-secret-values") for output in (
+        "jsonpath='{.metadata}'", "jsonpath='{.metadata.annotations}'", "jsonpath='{.type}{.data.password}'", "jsonpath='{..password}'", "jsonpath='{@}'",
+        "custom-columns=A:.metadata.name,B:.data", 'jsonpath="{.type}$X"', 'jsonpath="{.type}$(oc get secret db -n demo-app -o yaml)"',
+    )),
+    ("oc -n other get secret db -o jsonpath='{.type}'", "ask", "k8s-secret-foreign"),
+    ("oc adm drain n1", "ask", "k8s-cluster-write"),
     ("oc -n other exec pod-1 -- sh", "ask", "k8s-pod-access"),
     ("oc -n other rsh pod-1", "ask", "k8s-pod-access"),
     ("kubectl -n other port-forward pod-1 5432", "ask", "k8s-pod-access"),

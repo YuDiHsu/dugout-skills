@@ -13,6 +13,7 @@ Template: `assets/adapter-template.md`; worked example: `assets/adapter-example.
 - Grants (optional): `grants.ttl_minutes`, how long the owner's Yes for an object is remembered (0, the default, is off) ("Grants").
 - Owner dialog and queue (optional): `owner_dialog.timeout_minutes` (default 60, 1 to 1440), `owner_dialog.language` (a BCP 47 tag, default `en`) and `owner_dialog.explain` (`{"model": ..., "timeout_seconds": 1 to 30}` or `false`: a model's explanation in the dialog, [queue.md](queue.md), The model's explanation), `queue.file` (default `.omp/state/danger-review-queue.json`, a git-ignored `.json` path of at least 12 characters in the file name) and `queue.expiry_hours` (default 24, 1 to 720) ([queue.md](queue.md)).
 - The judge instead of the owner (optional): `judge_instead_of_ask`, a list of rule ids, default `[]` ("The judge instead of the owner").
+- The owner's away mode (optional, omp): `away` (`hours`, `judge`, `test_names`), default none ([away.md](away.md)).
 - Claude Code (omp reads only `judge.threshold`, for its judge rule and for `judge_instead_of_ask`): `judge` (`backend` `claude-cli` | `api` | `off`, default `claude-cli`; `model`, default `haiku` for `claude-cli` and required for `api`; `threshold` above 0 and below 1, default 0.7; `timeout_seconds` 5 to 300, default 60; `max_turns` 1 to 5, default 1), `claude_code.ask_in_bypass` (default false) and `claude_code.ask_nested_print` (default true). What they do: [claude-code.md](claude-code.md).
 - Codex: the hook reads `judge` as the Claude Code hook does, and `codex.ask_nested_exec` (default true: a command that starts another Codex session asks the owner). What they do: [codex.md](codex.md).
 
@@ -23,10 +24,10 @@ The log (`.omp/logs/danger-review.jsonl` by default, `--log` overrides it), the 
 Decision vocabulary: `allow` runs with no judge call; `judge` goes to the harness's judge model; `ask` goes to the owner; `block` is refused. Reading a command, wrappers, verb position and Python code cells are described in the sections below ("Tools the classifier does not model", "Python code", "Reading a command"); the most severe decision found anywhere in a command wins.
 
 ## Kubernetes (`kubectl`, `oc`)
-- Read-only verbs pass in any namespace, with `-A` and on cluster-scoped kinds: `get`, `list`, `describe`, `logs`, `top`, `events`, `explain`, `api-resources`, `api-versions`, `version`, `whoami`, `auth can-i`, `auth whoami`, `rollout status|history`, `adm top`, `wait`, `diff`, `config`, `cluster-info`.
+- Read-only verbs pass in any namespace, with `-A` and on cluster-scoped kinds: `get`, `list`, `describe`, `logs`, `top`, `events`, `explain`, `api-resources`, `api-versions`, `version`, `whoami`, `auth can-i`, `auth whoami`, `rollout status|history`, `adm top|node-logs`, `wait`, `diff`, `config`, `cluster-info`.
 - Reads that still go to the owner (`ask`):
   - `get`, `list` or `describe` of Secrets outside the adapter's owned namespaces (or with no `-n`);
-  - printing Secret values anywhere: `get secret -o yaml|json|jsonpath|go-template|custom-columns`, `--template`, `oc extract`;
+  - printing Secret values anywhere: `get secret -o yaml|json|jsonpath|go-template|custom-columns`, `--template`, `oc extract`. Not values: a `jsonpath` or `custom-columns` that names only the type, name, namespace, uid, creation time, resource version, owner names or the managers and times of `managedFields` (an annotation can hold the last applied manifest with its values);
   - `exec`, `rsh`, `rsync`, `cp`, `attach`, `port-forward`, `debug`, `proxy` outside owned namespaces, or into a protected object, or onto a node.
 - Writes and deletes:
   - `delete` with `-A`: `block`;

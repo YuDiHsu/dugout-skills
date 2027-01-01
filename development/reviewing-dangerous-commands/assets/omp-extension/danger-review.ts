@@ -44,6 +44,10 @@
 //          grants.ttl_minutes decides whether the Yes is remembered for the same objects), and the call runs with
 //          APPROVED as its first line (a comment); the generated judge rule skips a text that starts with it: omp
 //          runs that rule after this handler, so without the line the judge could refuse what the owner approved.
+//          While the owner is away (`/away`, a dialog only the owner can answer; the adapter's `away` key sets it up) no
+//          dialog opens: the classifier hands more findings to the judge (dc_rules/away.py), and every other ask is
+//          pending at once, without the wait. What the judge rule refused is then queued too. `/away off`, or the first
+//          prompt after the time is over, ends it and offers the queue.
 //   block  refused without a dialog; the reason names the supported alternative. The classifier refuses a call
 //          that reaches it with a leading `danger-review:` line (this handler strips those first, see below),
 //          one that names the grants file, and one that may write the queue file (or runs a queue command other
@@ -137,6 +141,16 @@ const ENGLISH = {
 	judge_refused: "The judge model was asked first and refused this call. It answered yes to: {question}",
 	judge_failed: "The judge model was asked first and could not answer, so you decide.",
 	judge_skipped: "The judge model was not asked: this already waits for you, or you decided on it before.",
+	away_title: "Away mode for {hours} hour(s), until {until}?",
+	away_body: "While you are away nothing waits for a dialog in this omp session and its subagents.",
+	away_start: "Start away mode",
+	away_cancel: "Cancel",
+	away_on: "Away mode is on until {until}. /away off ends it.",
+	away_none: "Away mode is off. /away starts it for {hours} hour(s), /away 8 for 8 hours.",
+	away_ended: "Away mode ended: the judge model let {ran} call(s) run that would have asked you, {waiting} call(s) wait for you.",
+	away_usage: "Use /away, /away <hours, 1 to 72>, /away status or /away off.",
+	away_unset: "Away mode is not set up in this project: the adapter has no `away` key.",
+	away_bar: "away until {until}",
 	broken_title: "Needs {owner}: the review itself is broken",
 	broken: "The review failed, so this is not a judgement of the call. Fix the review (run check-adapter; repair the adapter or the project hook). Yes runs only this call; the same error does not open this dialog again before your next message.",
 };
@@ -156,6 +170,8 @@ const HANDLER_BUDGET_MS = 30_000;
 const AFTER_DIALOG_MS = 8_000;
 const JUDGE_MS = 8_000; // the longest wait for the judge model; less when the handler's budget has less left
 const EXPLAIN_MS = 8_000; // what the judge leaves for the dialog's explanation, at most
+const AWAY_KEY = "danger-review-away"; // the status line's entry while the owner is away
+const MAX_AWAY_HOURS = 72;
 const ONE_LINE = 300; // a one-line call up to this length is shown whole in the batch listing
 const FULL_TEXT = 3000; // what a dialog without `dialog` data shows of a call, in at most CALL_ROWS lines
 const CALL_ROWS = 40;
@@ -173,6 +189,7 @@ interface Settings {
 	queueExpiryHours: number;
 	grantsFile: string;
 	owner: string;
+	away: { hours: number; labels: Labels } | null; // the adapter's `away` key: without it `/away` does nothing
 }
 // What the extension uses when the classifier cannot say (an adapter that does not load classifies every call as ask).
 const DEFAULT_SETTINGS: Settings = {
@@ -183,6 +200,7 @@ const DEFAULT_SETTINGS: Settings = {
 	queueExpiryHours: 24,
 	grantsFile: GRANTS_FILE,
 	owner: "the user",
+	away: null,
 };
 // The request for a model's explanation, as the classifier wrote it (explain.py): the only text the model gets.
 export interface ExplainRequest {
@@ -266,6 +284,7 @@ interface Dialogs {
 	ui: {
 		select(title: string, options: string[], opts?: { signal?: AbortSignal }): Promise<string | undefined>;
 		notify?(message: string, type?: string): void;
+		setStatus?(key: string, text: string | undefined): void;
 	};
 }
 
@@ -275,6 +294,7 @@ interface Finding {
 	rule: string;
 	why: string;
 	obj: string;
+	subject: string; // what the command acts on, when `obj` only says that it names no namespace; else `obj`
 }
 interface Verdict {
 	decision: Decision;
@@ -305,6 +325,17 @@ interface LogContext {
 const needed = new Map<string, Map<string, string[]>>();
 // By project root: the judge requests in the owner's place run one after the other, so each sees what the last one left.
 const turns = new Map<string, Promise<void>>();
+
+// The owner's away mode: until when (0 = off), and how many calls ran on the judge's answer meanwhile that would have asked
+// the owner. Only the owner's answer in the dialog of `/away` starts it. On the module and nowhere on disk: the sessions of
+// this process, subagents included, share it, no file an agent can write starts it, and it ends with omp.
+const awayMode = { until: 0, ran: 0 };
+const isAway = (): boolean => Date.now() < awayMode.until;
+const clock = (at: number): string => {
+	const d = new Date(at);
+	const two = (n: number) => String(n).padStart(2, "0");
+	return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+};
 
 function neededAt(root: string): Map<string, string[]> {
 	const at = resolve(root);
@@ -344,7 +375,7 @@ function pathOf(root: string, obj: string): string {
 }
 // The rule and object of every finding that asks: a file rule's object as its path, any other one as it is.
 function askPairs(v: Verdict, root: string): string[] {
-	const asks = v.findings.filter((f) => f.decision === "ask").map((f) => [f.rule, f.obj]);
+	const asks = v.findings.filter((f) => f.decision === "ask").map((f) => [f.rule, f.subject]);
 	const all = asks.length > 0 ? asks : v.rules.map((rule) => [rule, v.objects.join(" ")]);
 	return [...new Set(all.map(([rule, obj]) => JSON.stringify([rule, rule.startsWith("fs-") ? pathOf(root, obj) : obj])))];
 }
@@ -400,7 +431,8 @@ function parseFindings(value: unknown): Finding[] {
 		if (!f || typeof f !== "object" || !("decision" in f) || !("rule" in f)) continue;
 		const { decision, rule } = f;
 		if (decision !== "allow" && decision !== "judge" && decision !== "ask" && decision !== "block") continue;
-		out.push({ decision, rule: String(rule), why: "why" in f ? String(f.why) : "", obj: "obj" in f ? String(f.obj) : "" });
+		const obj = "obj" in f ? String(f.obj) : "";
+		out.push({ decision, rule: String(rule), why: "why" in f ? String(f.why) : "", obj, subject: "subject" in f ? String(f.subject) : obj });
 	}
 	return out;
 }
@@ -853,6 +885,8 @@ function pendingReason(owner: string, reason: string, id: number | null, canAsk:
 	const queued =
 		id === null
 			? ""
+			: canAsk && isAway()
+				? ` Queued as #${id}. ${owner} is away until ${clock(awayMode.until)} and decides after that; running the call again before then does not ask anyone.`
 			: canAsk
 				? ` Queued as #${id}, pending ${owner}: ${owner} is asked at their next prompt, or when you run the identical call again; once approved, run the identical call again, unchanged.`
 				: ` Queued as #${id} for the report (\`danger_classify.py queue list\`). This session has no dialog, so nothing can be approved in it: report the call; ${owner} is asked when an interactive session runs the identical call.`;
@@ -896,7 +930,15 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel, askJ
 					const value: unknown = Reflect.get(found, key);
 					return typeof value === "number" && value > 0 ? value : fallback;
 				};
+				const a: unknown = Reflect.get(found, "away");
+				const hours: unknown = a && typeof a === "object" ? Reflect.get(a, "hours") : undefined;
+				const given: unknown = a && typeof a === "object" ? Reflect.get(a, "labels") : undefined;
+				const labels = { ...ENGLISH };
+				if (given && typeof given === "object") {
+					for (const [key, value] of Object.entries(given)) if (Object.hasOwn(ENGLISH, key) && typeof value === "string" && value) labels[key as keyof Labels] = value;
+				}
 				return {
+					away: typeof hours === "number" && hours > 0 && hours <= MAX_AWAY_HOURS && labels.away_start !== labels.away_cancel ? { hours, labels } : null,
 					prefilter: new RegExp(p.prefilter, "i"),
 					timeoutMinutes: whole("dialog_timeout_minutes", DEFAULT_SETTINGS.timeoutMinutes),
 					queueFile: text("queue_file", DEFAULT_SETTINGS.queueFile),
@@ -938,7 +980,8 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel, askJ
 		}
 		if (existsSync(join(root, s.queueFile))) {
 			const report = lastJson(await call(root, ["queue", "sweep"]));
-			if (Array.isArray(report.dropped)) for (const id of report.dropped) if (typeof id === "number" && !expired.includes(id)) expired.push(id);
+			const held = new Set([...waiting.values()].map((e) => e.id)); // kept here longer than in the report: queued while the owner was away
+			if (Array.isArray(report.dropped)) for (const id of report.dropped) if (typeof id === "number" && !expired.includes(id) && !held.has(id)) expired.push(id);
 			const mine = new Set([...waiting.values()].map((e) => e.hash));
 			const foreign: number[] = [];
 			for (const e of Array.isArray(report.pending) ? report.pending : []) {
@@ -1008,6 +1051,8 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel, askJ
 		}
 	};
 	const offer = async (ctx: Dialogs & { cwd: string }): Promise<void> => {
+		if (isAway()) return; // a prompt may come from another agent: nobody is there to answer
+		if (awayMode.until > 0 && ctx.hasUI) await endAway(ctx); // the time is over
 		batchRun ??= loadSettings(ctx.cwd)
 			.then((s) => offerQueue(ctx, ctx.cwd, s))
 			.catch(() => undefined) // a report that cannot be read changes nothing: the calls stay pending
@@ -1016,6 +1061,51 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel, askJ
 			});
 		await batchRun;
 	};
+	const endAway = async (ctx: Dialogs & { cwd: string }): Promise<void> => {
+		const { ran } = awayMode;
+		awayMode.until = 0;
+		awayMode.ran = 0;
+		const s = await loadSettings(ctx.cwd);
+		ctx.ui.setStatus?.(AWAY_KEY, undefined);
+		const count = [...waiting.values()].filter((e) => !e.approved).length;
+		ctx.ui.notify?.(fill((s.away?.labels ?? ENGLISH).away_ended, { ran, waiting: count }), "info");
+	};
+	// `/away [hours|status|off]`: only the owner's pick in this dialog starts it. A text another agent sends can open the
+	// dialog, never answer it: the answer that is preselected, and no answer, cancel.
+	pi.registerCommand("away", {
+		description: "Danger review: decide without you while you are away ([hours], status, off)",
+		handler: async (args, ctx) => {
+			if (!ctx.hasUI) return;
+			const root: string = ctx.cwd;
+			loaded = undefined; // the adapter may have changed since the session started
+			const settings = await loadSettings(root);
+			const labels = settings.away?.labels ?? ENGLISH;
+			const say = (text: string, type = "info"): void => ctx.ui.notify(text, type);
+			const word = args.trim().toLowerCase();
+			if (word === "off") {
+				if (awayMode.until > 0) {
+					await endAway(ctx);
+					await note(root, { event: "away", decision: "off", decided_by: "user", ...who(ctx) });
+					await offer(ctx);
+				} else say(fill(labels.away_none, { hours: settings.away?.hours ?? 0 }));
+				return;
+			}
+			if (!settings.away) return say(labels.away_unset, "warning");
+			if (word === "status") return say(isAway() ? fill(labels.away_on, { until: clock(awayMode.until) }) : fill(labels.away_none, { hours: settings.away.hours }));
+			const hours = word === "" ? settings.away.hours : /^\d{1,2}$/.test(word) ? Number(word) : 0;
+			if (hours < 1 || hours > MAX_AWAY_HOURS) return say(labels.away_usage, "warning");
+			const shown = clock(Date.now() + hours * 3_600_000);
+			const picked = await choose(ctx.ui, fill(labels.away_title, { hours, until: shown }), labels.away_body, [labels.away_cancel, labels.away_start], BATCH_TIMEOUT_MS);
+			if (picked.kind !== "picked" || picked.value !== labels.away_start) return;
+			if (!isAway()) awayMode.ran = 0;
+			awayMode.until = Date.now() + hours * 3_600_000;
+			const until = clock(awayMode.until);
+			ctx.ui.setStatus?.(AWAY_KEY, fill(labels.away_bar, { until }));
+			await note(root, { event: "away", decision: "on", decided_by: "user", detail: `${hours} hour(s), until ${until}`, ...who(ctx) });
+			say(fill(labels.away_on, { until }));
+		},
+	});
+
 	// The owner is there: when the session starts and when they submit a prompt. Never before a tool call, so the
 	// agent's independent work does not wait for an answer.
 	pi.on("session_start", async (_event, ctx) => {
@@ -1107,7 +1197,7 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel, askJ
 		if (rx && !rx.test(text)) return revised();
 		const bare = event.toolName === "bash" && Object.keys(event.input).every((k) => Object.hasOwn(BARE_INPUTS, k));
 		const plain = Object.keys(event.input).every((k) => Object.hasOwn(PLAIN_INPUTS, k));
-		const v = await classify(root, { ...base, ...(bare ? { bare } : {}), ...(plain ? { strict_judge: true } : {}) });
+		const v = await classify(root, { ...base, ...(bare ? { bare } : {}), ...(plain ? { strict_judge: true } : {}), ...(isAway() ? { away: true } : {}) });
 		if (!v.broken && !v.repair) told = null; // classified without a failure of the review: the next one asks again
 		let reason = v.reasons.join(" | "); // what the agent is told, in English
 		if (v.broken) reason = `${reason} | ${REPAIR_HINT}`;
@@ -1129,7 +1219,7 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel, askJ
 			let failed = "";
 			let refused = neededFor(root, pairs);
 			if (!refused) {
-				const reserve = ctx.hasUI && v.dialog?.explain ? Math.min(v.dialog.explain.timeoutSeconds * 1000, EXPLAIN_MS) : 0;
+				const reserve = ctx.hasUI && !isAway() && v.dialog?.explain ? Math.min(v.dialog.explain.timeoutSeconds * 1000, EXPLAIN_MS) : 0;
 				const end = started + (await handlerBudget(pi)) - AFTER_DIALOG_MS - reserve;
 				const release = await takeTurn(root, end - Date.now());
 				let said: Judgement | null = null;
@@ -1152,6 +1242,7 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel, askJ
 					await note(root, { ...base, event: "judge-verdict", decision: failed ? "failed" : refused ? "refused" : "allowed", decided_by: "judge", detail, probabilities: said.probabilities, model: said.model, ms: Date.now() - began });
 				}
 				if (!refused) {
+					if (isAway()) awayMode.ran++;
 					waiting.delete(key); // it runs, so it no longer waits for the owner, here or in the report
 					await unqueue(root, settings, base);
 					return revised(REVIEWED);
@@ -1189,8 +1280,8 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel, askJ
 		}
 
 		// ask: only the owner decides. A call the classifier itself says `ask` to (not a judge finding raised to ask,
-		// not a classifier that failed) can wait in the queue.
-		const queueable = (v.decision === "ask" || v.strict) && v.bound !== "";
+		// not a classifier that failed) can wait in the queue; while the owner is away, so can a call the judge refused.
+		const queueable = (v.decision === "ask" || v.strict || (afterRefusal && (isAway() || waiting.has(key)))) && v.bound !== "";
 		const print = fingerprint(v);
 		const held = queueable ? waiting.get(key) : undefined;
 		if (held?.approved) {
@@ -1232,7 +1323,7 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel, askJ
 							objects: v.objects,
 							print,
 							pairs,
-							expiresAt: before?.expiresAt ?? Date.now() + settings.queueExpiryHours * 3_600_000,
+							expiresAt: before?.expiresAt ?? Math.max(Date.now(), awayMode.until) + settings.queueExpiryHours * 3_600_000,
 							shown: answered || (before?.shown ?? false),
 							approved: false,
 							base,
@@ -1247,6 +1338,7 @@ export default function dangerReview(pi: ExtensionAPI, askModel?: AskModel, askJ
 			return { block: true as const, reason: pendingReason(v.owner, reason, id, Boolean(ctx.hasUI)) };
 		};
 		if (!ctx.hasUI) return pending("owner-decision", "no-dialog", "no dialog", false);
+		if (isAway()) return pending("owner-decision", "away", "the owner is away", false);
 		if (v.broken) {
 			// the same failure since the owner's last prompt: they have been told, and each further command would tell them again
 			if (told === v.broken.key) {

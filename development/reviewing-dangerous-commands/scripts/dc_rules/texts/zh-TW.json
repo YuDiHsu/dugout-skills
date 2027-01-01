@@ -57,5 +57,15 @@
  "question_other-owner": "是否會變更或刪除不屬於這個專案的線上資源？",
  "question_service-outage": "是否會讓執行中的服務停擺，而且不容易復原？",
  "question_secret-shown": "是否會顯示或複製密碼、金鑰等機密的內容？",
- "question_history": "是否會改寫或刪除共用分支或受保護分支上已發佈的 git 歷史？"
+ "question_history": "是否會改寫或刪除共用分支或受保護分支上已發佈的 git 歷史？",
+ "away_title": "開啟離開模式 {hours} 小時，到 {until}？",
+ "away_body": "離開期間，這個 omp session 和它的 subagent 都不會停下來等您回答：\n- 看不出會碰到別人的資源、沒有副本的資料、Secret 或已推送的 git 歷史：由 judge 模型立刻決定。\n- 其他的，以及 judge 拒絕或無法回答的：不執行，記入清單等您，代理先做別的事。\n- 原本一律禁止的仍然禁止。\n輸入 /away off 可結束並查看清單。",
+ "away_start": "開啟離開模式",
+ "away_cancel": "取消",
+ "away_on": "離開模式開啟中，到 {until} 為止。輸入 /away off 結束。",
+ "away_none": "離開模式未開啟。/away 開啟 {hours} 小時，/away 8 開啟 8 小時。",
+ "away_ended": "離開模式已結束：有 {ran} 個原本會問您的呼叫由 judge 模型放行，有 {waiting} 個呼叫在等您決定。",
+ "away_usage": "用法：/away、/away <1 到 72 小時>、/away status、/away off。",
+ "away_unset": "這個專案還沒有設定離開模式：adapter 沒有 `away` 這個鍵。",
+ "away_bar": "離開模式到 {until}"
 }

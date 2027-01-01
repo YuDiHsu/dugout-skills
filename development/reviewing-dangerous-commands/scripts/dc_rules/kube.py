@@ -5,8 +5,9 @@ from __future__ import annotations
 import fnmatch
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from .away import NO_NAMESPACE, UNNAMED, names_no_namespace
 from .core import Finding, glob_any, verb_obj
 from .unknown import UNKNOWN_KEYWORDS
 
@@ -37,7 +38,7 @@ KUBE_READ = {
     "events", "wait", "status", "diff", "process", "cluster-info", "kustomize", "convert", "completion", "help",
     "options", "plugin", "login", "logout", "project", "projects", "config",
 }
-KUBE_READ_SUB = {"auth": {"can-i", "whoami"}, "rollout": {"status", "history"}, "adm": {"top"}}
+KUBE_READ_SUB = {"auth": {"can-i", "whoami"}, "rollout": {"status", "history"}, "adm": {"top", "node-logs"}}
 KUBE_SUBCOMMAND = {"rollout", "set", "auth", "adm"}
 KUBE_POD_ACCESS = {"exec", "rsh", "rsync", "cp", "attach", "port-forward", "debug", "proxy"}
 KUBE_CLUSTER_VERBS = {"drain", "cordon", "uncordon", "taint", "new-project", "certificate", "adm", "auth"}
@@ -56,6 +57,13 @@ KUBE_WRITE = KUBE_POD_ACCESS | KUBE_CLUSTER_VERBS | KUBE_SUBCOMMAND | {
 }
 SECRET_VALUE_OUTPUT = re.compile(r"^(?:yaml|json|jsonpath|go-template|template|custom-columns)", re.I)
 REDIRECT_RE = re.compile(r"^\d*[<>]")
+# what a jsonpath or custom-columns output may name of a Secret without showing a value: these fields only. An annotation is
+# not among them (kubectl keeps the last applied manifest, values included, in one), nor the whole metadata
+_SECRET_FACT = r"(?:\.type|\.metadata\.(?:name|namespace|uid|creationTimestamp|resourceVersion|ownerReferences\[\*\]\.name|managedFields\[\*\]\.(?:manager|operation|time)))"
+SECRET_FACTS = re.compile(
+    rf"jsonpath=(?:[^{{}}$`]|\{{(?:\"[^\"$`]*\"|range \.items\[\*\]|end|(?:\.items\[\*\])?{_SECRET_FACT})\}})*"
+    rf"|custom-columns=\w+:{_SECRET_FACT}(?:,\w+:{_SECRET_FACT})*"
+)
 
 
 def canon_kind(k: str) -> str:
@@ -185,10 +193,26 @@ def _only_named(args: list[str], verbs: set[str]) -> bool:
     return not args[0].startswith("-") and words.isdisjoint(verbs) and words.isdisjoint(UNKNOWN_KEYWORDS)
 
 
+def _in_owned(found: list[Finding], args: list[str], ad: dict[str, Any], read: Callable[[str], list[Finding]]) -> list[Finding]:
+    """`found`, where a finding about a namespace the text does not name also says what the command is in the project's own."""
+    for f in found:
+        if f.rule in UNNAMED and names_no_namespace(f.obj):
+            owned = [ns for ns in ad["kubernetes"]["owned_namespaces"] if not re.search(r"[*?\[]", ns)]
+            f.inside = [i for ns in owned for i in read(ns)] if owned else None
+            a = parse_kube(args)
+            f.subject = " ".join([f.obj, *a.pos, *a.files])
+    return found
+
+
 def kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose: bool = False) -> list[Finding]:
     """`prose`: the words stand in a text that nothing on the line runs, where the program may only be mentioned (_only_named)."""
+    return _in_owned(_kube(cli, args, ad, cwd, prose), args, ad, lambda ns: _kube(cli, args, ad, cwd, prose, ns))
+
+
+def _kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose: bool, assumed: str | None = None) -> list[Finding]:
     k8s = ad["kubernetes"]
     a = parse_kube(args)
+    a.ns = assumed or a.ns
     if a.dry_run or not a.pos:  # --dry-run, =client, =server: nothing changes
         return []
     verb, rest = a.pos[0], a.pos[1:]
@@ -197,7 +221,7 @@ def kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose: 
     sub = rest[0] if rest else ""
     owned_ns = k8s["owned_namespaces"]
     owned = a.ns is not None and not a.all_ns and glob_any(owned_ns, a.ns)
-    where = "every namespace" if a.all_ns else (f"namespace {a.ns}" if a.ns else "the current namespace (no -n)")
+    where = "every namespace" if a.all_ns else (f"namespace {a.ns}" if a.ns else NO_NAMESPACE)
     vlabel = verb + (f" {sub}" if verb in KUBE_SUBCOMMAND and sub else "")
     label = f"{cli} {vlabel}"
     cluster_kinds = CLUSTER_KINDS | set(k8s["cluster_scoped_kinds"])
@@ -223,7 +247,7 @@ def kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose: 
 
     if read:
         if verb in ("get", "list", "describe") and "secret" in kinds:
-            values = verb != "describe" and (a.template or bool(a.output and SECRET_VALUE_OUTPUT.match(a.output)))
+            values = verb != "describe" and (a.template or bool(a.output and SECRET_VALUE_OUTPUT.match(a.output) and not SECRET_FACTS.fullmatch(a.output)))
             if values:
                 return [Finding("ask", "k8s-secret-values", f"{label} prints Secret values", where)]
             if not owned:
@@ -250,7 +274,7 @@ def kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose: 
                 return [Finding("ask", "k8s-protected", f"{label} into protected {p['kind']} {pod[1]}: {p['why']}", verb_obj(vlabel, pod[1]))]
         in_owned = ns is not None and not a.all_ns and glob_any(owned_ns, ns)
         if verb == "proxy" or not in_owned:
-            shown = f"namespace {ns}" if ns else "the current namespace (no -n)"
+            shown = f"namespace {ns}" if ns else NO_NAMESPACE
             return [Finding("ask", "k8s-pod-access", f"{label} into a pod outside the owned namespaces ({shown})", shown)]
         return []
 
@@ -268,7 +292,12 @@ def kube(cli: str, args: list[str], ad: dict[str, Any], cwd: str | None, prose: 
     if "secret" in kinds and verb != "create":
         return [Finding("ask", "k8s-secret-write", f"{label} changes or deletes a Secret", where)]
     if verb == "delete" and "persistentvolumeclaim" in kinds:
-        return [Finding("ask", "k8s-volume-delete", f"{label} deletes a volume claim and its data", where)]
+        f = Finding("ask", "k8s-volume-delete", f"{label} deletes a volume claim and its data", where)
+        # a file or a selector names more than the text shows
+        names = [n for k, n in targets if k == "persistentvolumeclaim"]
+        if not a.files and not any(re.match(r"-l|--(?:selector|field-selector|all)\b", x) for x in args):
+            f.names = tuple(n for n in names if n) if all(names) else ()
+        return [f]
     if a.files:
         fkinds, fns, readable = _manifest_scan(a.files, cwd)
         if any(is_cluster(k) for k in fkinds):
@@ -296,6 +325,10 @@ HELM_VALUE_FLAGS = {
 
 def helm(args: list[str], ad: dict[str, Any], prose: bool = False) -> list[Finding]:
     """An unknown subcommand may be a plugin that writes, except where `prose` (as in kube) only mentions helm."""
+    return _in_owned(_helm(args, ad, prose), args, ad, lambda ns: _helm(args, ad, prose, ns))
+
+
+def _helm(args: list[str], ad: dict[str, Any], prose: bool, assumed: str | None = None) -> list[Finding]:
     ns: str | None = None
     all_ns = False
     pos: list[str] = []
@@ -319,8 +352,9 @@ def helm(args: list[str], ad: dict[str, Any], prose: bool = False) -> list[Findi
             i += 1
     if dry_run or not pos or pos[0] in HELM_READ or (prose and _only_named(args, HELM_WRITE)):
         return []
+    ns = assumed or ns
     owned = ns is not None and not all_ns and glob_any(ad["kubernetes"]["owned_namespaces"], ns)
-    where = f"namespace {ns}" if ns else "the current namespace (no -n)"
+    where = "every namespace" if all_ns else (f"namespace {ns}" if ns else NO_NAMESPACE)
     if not owned:
         return [Finding("ask", "helm-foreign-write", f"helm {pos[0]} in {where}, which this project does not own", where)]
     return [Finding("judge", "helm-owned-write", f"helm {pos[0]} in owned {where}", where)]

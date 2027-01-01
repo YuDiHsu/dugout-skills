@@ -81,6 +81,8 @@ class ExtensionCase(unittest.TestCase):
           {"event": "session_start"|"input", ...}   the owner is there (a session starts, a prompt is submitted)
           {"write": {"file": rel, "text": ...}}       a file of the project changes between two calls
           {"tamper": {field: value}}                  every line of the queue file gets these fields
+          {"away": "8", "pick": true}                 the owner types `/away 8` and picks "start" (false: cancel, absent: Esc)
+          {"clock": hours}                            that much time passes for everything that reads the clock
         The owner's answers: "yes" (true or false), "answer" ("defer", "none" = Esc, "hang" = nobody answers,
         "throw" = the dialog fails), "batch" for the batch dialog ("all", "choose", "defer", "esc", "hang") and
         "each" (a list of "approve"|"reject"|"defer") for choosing one by one. "ui": false is a session without
@@ -113,7 +115,8 @@ class ExtensionCase(unittest.TestCase):
             "  if (!cur.judge || typeof cur.judge !== 'object') return Promise.reject(new Error('sk-secret-key'));"
             "  const said = { ...zero }; for (const [q, p] of Object.entries(cur.judge)) { if (p === null) delete said[q]; else said[q] = p === 'nan' ? NaN : p; }"
             "  return Promise.resolve(said); };"
-            "const session = () => { const h = {}; ext({ setLabel() {}, on(n, f) { h[n] = f; }, pi: { settings: {} } }, model, judge); return h; };"
+            "const session = () => { const h = {}; ext({ setLabel() {}, on(n, f) { h[n] = f; }, registerCommand(n, c) { h['/' + n] = c.handler; }, pi: { settings: {} } }, model, judge); return h; };"
+            "const realNow = Date.now; let passed = 0; Date.now = () => realNow() + passed; const status = [];"
             "const main = session(); const child = session();"
             "const realSet = globalThis.setTimeout; const timers = [];"  # a dialog timer (a minute or more) fires after 30 ms; the others are real
             "globalThis.setTimeout = (f, ms, ...a) => { if (ms >= 60000) timers.push(ms); return realSet(f, ms >= 60000 ? 30 : ms, ...a); };"
@@ -121,6 +124,7 @@ class ExtensionCase(unittest.TestCase):
             "const starts = (options, ...words) => options.find((o) => words.some((w) => o.startsWith(w)));"
             "const choose1 = ['Choose one by one', '\u9010\u4e00\u6c7a\u5b9a'];"
             "const answer = (c, options) => {"
+            "  if (c.away !== undefined) return c.pick === undefined ? undefined : options[c.pick ? 1 : 0];"
             "  if (starts(options, ...choose1)) return c.batch === 'all' ? starts(options, 'Approve all', '\u5168\u90e8\u6838\u53ef') : c.batch === 'choose' ? starts(options, ...choose1) : c.batch === 'esc' ? undefined : options[0];"
             "  if (['Approve this call', '\u6838\u53ef'].includes(options[1])) return options[{ approve: 1, reject: 2 }[(c.each || []).shift()] || 0];"
             "  if (c.answer === 'defer') return options[0]; if (c.answer === 'none') return undefined;"
@@ -131,7 +135,7 @@ class ExtensionCase(unittest.TestCase):
             "      dialogs.push({ id: c.id, title, message: title, options, batch, signal: !!(opts && opts.signal) });"
             "      if (c.answer === 'throw' && !batch) return Promise.reject(new Error('no terminal'));"
             "      if ((c.answer === 'hang' && !batch) || (c.batch === 'hang' && batch)) return new Promise((resolve) => opts.signal.addEventListener('abort', () => { dismissed.push(c.id); resolve(undefined); }));"  # nobody answers
-            "      return Promise.resolve(answer(c, options)); }, notify: (m) => notices.push(m) },"
+            "      return Promise.resolve(answer(c, options)); }, notify: (m) => notices.push(m), setStatus: (k, t) => status.push(t ?? null) },"
             "    agent: { kind: c.child ? 'sub' : 'main', name: 'test' }, sessionManager: { getSessionId: () => (c.child ? 's2' : 's1') } });"
             "const toolCall = async (c) => (await (c.child ? child : main).tool_call({ toolName: c.tool, toolCallId: c.id, input: c.input }, context(c))) ?? null;"
             "for (const c of JSON.parse(readFileSync(0, 'utf8'))) {"
@@ -141,11 +145,13 @@ class ExtensionCase(unittest.TestCase):
             "  if (c.tamper) { const f = join(root, process.env.DR_QUEUE); const d = JSON.parse(readFileSync(f, 'utf8'));"
             "    for (const e of d.entries) Object.assign(e, c.tamper); writeFileSync(f, JSON.stringify(d)); out.push(null); continue; }"
             "  const ctx = context(c); const h = c.child ? child : main;"
+            "  if (c.clock) { passed += c.clock * 3600000; out.push(null); continue; }"
+            "  if (c.away !== undefined) { await h['/away'](c.away, ctx); out.push(null); continue; }"
             "  if (c.event) { await h[c.event]({ source: 'interactive', text: 'go on', messages: c.messages }, ctx); out.push(null); continue; }"
             "  out.push(await toolCall(c));"
             "  if (c.ran) await h.tool_result({ toolName: c.tool, toolCallId: c.id, isError: false }, ctx);"  # the call ran: it has a result
             "}"
-            "writeFileSync(process.env.DR_DIALOGS, JSON.stringify({ dialogs, dismissed, notices, timers, asked, judged }));"
+            "writeFileSync(process.env.DR_DIALOGS, JSON.stringify({ dialogs, dismissed, notices, timers, asked, judged, status }));"
             "console.log(JSON.stringify(out));"
         )
         dialogs = self.tmp / "dialogs.json"
@@ -155,7 +161,7 @@ class ExtensionCase(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         seen = json.loads(dialogs.read_text(encoding="utf-8"))
         self.dialogs, self.dismissed, self.notices, self.timers, self.asked = seen["dialogs"], seen["dismissed"], seen["notices"], seen["timers"], seen["asked"]
-        self.judged = seen["judged"]
+        self.judged, self.status = seen["judged"], seen["status"]
         return json.loads(res.stdout.strip().splitlines()[-1])
 
     def handler_timeout(self, ms: int) -> None:
@@ -201,7 +207,7 @@ class ExtensionCase(unittest.TestCase):
         js = (
             "import { readFileSync } from 'node:fs'; import { pathToFileURL } from 'node:url';"
             "const { default: ext } = await import(pathToFileURL(process.env.DR_EXT).href);"
-            "const h = {}; ext({ setLabel() {}, on(n, f) { h[n] = f; } });"
+            "const h = {}; ext({ setLabel() {}, on(n, f) { h[n] = f; }, registerCommand() {} });"
             "const messages = JSON.parse(readFileSync(0, 'utf8'));"
             "const before = JSON.stringify(messages);"
             "const r = await h.context({ messages }, { cwd: process.env.DR_ROOT });"

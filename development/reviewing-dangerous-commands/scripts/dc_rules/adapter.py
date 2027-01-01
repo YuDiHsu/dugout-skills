@@ -27,6 +27,7 @@ DEFAULTS: dict[str, Any] = {
     "queue": {"file": QUEUE_REL, "expiry_hours": 24},
     "judge": {"backend": "claude-cli", "model": None, "threshold": 0.7, "timeout_seconds": 60, "max_turns": 1},
     "judge_instead_of_ask": [],
+    "away": None,
     "claude_code": {"ask_in_bypass": False, "ask_nested_print": True},
     "codex": {"ask_nested_exec": True},
     "hook": None,
@@ -295,6 +296,28 @@ def _delegated(value: Any, errors: list[str]) -> list[str]:
     return ids
 
 
+def _away(value: Any, errors: list[str]) -> dict[str, Any] | None:
+    """away: how long `/away` lasts, the project rules the judge may decide meanwhile, and the names of test objects."""
+    if not isinstance(value, dict):
+        errors.append("away must be an object such as {\"hours\": 24, \"test_names\": [\"drill-*\"]}; delete the key to have no away mode")
+        return None
+    extra = sorted(set(value) - {"hours", "judge", "test_names"})
+    if extra:
+        errors.append(f"away: unknown key(s) {', '.join(extra)} (known: hours, judge, test_names)")
+    hours = value.get("hours", 24)
+    if not _whole(hours, 1, 72):
+        errors.append("away.hours must be a whole number from 1 to 72")
+    ids = _strings(value.get("judge", []), "away.judge", errors)
+    kept = sorted({i for i in ids if i.strip().lower() in OWNER_ONLY})
+    if kept:
+        errors.append(f"away.judge: {', '.join(kept)} cannot be handed over as a whole; remove it from the list (what the judge may decide of the built-in rules is fixed)")
+    names = _strings(value.get("test_names", []), "away.test_names", errors)
+    for name in names:
+        if "[" in name or len(re.sub(r"[*?]", "", name)) < 3:
+            errors.append(f"away.test_names entry {name!r} needs at least three characters besides `*` and `?`, and no `[`")
+    return {"hours": hours, "judge": ids, "test_names": names}
+
+
 def unmatched_ids(ad: dict[str, Any]) -> list[str]:
     """The ids of judge_instead_of_ask that name neither a built-in rule nor a project rule: a finding of the project
     hook, which only the hook knows, or a slip of the pen, which hands over nothing."""
@@ -392,6 +415,8 @@ def validate_adapter(data: Any, source: str = "adapter") -> dict[str, Any]:
         out["judge"] = _judge(data["judge"], errors)
     if "judge_instead_of_ask" in data:
         out["judge_instead_of_ask"] = _delegated(data["judge_instead_of_ask"], errors)
+    if "away" in data:
+        out["away"] = _away(data["away"], errors)
     for section in ("claude_code", "codex"):
         if section in data:
             out[section] = _switches(data[section], section, errors)

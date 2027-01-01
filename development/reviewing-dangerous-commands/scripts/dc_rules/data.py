@@ -10,6 +10,9 @@ from .shell import tool_word
 
 
 SQL_ASK = re.compile(r"(?<![\w-])DROP\s+(?:DATABASE|SCHEMA|NAMESPACE|CATALOG)\b", re.I)
+# the names behind one of these; a name that goes on in what the program puts there (`drill_{x}`, 'drill_' + x) is none
+_SQL_NAME = r"[\w\"`.$-]+"
+SQL_ASK_NAMES = re.compile(rf"{SQL_ASK.pattern}\s+(?:IF\s+EXISTS\s+)?({_SQL_NAME}(?:\s*,\s*{_SQL_NAME})*)(?=\s*(?:[;\"'`)]|CASCADE\b|RESTRICT\b|WITH\b|$))", re.I)
 SQL_JUDGE = re.compile(
     r"(?<![\w-])DROP\s+(?:TABLE|VIEW|MATERIALIZED\s+VIEW|INDEX|FUNCTION|PROCEDURE|SEQUENCE|TYPE|USER|ROLE)\b"
     r"|(?<![\w-])TRUNCATE\s+(?:TABLE\s+)?[\w\"`.\[\]]+"
@@ -37,7 +40,11 @@ def sql(s: str, code: bool, ad: dict[str, Any]) -> list[Finding]:
     out = []
     m = SQL_ASK.search(s)
     if m:
-        out.append(Finding("ask", "sql-drop-database", f"SQL {m.group(0)} removes a whole database or schema", m.group(0)))
+        f = Finding("ask", "sql-drop-database", f"SQL {m.group(0)} removes a whole database or schema", m.group(0))
+        named = SQL_ASK_NAMES.findall(s)
+        if len(named) == len(SQL_ASK.findall(s)):
+            f.names = tuple(n.strip("\"`") for group in named for n in re.split(r"\s*,\s*", group))
+        out.append(f)
     else:
         m = SQL_JUDGE.search(s)
         if m:

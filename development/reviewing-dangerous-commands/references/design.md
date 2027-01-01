@@ -27,6 +27,13 @@ Accepted: a message that an agent of the same project receives is not reviewed b
 - A refusal is remembered by rule and object, not by text, so that a reworded call gets no second try.
 - Questions and model belong together. The same questions at the same threshold gave 95 refusals in 985 real calls and 86 of 123 dangerous cases caught with one model version, 78 and 96 with the next. Measure both numbers again before you change the model, the questions or the threshold.
 
+## The owner's away mode
+- It separates "the text shows that it is someone else's" from "the review could not tell": in one project's log nearly every foreign write the owner was asked about was a command without `-n` or prose that names `helm`, and he approved all of them.
+- A missing namespace is the easiest way to look undecided, so such a command is read a second time as if it ran in the project's own namespace, where the rules for Secrets, volumes and protected objects apply.
+- A test name counts only when the whole name is in the text: `drill-$X`, `"drill-" + x`, a selector or a file can name anything.
+- A refusal is remembered by what the command acts on, since all commands without a namespace have the same object.
+- That the owner never refused shows that too much was asked, not that everything is safe: his log holds almost no really dangerous call.
+
 ## Known gaps
 Besides the limits in [rules.md](rules.md):
 - A text written to a file and run from there in the same call passes when its words alone raise nothing: `echo '<plugin command>' > t.sh; sh t.sh`, `rg --pre sh`, `echo '...' | sh`, `git rebase -x`, a `git config alias`.
