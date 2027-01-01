@@ -4,6 +4,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- PRINCIPLES §4.6: prove it empirically. A claim about a cause, a fix, a speed-up or safety counts once it was observed; what was only read is labelled a hypothesis, and the proof is scaled to the risk.
+
 ## [0.15.0] - 2027-01-01
 
 ### Added
