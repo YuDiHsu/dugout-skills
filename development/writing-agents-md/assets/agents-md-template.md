@@ -33,8 +33,9 @@ Setup for people: README.md. Settings and variable names: <example settings file
 Decisions the code does not show. Read the named record before changing the area.
 - <Area>: <the decision in one line>; <record>.
 
-## 4. Definition of done
-- <The lines of the skill's assets/completion-evidence.md, adjusted>.
+## 4. Definition of done: prove it empirically
+- Prove it empirically: before you call something done, run the changed behaviour and see its real result. Reproduce a fault before you fix it and show that the check fails without the fix and passes with it; measure a speed-up before and after. What you only read or reasoned is a hypothesis: say so. A typo needs no proof; when a proof is not possible or too costly, say what would prove it.
+- <The report lines of the skill's assets/completion-evidence.md, adjusted>.
 - For a change that is deployed or that users notice: its effect on users and operators, how it rolls out and how it is undone.
 - In the same commit: an entry in `<changelog>`; finished items leave `<roadmap>`; a changed boundary or technology choice gets a decision record in `<folder>`.
 - Work still in flight at the end: write a handoff with the `writing-session-handoffs` skill (if pinned).

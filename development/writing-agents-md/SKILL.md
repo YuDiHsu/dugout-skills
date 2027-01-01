@@ -7,7 +7,7 @@ description: "Writes, rewrites or reviews a project's AGENTS.md and nested instr
 
 An instruction file is loaded into every task, so each line costs context every time. It guides the agent; tools enforce.
 
-Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §1.6, §2.1, §2.2, §2.3, §2.4, §2.5, §2.6, §2.7, §3.1, §4.5.
+Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §1.6, §2.1, §2.2, §2.3, §2.4, §2.5, §2.6, §2.7, §3.1, §4.5, §4.6.
 
 ## Project adapter
 First read the adapter (default `.agents/adapters/writing-agents-md/adapter.md`, or the path this skill's AGENTS.md entry names) and each AGENTS.md from the project root down to the folders you will change that is not in your context yet (a harness may load nested files only later). If an item is missing, discover it from the repository (manifests, scripts, hooks, docs); if it is still unknown, ask the user once. Never invent a path or a command.
@@ -43,7 +43,7 @@ Template with these sections: [assets/agents-md-template.md](assets/agents-md-te
 1. Environment traps and the one entry command that runs the mandatory checks (the task file defines their order; the file does not list them again) and when each layer runs: the fast checks before a commit, the tests the change needs before a push, the whole suite where CI or the stamp gate runs it; never the whole suite before every commit (`writing-selectable-tests`, The layers).
 2. Red lines: hard boundaries, an "ask before" list and an explicit "without asking" list.
 3. High-risk blind spots: one line per decision record an agent must read before touching an area.
-4. Definition of done: evidence (commands, exit status, key lines, diff stat, what was not verified and why), changelog and decision-record duties. Template: `assets/completion-evidence.md`.
+4. Definition of done: proof by running the changed behaviour, not by reasoning (§4.6); evidence (commands, exit status, key lines, diff stat, what was not verified and why), changelog and decision-record duties. Template: `assets/completion-evidence.md`.
 5. Git: commit format, push and history rules.
 6. Skills: one line per skill with its adapter.
 
