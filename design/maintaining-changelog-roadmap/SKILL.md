@@ -1,6 +1,6 @@
 ---
 name: maintaining-changelog-roadmap
-description: Keeps a project's CHANGELOG (Keep a Changelog 1.1.0, Semantic Versioning) and ROADMAP (Now/Next/Later) in step with the work, and lints both. Use before any commit that changes behaviour, rules, data, tooling or docs; when planning, starting, finishing, splitting or reprioritising work; when asked what is left to do; and when cutting or yanking a release.
+description: Keeps a project's CHANGELOG (Keep a Changelog 1.1.0, Semantic Versioning) and ROADMAP (Now/Next/Later) in step with the work, and lints both. Use before any commit that changes behaviour, rules, data, tooling or docs; when planning, starting, finishing, splitting or reprioritising work or a roadmap item; when asked what is left to do; and when cutting or yanking a release.
 ---
 
 # Maintaining a changelog and a roadmap

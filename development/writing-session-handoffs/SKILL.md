@@ -1,6 +1,6 @@
 ---
 name: writing-session-handoffs
-description: "Writes a short handoff file that lets a new agent session, or another agent, continue work that is still in flight: what is running or half-applied, the next steps in order with stop conditions, which files another agent owns, and what was not verified. Durable facts (decisions, todo items, finished work, limits, rules) are first moved to the documents that own them, never copied into the handoff. Use when the user restarts or opens a new session, says handoff or 交接, hands work to another agent, ends the day with jobs or rollouts still running, or the context has been compacted many times or the model or tool is switched. Not for every session end: when everything is committed, nothing is running and the durable documents are current, write no file and say so in the reply."
+description: "Writes a short handoff file that lets a new agent session, or another agent, continue work that is still in flight: what is running or half-applied, the next steps in order with stop conditions, which files another agent owns, and what was not verified. Use when the user restarts or opens a new session, says handoff or 交接, hands work to another agent, ends the day with jobs or rollouts still running, or the context has been compacted many times or the model or tool is switched. Not for every session end: when everything is committed, nothing is running and the durable documents are current, write no file and say so in the reply."
 ---
 
 # Writing a session handoff

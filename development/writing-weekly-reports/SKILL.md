@@ -1,6 +1,6 @@
 ---
 name: writing-weekly-reports
-description: "Writes a weekly (or any period) work report for a person's manager, colleagues or client: collects what was done from the commit history, the agent's own session history and the files produced in the period, drops the excluded categories, rewrites each item in plain words without code names, paths or internal ids, groups it by date and topic, and fills the user's format. Use when the user asks for a weekly report, 週報, 周報, 工作報告, 本週做了什麼, a status update, a summary of this week's work or a list of what was done between two dates."
+description: "Writes a weekly (or any period) work report in plain words for a person's manager, colleagues or client, from the commits, the agent sessions and the files of the period, in the user's format. Use when the user asks for a weekly report, 週報, 周報, 工作報告, 本週做了什麼, a status update, a summary of this week's work or a list of what was done between two dates."
 ---
 
 # Writing a weekly report

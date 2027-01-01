@@ -1,6 +1,6 @@
 ---
 name: starting-agent-ready-project
-description: "Starts a new project, or audits an existing one, so coding agents can work in it safely from the first session: explores the repository read-only, asks the owner one short questionnaire with a recommended default for every question, shows a proposal that classifies each rule (tool, skill, path rule, hard rule, AGENTS.md or nothing), and only after approval applies the other skills in order (environment and one task entry command, hooks, AGENTS.md with hard rules, command review, then the documents and records). Use when starting a new repository or project, onboarding agents to an existing one, when the user says bootstrap, scaffold, init, set this project up for agents, or agent-ready, or asks what is missing from a repository's agent setup."
+description: "Starts a new project, or audits an existing one, so coding agents can work in it safely from the first session: one short questionnaire and a proposal to approve, then the environment, hooks, AGENTS.md, command review, documents and records. Use when starting a new repository or project, onboarding agents to an existing one, when the user says bootstrap, scaffold, init, set this project up for agents, or agent-ready, or asks what is missing from a repository's agent setup."
 ---
 
 # Starting an agent-ready project

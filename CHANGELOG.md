@@ -4,6 +4,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Changed
+- Nine skill descriptions no longer say how the skill works inside (PRINCIPLES §3.3); the situations that activate them are unchanged, and the trigger evaluation is as good as before.
+
 ## [0.15.1] - 2027-01-02
 
 ### Added

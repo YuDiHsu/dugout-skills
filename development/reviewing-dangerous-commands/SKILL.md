@@ -1,6 +1,6 @@
 ---
 name: reviewing-dangerous-commands
-description: "Reviews the shell commands and code cells an agent is about to run and sorts each into allow, judge, ask the owner, or block: reads pass anywhere, writes and deletes inside the project's own scope go to a judge model, in a command whose tool the classifier does not model (az, gcloud compute, terraform, an in-house CLI) a weak delete word (delete, remove, --force) goes to the judge and a strong one (destroy, purge, wipe, drop) to the owner, and Secret reads, exec into foreign pods, writes outside the project and clear-cut destruction go to the owner or are refused. Ships an omp extension, a Claude Code hook, a Codex hook, a classifier and a judge rule, all driven by a per-project adapter that lists what the project owns and protects. Use when setting up or changing command review for an agent, when a read-only oc or kubectl command is wrongly escalated, when a dangerous command slipped through, or when deciding which commands a judge model should see."
+description: "Stops an agent from running dangerous shell commands and code cells by mistake: each call is allowed, put to a judge model, put to the owner or blocked, by what the project owns and protects. Works with omp, Claude Code and Codex. Use when setting up or changing command review for an agent, when a read-only oc or kubectl command is wrongly escalated, when a dangerous command slipped through, or when deciding which commands a judge model should see."
 ---
 
 # Reviewing dangerous commands
