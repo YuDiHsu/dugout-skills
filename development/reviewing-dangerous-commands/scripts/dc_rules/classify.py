@@ -30,6 +30,7 @@ from .kube import helm, kube
 from .log import redact
 from .pyview import python_view
 from .shell import ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _cd_folder, _cd_target, _heredocs, own_cli_text, plain_quoted, runs_texts, shell_words, split_segments, texts_of, tokenize, tool_word, until_operator
+from .unclear import judge_may_decide, reading
 from .unknown import unknown_tool
 from .worktrees import forget as forget_worktrees
 
@@ -478,7 +479,10 @@ def _result(findings: list[Finding], owner: str, decision: str | None = None, ma
         "rules": list(dict.fromkeys(f.rule for f in shown)),
         "objects": list(dict.fromkeys(f.obj for f in shown if f.obj)),
         "owner": owner,
-        "findings": list({(f.decision, f.rule, f.why, f.obj): {"decision": f.decision, "rule": f.rule, "why": f.why, "obj": f.obj} for f in shown}.values()),
+        "findings": list({
+            (f.decision, f.rule, f.why, f.obj, f.subject): {"decision": f.decision, "rule": f.rule, "why": f.why, "obj": f.obj, **({"subject": f.subject} if f.subject else {})}
+            for f in shown
+        }.values()),
         "mark": mark,
         "context": context,
         "granted": granted or [],
@@ -523,21 +527,22 @@ def owner_dialog(findings: list[Finding], tool: str, text: str, ad: dict[str, An
 
 
 def _delegate(result: dict[str, Any], findings: list[Finding], tool: str, text: str, ad: dict[str, Any], language: str | None) -> None:
-    """Turn an `ask` into a strict `judge` verdict when the adapter's `judge_instead_of_ask` names every rule that asks:
+    """Turn an `ask` into a strict `judge` verdict when the adapter hands every finding that asks to the judge (its keys
+    `judge_instead_of_ask` and `judge_unclear`, unclear.py):
     the harness then asks the judge and runs the call only on its answer. The verdict stays `ask` when the review failed
     anywhere, and for a call the judge could not read as it is: a `%load` cell (its text is not the code), one longer than
     a judge reads, one with something to redact (what is redacted may run), and one that says `danger-review` anywhere,
     which the judge could take for the reviewer's words."""
-    asks = {f.rule for f in findings if f.decision == "ask"}
-    if not asks <= set(ad["judge_instead_of_ask"]) or any(f.review_error for f in findings):
+    asking = [f for f in findings if f.decision == "ask"]
+    if any(f.review_error for f in findings) or not all(judge_may_decide(f, ad, tool, text) for f in asking):
         return
     if len(text) > JUDGE_CHARS or (tool == "eval" and text.lstrip().startswith("%load")):
         return
     if redact(text) != text or "danger-review" in text.lower():
         return
-    context = _context_line(result)
+    context = _context_line({**result, "reasons": list(dict.fromkeys(reading(f, ad, tool, text) for f in sorted(findings, key=lambda f: -RANK[f.decision])))})
     state = f"{'//' if language == 'js' else '#'} {redact(context)}\n{text}"
-    result.update(decision="judge", strict=True, delegated=sorted(asks), context=context, judge_request=judge_request(ad, state))
+    result.update(decision="judge", strict=True, delegated=sorted({f.rule for f in asking}), context=context, judge_request=judge_request(ad, state))
 
 
 def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str | None = None, hook_context: dict[str, Any] | None = None, cwd: Path | None = None, strict_judge: bool = False) -> dict[str, Any]:
@@ -549,7 +554,7 @@ def classify(tool: str, text: str, ad: dict[str, Any], root: Path, language: str
       context   for a judge decision, the line that tells the judge model how the classifier read the call
       granted   the "rule obj" grants that applied
       strict    only with `strict_judge` (the caller asks the judge itself and never runs the call without its answer): true
-                when the judge decides instead of the owner (adapter key `judge_instead_of_ask`), with `delegated`, the
+                when the judge decides instead of the owner (adapter keys `judge_instead_of_ask`, `judge_unclear`), with `delegated`, the
                 rules that asked, and `judge_request`, what the omp extension asks; the findings still say `ask`
       dialog    only for ask and judge: what the owner dialog shows (dialog.py); absent when it cannot be built
     A project hook (adapter key `hook`) adds findings; it can raise a decision, never lower it.

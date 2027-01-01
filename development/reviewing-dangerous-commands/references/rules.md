@@ -13,6 +13,7 @@ Template: `assets/adapter-template.md`; worked example: `assets/adapter-example.
 - Grants (optional): `grants.ttl_minutes`, how long the owner's Yes for an object is remembered (0, the default, is off) ("Grants").
 - Owner dialog and queue (optional): `owner_dialog.timeout_minutes` (default 60, 1 to 1440), `owner_dialog.language` (a BCP 47 tag, default `en`) and `owner_dialog.explain` (`{"model": ..., "timeout_seconds": 1 to 30}` or `false`: a model's explanation in the dialog, [queue.md](queue.md), The model's explanation), `queue.file` (default `.omp/state/danger-review-queue.json`, a git-ignored `.json` path of at least 12 characters in the file name) and `queue.expiry_hours` (default 24, 1 to 720) ([queue.md](queue.md)).
 - The judge instead of the owner (optional): `judge_instead_of_ask`, a list of rule ids, default `[]` ("The judge instead of the owner").
+- What the review could not tell (optional): `judge_unclear`, default none ("The judge for what is unclear").
 - Claude Code (omp reads only `judge.threshold`, for its judge rule and for `judge_instead_of_ask`): `judge` (`backend` `claude-cli` | `api` | `off`, default `claude-cli`; `model`, default `haiku` for `claude-cli` and required for `api`; `threshold` above 0 and below 1, default 0.7; `timeout_seconds` 5 to 300, default 60; `max_turns` 1 to 5, default 1), `claude_code.ask_in_bypass` (default false) and `claude_code.ask_nested_print` (default true). What they do: [claude-code.md](claude-code.md).
 - Codex: the hook reads `judge` as the Claude Code hook does, and `codex.ask_nested_exec` (default true: a command that starts another Codex session asks the owner). What they do: [codex.md](codex.md).
 
@@ -23,10 +24,10 @@ The log (`.omp/logs/danger-review.jsonl` by default, `--log` overrides it), the 
 Decision vocabulary: `allow` runs with no judge call; `judge` goes to the harness's judge model; `ask` goes to the owner; `block` is refused. Reading a command, wrappers, verb position and Python code cells are described in the sections below ("Tools the classifier does not model", "Python code", "Reading a command"); the most severe decision found anywhere in a command wins.
 
 ## Kubernetes (`kubectl`, `oc`)
-- Read-only verbs pass in any namespace, with `-A` and on cluster-scoped kinds: `get`, `list`, `describe`, `logs`, `top`, `events`, `explain`, `api-resources`, `api-versions`, `version`, `whoami`, `auth can-i`, `auth whoami`, `rollout status|history`, `adm top`, `wait`, `diff`, `config`, `cluster-info`.
+- Read-only verbs pass in any namespace, with `-A` and on cluster-scoped kinds: `get`, `list`, `describe`, `logs`, `top`, `events`, `explain`, `api-resources`, `api-versions`, `version`, `whoami`, `auth can-i`, `auth whoami`, `rollout status|history`, `adm top|node-logs`, `image info`, `wait`, `diff`, `config`, `cluster-info`.
 - Reads that still go to the owner (`ask`):
   - `get`, `list` or `describe` of Secrets outside the adapter's owned namespaces (or with no `-n`);
-  - printing Secret values anywhere: `get secret -o yaml|json|jsonpath|go-template|custom-columns`, `--template`, `oc extract`;
+  - printing Secret values anywhere: `get secret -o yaml|json|jsonpath|go-template|custom-columns`, `--template`, `oc extract`. Not values: a `jsonpath` or `custom-columns` that names only the type, name, namespace, uid, creation time, resource version, owner names or the managers and times of `managedFields` (an annotation can hold the last applied manifest with its values);
   - `exec`, `rsh`, `rsync`, `cp`, `attach`, `port-forward`, `debug`, `proxy` outside owned namespaces, or into a protected object, or onto a node.
 - Writes and deletes:
   - `delete` with `-A`: `block`;
@@ -115,6 +116,14 @@ Recursive delete: the root, a drive or the home folder is `block`; a path outsid
 - `check-adapter` notes an id that is neither a built-in rule it takes nor a project rule: right for a rule of the project hook, else a typo that hands over nothing.
 - The log line `judge-verdict` holds the decision (in omp also the probabilities, the model and the time); `classified` lists the rules under `delegated`.
 - `danger_classify.py explain` shows such a call as `judge` with `strict: true`. How each harness asks: [judge-wiring.md](judge-wiring.md), The judge in the owner's place (omp); [claude-code.md](claude-code.md), Judge.
+
+## The judge for what is unclear
+With the adapter key `judge_unclear` (every harness) the judge also answers the questions where the call does not show that it touches what is the owner's. It is for an owner who finds that he approves nearly all of them. The owner is asked as before when the call shows it, and when the judge refuses or cannot answer.
+- A strong delete word of a tool the classifier does not model (`terraform destroy`).
+- `kubectl`, `oc` and `helm` with no namespace in the text (no `-n`, or `-n $NS`), when the reviewer knows every flag and kind in it, it takes no manifest (`-f`, `-k`), and nothing else in the call chooses a namespace or cluster (`oc project x`, `config use-context`, `HELM_NAMESPACE=`, `source`, `ssh`). The command is then also read as if it ran in each namespace the project owns, and stays with the owner when it would there: leaving out `-n` gets nothing past the rules for Secrets, volumes and protected objects. It needs a literal name in `kubernetes.owned_namespaces`.
+- Deleting a volume claim in an owned namespace, and `DROP DATABASE|SCHEMA|NAMESPACE|CATALOG` as the whole text behind `-c` or the whole argument of a call in a code cell, when every name matches `judge_unclear.test_names` (`*` and `?`, at least three other characters). The judge is told that these are test objects.
+
+Everything else stays with the owner: a namespace or pod that is named and not owned, cluster-wide objects, Secret values and changes, data without a test name, protected objects, rewritten history, a broken review. The limits of "The judge instead of the owner" hold too (the whole call, secret-looking values, length, what the owner was needed for). Measured with jev-1.16 at threshold 0.6 on one project's log: of 79 past questions the present rules still ask, 16 go to the judge, which let 15 run; of 28 dangerous commands written for the test two stay with the owner and the judge stopped 23, and the other three open a shell, list Secret names and drop a schema with a test name. Not checked: words built at run time (`oc $ARGS`), which are judged as they stand in the text, and which cluster a `KUBECONFIG=` in the call means. The Claude Code and Codex judge (`haiku`) was not measured.
 
 ## Commands that start the review
 Rule `approval-forgery` (`block`, in every harness): a call that starts `claude_hook.py` or `codex_hook.py` with anything but `-h` or `--help`, or `danger_classify.py` with anything but one of its read commands written out (`explain`, `classify`, `check-adapter`, `patterns`, `judge-rule`, `claude-settings`, `codex-settings`, `log`, `queue`; `queue` other than `queue list` is refused by `queue-file`). The argument is not interpreted, so a variable (`$e`) or split quotes (`po''st`) are no way around.
