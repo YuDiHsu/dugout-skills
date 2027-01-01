@@ -28,8 +28,9 @@ def split_segments(text: str) -> list[str]:
     return [seg for seg, _ in split_operators(text)]
 
 
-def split_operators(text: str) -> list[tuple[str, str]]:
-    """The segments of split_segments, each with the operator that ends it ("" for the last; a line end is ";")."""
+def split_operators(text: str, whole: bool = False) -> list[tuple[str, str]]:
+    """The segments of split_segments, each with the operator that ends it ("" for the last; a line end is ";").
+    `whole`: what bash runs to build a word (`$( ... )`, backticks) stays in its segment, for substitutions()."""
     segs: list[tuple[str, str]] = []
     cur: list[str] = []
     quote = ""
@@ -51,6 +52,15 @@ def split_operators(text: str) -> list[tuple[str, str]]:
                 continue
             if c == quote:
                 quote = ""
+        elif whole and c == "\\" and text[i + 1 : i + 2] in ("`", "$", "<", ">"):
+            cur.append(text[i : i + 2])
+            i += 2
+            continue
+        elif whole and (c == "`" or (c in "$<>" and text[i + 1 : i + 2] == "(")):
+            stop = min((_tick_end(text, i + 1) if c == "`" else _closing(text, i + 2)) + 1, n)
+            cur.append(text[i:stop])
+            i = stop
+            continue
         elif c in "\"'":
             quote = c
             cur.append(c)
@@ -439,9 +449,9 @@ def _cd_folder(target: str | None, cwd: str | None) -> str | None:
 _UNSEEN_CD_RE = re.compile(
     r"(?<![\w./-])(?:if|then|else|for|while|until|case|function|command|builtin|eval|source|exec|trap|alias)(?![\w./-])|(?:^|[;&|(\n])\s*[.!{]\s|\(\)"
 )
-_TMP_CD_RE = re.compile(r"(?<![\w./\\-])(?:cd|pushd)\s+[\"']?/tmp/+[^\s\"';&|]+[\"']?")
-_OR_ELSE_RE = re.compile(r"\s*\|\|\s*(?:exit|return|cd\s+/tmp(?![\w/.-]))")
-_DELETE_WORD_RE = re.compile(r"(?<![\w.-])(?:rm|rmdir|find)(?![\w.-])")
+_TMP_CD_RE = re.compile(r"(?<![\w./\\-])(?:cd|pushd)(?:\s+-\S*)*\s+[\"']?/tmp/+[^\s\"';&|]+[\"']?")
+_OR_ELSE_RE = re.compile(r"\s*\|\|\s*(?:exit(?:\s+\d+)?|cd\s+/tmp)[ \t]*(?:[;\n]|&&|$)")
+_DELETE_WORD_RE = re.compile(r"(?<![\w.-])(?:rm|rmdir|rd|del|erase|ri|remove-item|find|truncate)(?:\.exe)?(?![\w.-])", re.I)  # what fs() reads
 
 
 def surely_moved(text: str) -> bool:
@@ -449,7 +459,7 @@ def surely_moved(text: str) -> bool:
     missing leads to the delete through `&&` only, or ends the call when it fails."""
     if _UNSEEN_CD_RE.search(text):
         return False
-    last = max((m.start() for m in _DELETE_WORD_RE.finditer(text)), default=0)
+    last = max((m.start() for m in _DELETE_WORD_RE.finditer(text)), default=len(text))
     return all(_OR_ELSE_RE.match(text, m.end()) or not re.search(r"[;\n|]", text[m.end() : last]) for m in _TMP_CD_RE.finditer(text))
 
 
@@ -482,7 +492,7 @@ def plainly(text: str) -> str:
 
 def substitutions(text: str, ticks: bool = True) -> list[str]:
     """The commands of every outermost `$( ... )`, `<( ... )`, `>( ... )` and backtick pair of text that bash runs: not in
-    single quotes, not behind a backslash, not `$(( ... ))`. One that stays open reaches to the end. `ticks`: a backtick
+    single quotes, not behind a backslash, not the arithmetic of `$(( ... ))`. One that stays open reaches to the end. `ticks`: a backtick
     starts a command (in PowerShell it is an escape)."""
     out: list[str] = []
     quote = ""
@@ -495,17 +505,27 @@ def substitutions(text: str, ticks: bool = True) -> list[str]:
             quote = c if not quote else "" if c == quote else quote
             i += 1
         elif c == "`" and ticks:
-            end = re.compile(r"(?:[^\\`]|\\.)*", re.S).match(text, i + 1)
-            stop = end.end() if end else n
+            stop = _tick_end(text, i + 1)
             out.append(text[i + 1 : stop].replace("\\`", "`"))
             i = stop + 1
-        elif text[i + 1 : i + 2] == "(" and (c == "$" or (c in "<>" and not quote)) and text[i : i + 3] != "$((":
+        elif text[i + 1 : i + 2] == "(" and (c == "$" or (c in "<>" and not quote)):
             stop = _closing(text, i + 2)
-            out.append(text[i + 2 : stop])
+            inner = text[i + 2 : stop]
+            if c == "$" and inner[:1] == "(" and _closing(inner, 1) == len(inner) - 1:
+                out += substitutions(inner[1:-1], ticks)  # arithmetic
+            else:
+                out.append(inner)
             i = stop + 1
         else:
             i += 1
     return [s for s in out if s.strip()]
+
+
+def _tick_end(text: str, i: int) -> int:
+    """Where the backtick stands that ends a command begun before i, len(text) when there is none."""
+    while i < len(text) and text[i] != "`":
+        i += 2 if text[i] == "\\" else 1
+    return min(i, len(text))
 
 
 def _closing(text: str, i: int) -> int:
@@ -539,7 +559,6 @@ class Folders:
         self._outside: list[str | None] = []  # the folders around the open `( ... )`
         self._skipped: list[str | None] = []  # the other folder of a cd in this chain that may not have run
         self._before = ";"                    # the operator before the segment
-        self._certain = True                  # nothing but cd ran in this chain so far
         self._first = start                   # where the chain began: behind `||` its cd may have failed
         self._behind_or = False
         self._closes = 0
@@ -551,15 +570,15 @@ class Folders:
         self._outside += [self.now] * (groups + max(inner, 0))
         self._closes = max(-inner, 0)
 
-    def leave(self, operator: str, moved: bool = False) -> None:
+    def leave(self, operator: str) -> None:
         for _ in range(self._closes):
             if self._outside:
                 self.now = self._outside.pop()
-        self._certain = self._certain and moved
+        if operator == "&":  # the whole chain ran beside the line
+            self.now = self._first
         if operator != "&&":
             self.also += self._skipped
             self._skipped = []
-            self._certain = True
         if operator not in ("&&", "||", "|"):
             self._first, self._behind_or = self.now, False
         self._behind_or = self._behind_or or operator == "||"
@@ -583,9 +602,9 @@ class Folders:
         # tokenize drops backticks, so a command substitution is looked for in the segment itself
         there = None if "`" in seg or (pushes and target is None) else _cd_folder(target, self.now)
         if self._before == "||":
-            self._skipped.append(there)
+            self.also.append(there)  # what follows runs here or there
             return
-        if self._before == "&&" and not self._certain:
+        if self._before == "&&":
             self._skipped.append(self.now)
         self.also = [f for f in (_cd_folder(target, f) for f in self.also) if f != there]
         self.now = there

@@ -24,6 +24,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - reviewing-dangerous-commands: a command continued on the next line with `\` (`git push \` and then `--force`), one with a flag that stands only in a comment (`# --dry-run`), and one with `>|` could pass; the call is now also read the way bash reads it, and the stricter answer counts.
 - reviewing-dangerous-commands: commands that bash runs to build a word (`x=$(rm -rf ...)`, `echo $(oc delete ...)`, backticks, `<(...)`) could pass; they are reviewed like any other.
 - reviewing-dangerous-commands: a program that deletes by its own name (`shred`, `wipe`, `purge`) asks the owner, and `truncate` follows the rules for deleted paths. Regenerate the judge rule.
+- reviewing-dangerous-commands: where a `cd` may not have run, failed or ran beside the line (`cd x && y & rm -rf z`), the delete behind it is read in the strictest folder it may run in.
+- reviewing-dangerous-commands: the generated judge rule matches commands over continued lines, and a `--dry-run` in a comment no longer hides one from it. Regenerate it.
 - reviewing-dangerous-commands: an option the reviewer does not know can no longer hide the verb of `oc` or `kubectl`.
 - reviewing-dangerous-commands: kubectl, oc and helm commands that passed or went to the judge because of how they are written now ask the owner: the value of grouped short flags (`get secret db -wo yaml`, `exec -itn other`, `helm -nother`), more objects behind `--`, and `--raw` paths of Secrets or of writes.
 

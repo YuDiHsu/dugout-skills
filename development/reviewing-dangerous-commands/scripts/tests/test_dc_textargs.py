@@ -7,6 +7,7 @@ Run:  python test_dc_textargs.py   (add -v for one line per test). Exit status 0
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -21,6 +22,10 @@ from dc_rules import fs as dc_fs, textargs, worktrees
 BLOCK_ENV = {"id": "no-env", "pattern": r"(?:^|[\s\"'/])\.env\b", "decision": "block", "why": "the .env file holds secrets"}
 AD = adapter_with(rules=[*DEMO["rules"], BLOCK_ENV])
 T = "deploy.sh --env prod"  # the project rule no-prod-deploy reads it anywhere in a call
+
+
+def dc_root() -> Path:
+    return Path(tempfile.gettempdir()) / "danger-review-test-root"
 
 
 class Case(unittest.TestCase):
@@ -258,6 +263,42 @@ class SubstitutionTests(Case):
         self.verdicts("judge", ("cd \"$X\"; x=$(rm -rf a)",), "fs-after-cd")
 
 
+class FolderTests(Case):
+    def test_a_cd_inside_a_substitution_counts_there(self) -> None:
+        for form in ("cd /tmp; x=$(cd /srv && rm -rf build)", "echo $(cd /srv; rm -rf build)", "x=~cd /srv && rm -rf build~", "x=$(cd /srv; ls); y=$(cd /srv && rm -rf build)"):
+            self.verdicts("ask", (form.replace("~", "`"),), "fs-outside")
+        self.verdicts("judge", ("x=$(cd /srv; ls); rm -rf build",), "fs-project-delete")
+
+    def test_the_strictest_folder_it_may_run_in_counts(self) -> None:
+        self.verdicts("ask", ("ls x || cd /etc; rm -rf build", "ls x || cd /etc && rm -rf build", "cd /tmp/a || return; rm -rf build", "cd -- /tmp/a; rm -rf build", "cd -P /tmp/a; rm -rf build"), "fs-outside")
+        for call in ("cd /tmp && true & rm -rf build", "cd missing && cd /tmp; rm -rf build", "cd /tmp/a; truncate -s 0 data.db", "cd /tmp/a || exit | tee log; rm -rf build"):
+            with self.subTest(call=call):
+                self.assertNotEqual(classify(call)["decision"], "allow")
+        self.assertNotEqual(dc.classify("bash", "cd /tmp; rm -rf build", AD, dc_root(), None, None, other_shell=True)["decision"], "allow")
+
+    def test_a_subshell_that_looks_like_arithmetic(self) -> None:
+        self.verdicts("ask", ("echo $((rm -rf /srv/x); true)", "x=$((1 + $(rm -rf /srv/x)))"), "fs-outside")
+        self.verdicts("allow", ("echo $(( (1 + 2) * 3 ))",))
+
+    def test_an_unknown_flag_may_take_the_dry_run(self) -> None:
+        self.verdicts("ask", ("oc --unknown --dry-run=client delete ns other",), "k8s-cluster-write")
+        self.verdicts("allow", ("oc delete ns other --force --dry-run=client"))
+
+
+
+class JudgePatternTests(Case):
+    def test_what_the_judge_decides_matches_its_rule(self) -> None:
+        rule = re.compile(dc.judge_pattern(AD), re.I)
+        for call in (
+            "git push \\\n  --force origin feature", "rm \\\n  -rf build", "rm \\\r\n  -rf build", "oc delete pod x -n demo-app # --dry-run=client", "mytool \\\n  remove x",
+            "truncate -s 0 a.log", "truncate.exe -s 0 a.log", "echo `docker system prune`", "x=$(rm build -r)",
+        ):
+            with self.subTest(call=call):
+                self.assertEqual(classify(call)["decision"], "judge")
+                self.assertRegex(call, rule)
+        self.assertNotRegex("oc delete ns x --dry-run=client", rule)
+
+
 class ProgramNameTests(Case):
     def test_a_program_that_wipes_by_its_name(self) -> None:
         self.verdicts("ask", ("shred -u secrets.txt", "sudo shred x", "if true; then shred -u x; fi", "purge", "for f in a b; do wipe $f; done", "/usr/bin/shred x", "bash -c 'nuke --all'"), "unknown-tool-strong-keyword")
@@ -265,7 +306,7 @@ class ProgramNameTests(Case):
         self.assertEqual(classify("purge --all", adapter=adapter_with(unknown_tools={"allow": ["purge"], "deny": []}))["decision"], "allow")
 
     def test_truncate_follows_the_path_rules(self) -> None:
-        self.verdicts("ask", ("truncate -s 0 /srv/x.log", "truncate --size=0 data/raw/a.csv", "truncate -s0 ~/x", "truncate -s 0 a.log /srv/x"))
+        self.verdicts("ask", ("truncate -s 0 /srv/x.log", "truncate --size=0 data/raw/a.csv", "truncate -s0 ~/x", "truncate -s 0 a.log /srv/x", "truncate -s +1M -s 0 /srv/x"))
         self.verdicts("judge", ("truncate -s 0 a.log", "for f in a b; do truncate -s 0 a.log; done"), "fs-project-delete")
         self.verdicts("allow", ("truncate -s 0 /tmp/x", "truncate -s +1M /srv/x", "truncate --size '>1M' /srv/x"))
 

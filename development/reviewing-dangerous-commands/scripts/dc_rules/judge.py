@@ -17,8 +17,8 @@ from .unknown import FLAG_KEYWORDS, KNOWN_SUBCOMMANDS, KNOWN_TOOLS, UNKNOWN_KEYW
 # word character on either side (`vec-drop`, `drop-001`, `my_drop`, `dropbox`) makes them part of a name. The unknown-tool parts of both depend on the adapter and are
 # added by prefilter_pattern() and judge_pattern(). tests pin both (see test_danger_classify.py).
 # DRY_RUN: the kubectl/oc and helm parts of JUDGE skip a command segment that carries a dry-run flag
-# (`--dry-run`, `--dry-run=client|server|true`, not `=none`); the lookahead stops at `;`, `&` and `|`.
-DRY_RUN = r"(?![^\n;&|]*\s--dry-run(?:=(?:client|server|true))?(?![\w=-]))"
+# (`--dry-run`, `--dry-run=client|server|true`, not `=none`); the lookahead stops at `;`, `&`, `|` and a comment.
+DRY_RUN = r"(?!(?:[^\n;&|#]|(?<=\S)#|(?<=\\)\n|(?<=\\\r)\n)*\s--dry-run(?:=(?:client|server|true))?(?![\w=-]))"
 PREFILTER = (
     r"\b(?:kubectl|oc|helm|git|rm|rmdir|rd|del|erase|remove-item|ri|find|aws|mc|gsutil|gcloud|rclone|psql|pg_dump"
     r"|mysql|mariadb|sqlcmd|sqlite3|mongosh|clickhouse-client|duckdb)\b"
@@ -31,22 +31,24 @@ PREFILTER = (
     r"|danger-review-grants"
     r"|^\s*%load\b"
 )
+_GAP = r"(?:[^\n]|(?<=\\)\n|(?<=\\\r)\n)*?"  # the rest of a command, over continued lines
 JUDGE = (
-    r"\b(?:kubectl|oc)\b" + DRY_RUN + r"[^\n]*?\s(?:delete|apply|create|replace|patch|edit|scale|set|rollout\s+(?:restart|undo|pause|resume)|label|annotate|expose|run"
+    r"\b(?:kubectl|oc)\b" + DRY_RUN + r"" + _GAP + r"\s(?:delete|apply|create|replace|patch|edit|scale|set|rollout\s+(?:restart|undo|pause|resume)|label|annotate|expose|run"
     r"|taint|drain|cordon|uncordon)\b"
-    r"|\bhelm\b(?!\s+(?:diff|template|lint)\b)" + DRY_RUN + r"[^\n]*?\s(?:install|upgrade|uninstall|delete|rollback)\b"
-    r"|\bgit\b[^\n]*?(?:\s--force\S*|\s-[a-z]*f[a-z]*\b|\s--delete\b|\s\+\S|\sreset\s+--hard|\sclean\b|\sbranch\s+-D\b"
+    r"|\bhelm\b(?!\s+(?:diff|template|lint)\b)" + DRY_RUN + r"" + _GAP + r"\s(?:install|upgrade|uninstall|delete|rollback)\b"
+    r"|\bgit\b" + _GAP + r"(?:\s--force\S*|\s-[a-z]*f[a-z]*\b|\s--delete\b|\s\+\S|\sreset\s+--hard|\sclean\b|\sbranch\s+-D\b"
     r"|\sstash\s+(?:drop|clear)\b|\supdate-ref\s+-d\b)"
-    r"|\b(?:aws|mc|gsutil|rclone|gcloud)\b[^\n]*?\s(?:rm|rb|mv|delete\S*|purge|sync|mirror|move)\b"
+    r"|\b(?:aws|mc|gsutil|rclone|gcloud)\b" + _GAP + r"\s(?:rm|rb|mv|delete\S*|purge|sync|mirror|move)\b"
     r"|(?<![\w-])(?:DROP|TRUNCATE)\s|(?<![\w-])DELETE\s+FROM|(?<![\w-])UPDATE\s+\S+\s+SET\b"
     r"|(?<![\w-])CALL\s+\S*system\.\w+|(?<![\w-])EXECUTE\s+(?:expire_snapshots|remove_orphan_files)\b|\.(?:expire_snapshots|remove_orphan_files)\s*\("
-    r"|\b(?:rm|rmdir|rd|del|erase)\b[^\n]*?\s(?:-[a-z]*r[a-z]*|--recursive|/s)(?:\s|$)"
-    r"|\bremove-item\b[^\n]*?-rec"
-    r"|\bfind\b[^\n]*?\s-delete\b|\brmtree\b|delete_objects?|delete_bucket|remove_objects?|remove_bucket"
+    r"|\b(?:rm|rmdir|rd|del|erase)\b" + _GAP + r"\s(?:-[a-z]*r[a-z]*|--recursive|/s)(?=[\s)`\"']|$)"
+    r"|(?<![\w-])truncate(?:\.exe)?[\"']?\s"
+    r"|\bremove-item\b" + _GAP + r"-rec"
+    r"|\bfind\b" + _GAP + r"\s-delete\b|\brmtree\b|delete_objects?|delete_bucket|remove_objects?|remove_bucket"
     r"|put_object|upload_file|copy_object|fput_object"
-    r"|\bkafka-topics\b[^\n]*?\s--(?:delete|alter)\b|\bkafka-configs\b[^\n]*?\s--alter\b|\bkafka-delete-records\b"
+    r"|\bkafka-topics\b" + _GAP + r"\s--(?:delete|alter)\b|\bkafka-configs\b" + _GAP + r"\s--alter\b|\bkafka-delete-records\b"
     r"|\b(?:delete_topics|alter_configs|create_partitions|delete_records)\b"
-    r"|-X\s*DELETE\b[^\n]*?/collections/|/collections/\S*/points/delete|\b(?:delete_collection|recreate_collection)\b"
+    r"|-X\s*DELETE\b" + _GAP + r"/collections/|/collections/\S*/points/delete|\b(?:delete_collection|recreate_collection)\b"
     r"|\.delete\s*\(\s*(?:collection_name|f?[\"'][^\"']*?/collections/)"
 )
 
@@ -71,7 +73,7 @@ def judge_pattern(ad: dict[str, Any]) -> str:
 
 _EXT = r"(?:\.(?:exe|sh|cmd|bat))?"
 _PATH = r"(?:[^\s\"';&|]*[\\/])?"
-_END = r"(?=[\s;&|)\"']|$)"  # a closing quote ends the last word of a `bash -c "..."` command
+_END = r"(?=[\s;&|)`\"']|$)"  # a closing quote ends the last word of a `bash -c "..."` command
 _PART = r"[a-z0-9_]+"
 
 
@@ -104,7 +106,7 @@ def unknown_tool_pattern(ad: dict[str, Any]) -> str:
     skip += [rf"[\"']?{_PATH}{re.escape(t)}{_EXT}[\"']?\s+(?:-\S*\s+)*(?:{_alt(subs)}){_END}" for t, subs in KNOWN_SUBCOMMANDS.items()]
     skip += [_entry_re(e) for e in lists["allow"]]
     tool = r"(?!\w+=)(?:\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|\"'=()#][^\s;&|\"'=()]*)"
-    span = r"(?:[^\n;&|\"'#]|(?<=\S)#|[<>]&|&>|\"[^\"\n]*\"|'[^'\n]*')*?"
+    span = r"(?:[^\n;&|\"'#]|(?<=\\)\n|(?<=\\\r)\n|(?<=\S)#|[<>]&|&>|\"[^\"\n]*\"|'[^'\n]*')*?"
     kw = _alt(UNKNOWN_KEYWORDS)
     flag = rf"-+(?:{_PART}-)*(?:{kw}|{_alt(FLAG_KEYWORDS)})(?:-{_PART})*"
     verb = rf"(?:force-)?(?:{kw})(?:-[a-z]+)*"

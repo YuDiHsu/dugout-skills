@@ -277,8 +277,8 @@ def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None, links: 
                     j += 1
             label = f"{b} recursive delete"
         elif b == "truncate":
-            size = re.search(r"(?:^|\0)(?:-[co]*s\0?|--size[=\0])([^\0]*)", "\0".join(rest))
-            if size and size.group(1)[:1] in ("+", ">"):
+            sizes = re.findall(r"(?:^|\0)(?:-[co]*s\0?|--size[=\0])([^\0]*)", "\0".join(rest))
+            if sizes and all(s[:1] in ("+", ">") for s in sizes):
                 continue  # the file only grows
             j = 0
             while j < len(rest):
