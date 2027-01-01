@@ -61,6 +61,7 @@ The same classifier and adapter; the harness layer is `scripts/codex_hook.py` wi
 
 ## Rules
 - Reads are never escalated for being reads; escalate only Secret values or foreign Secrets, and pod access outside owned namespaces. Reason: an over-eager reviewer teaches people to approve without reading.
+- Before you loosen a rule of the classifier, read [references/design.md](references/design.md): why each strict rule is strict, and the ways around it that reviews found.
 - Ask the user before lowering any `ask` or `block` rule in the adapter, and before adding to `unknown_tools.allow` (it also silences strong words). An `allow` rule never lifts a `block`.
 - Never put credentials in the adapter or the log; the adapter is committed.
 - Judge rules fail open (the Claude Code judge too). Do not rely on the judge for anything the classifier can decide.
