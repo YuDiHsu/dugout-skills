@@ -4,6 +4,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Added
+- reviewing-dangerous-commands: `references/design.md` records why the strict rules are strict, the bypasses that security reviews found and the known gaps, to be read before a rule is loosened.
+
 ### Changed
 - PRINCIPLES §2.7: a rule says when it applies, "ask before" is kept to steps that are hard to undo or affect others, and routine steps that need no approval are named. The AGENTS.md template follows it: its handoff steps apply only when earlier work continues, and rollout notes only to changes that are deployed.
 - PRINCIPLES §3.2: a skill reads its adapter and only those AGENTS.md files that are not in context yet, instead of all of them every time; every skill's adapter step says so. Skills hold for any capable model; tuning for one model belongs to the using project.
