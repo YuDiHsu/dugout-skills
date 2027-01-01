@@ -1,6 +1,6 @@
 ---
 name: guarding-repository
-description: "Installs and maintains repository guard rails that tools enforce instead of wording: pre-commit hooks for commit messages, secrets, new lint suppressions, deleted tests, workstation paths and dependency licences, a pre-push hook that runs only the tests the pushed content needs, a hook layer that stops pre-commit's stash from discarding other agents' edits in a shared working tree, plus an agent rule that blocks hook bypass and force-push. Use when setting up or changing commit or push checks, when a hook blocks a commit or a push, when pushes run too many or too few tests, when adding a dependency, when several agents commit in one working tree and edits get lost, or when an agent rule for git safety is needed."
+description: "Installs and maintains repository guard rails that tools enforce instead of wording: commit hooks (messages, secrets such as API keys, lint suppressions, deleted tests, workstation paths, dependency licences), a pre-push hook that runs only the tests the pushed content needs, protection of other agents' edits in a shared working tree, and a rule against hook bypass and force-push. Use when setting up or changing commit or push checks, when a hook blocks a commit or a push, when pushes run too many or too few tests, when adding a dependency, when several agents commit in one working tree and edits get lost, or when an agent rule for git safety is needed."
 ---
 
 # Guarding a repository

@@ -1,6 +1,6 @@
 ---
 name: writing-selectable-tests
-description: "Runs only the tests a change can affect, found by recording what each test actually did (files executed, imported, opened or listed, programs started, in the test and in Python subprocesses) and selecting from that record, with a full run as the safety net. Ships a pytest recorder (coverage.py), a stdlib selector that returns test files for the current files, the index or a commit, and a map check. Use when test runs are too slow, when setting up test selection, when selection missed a test or ran needlessly, when writing tests that start programs or read files, or when the full suite has no CI to run it. Not for judging whether a test is worth keeping (checking-test-value), not for a suite that already runs in a few minutes, not for installing git hooks, and not for a hook that only skips tests for documentation-only pushes."
+description: "Runs only the tests a change can affect, chosen from a record of what each pytest test really used, with a full run as the safety net. Use when test runs are too slow, when setting up test selection, when selection missed a test or ran needlessly, when writing tests that start programs or read files, or when the full suite has no CI to run it. Not for judging whether a test is worth keeping (checking-test-value), not for a suite that already runs in a few minutes, not for installing git hooks, and not for a hook that only skips tests for documentation-only pushes."
 ---
 
 # Writing selectable tests

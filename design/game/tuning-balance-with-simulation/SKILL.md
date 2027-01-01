@@ -1,6 +1,6 @@
 ---
 name: tuning-balance-with-simulation
-description: Checks and tunes game balance with a simulator instead of hand calculation, using guard rails, a smallest-lever-first ladder, a hypothesis-run-diff-log loop and a fixed report format. Use when changing any balance number, formula, target, reference setup or threshold, when running or reading a balance report, when a variant, build, class or item fails a check or is too strong or weak, or when asked to justify a number.
+description: "Checks and tunes game balance with a simulator instead of hand calculation. Use when changing any balance number, formula, target, reference setup or threshold, when running or reading a balance report, when a variant, build, class or item fails a check or is too strong or weak, or when asked to justify a number."
 ---
 
 # Tuning balance with a simulator

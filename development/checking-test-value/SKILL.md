@@ -1,6 +1,6 @@
 ---
 name: checking-test-value
-description: "Finds and judges tests that cannot fail for a consumer-visible reason. A stdlib scan (check_test_value.py) blocks an assert on a constant, a module constant echoed back, and a literal searched in source text by a test that only reads, with a baseline that only shrinks; an audit adds no-assert and only-is-not-None; a guide judges a test by one question: would a consumer-visible break make it fail? Use when reviewing or writing tests, when a test only checks a constant or greps source code, when a test name promises more than its body checks, or when adding a check against worthless tests to a project that already has some. Not for picking the tests a change affects or recording what each test touches (writing-selectable-tests), and not for installing commit hooks (guarding-repository)."
+description: "Finds tests that cannot fail for a reason a consumer would notice, helps to judge whether a test is worth keeping, and blocks new worthless ones. Use when reviewing or writing tests, when a test only checks a constant or greps source code, when a test name promises more than its body checks, or when adding a check against worthless tests to a project that already has some. Not for picking the tests a change affects or recording what each test touches (writing-selectable-tests), and not for installing commit hooks (guarding-repository)."
 ---
 
 # Checking test value
