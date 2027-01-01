@@ -215,6 +215,9 @@ class DeletedPathTests(Case):
     @unittest.skipUnless(os.name == "nt", "Git Bash drives")
     def test_the_git_bash_form_of_a_drive(self) -> None:
         temp = os.path.realpath(tempfile.gettempdir()).replace("\\", "/")
+        patch = mock.patch.object(tempfile, "tempdir", temp)  # without a short name such as RUNNER~1
+        patch.start()
+        self.addCleanup(patch.stop)
         self.verdicts("allow", (f"rm -rf /{temp[0].lower()}{temp[2:]}/evalan",))
         self.verdicts("ask", (f"rm -rf /{temp[0].lower()}{temp[2:]}/../x", "rm -rf /c/Windows/x", "rm -rf /q/x", "del /f /s x"), "fs-outside")
         self.verdicts("block", ("rm -rf /c/", "rm -rf /c/*"), "fs-root")
