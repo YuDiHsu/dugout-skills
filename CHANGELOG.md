@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.16.0] - 2027-01-02
+
 ### Changed
 - `writing-selectable-tests`: a test no longer depends on what other tests touched. A file counts in full when code of it ran, and without its function bodies when it was only imported; state left behind in the environment, a file, a thread or a foreign module is no longer followed (the whole suite finds it). On a suite of 222 test files the median commit selects 32 files instead of 173. The recorder version is 5: the next run records everything once.
 
@@ -450,7 +452,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.15.3...HEAD
+[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.15.3...v0.16.0
 [0.15.3]: https://github.com/YuDiHsu/dugout-skills/compare/v0.15.2...v0.15.3
 [0.15.2]: https://github.com/YuDiHsu/dugout-skills/compare/v0.15.1...v0.15.2
 [0.15.1]: https://github.com/YuDiHsu/dugout-skills/compare/v0.15.0...v0.15.1
