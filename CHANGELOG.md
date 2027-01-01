@@ -4,6 +4,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+## [0.15.2] - 2027-01-02
+
 ### Added
 - checking-test-value: how to find two tests that check the same thing (break the code on purpose and compare which fail), and a written end for a test that compares a new program with the one it replaces.
 - writing-selectable-tests: how to make a slow test faster and prove that it still checks the same.
@@ -437,7 +439,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - Gaps found on Windows and in a repository without a remote: `check_changelog.py --no-link-refs` skips the link-reference requirement; `lint_docs.py` reads links only in files named by `link_extensions` (default `.md`), so `a[b](c)` in source code is no longer a dead link; the example pre-commit config excludes pinned skill copies under `.agents/skills/` from the secrets and guardrails hooks; INSTALL.md no longer hard-codes the skill count and names `uv run --no-project python` for the Microsoft Store `python` stub.
 - A wrong token in the forbidden-token list.
 
-[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.15.1...HEAD
+[Unreleased]: https://github.com/YuDiHsu/dugout-skills/compare/v0.15.2...HEAD
+[0.15.2]: https://github.com/YuDiHsu/dugout-skills/compare/v0.15.1...v0.15.2
 [0.15.1]: https://github.com/YuDiHsu/dugout-skills/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/YuDiHsu/dugout-skills/compare/v0.13.0...v0.14.0
