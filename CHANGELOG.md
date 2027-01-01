@@ -18,6 +18,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ### Fixed
 - reviewing-dangerous-commands: fewer questions about calls that do nothing dangerous: search patterns (`grep`, `rg`, `git grep`, `ast-grep`), more reads of `oc`, the key names of a Secret, a namespace held in a variable, and tools inside a loop.
 - reviewing-dangerous-commands: temp folders are recognised after `cd /tmp` and in the Git Bash form `/c/...`, and `rm` of a folder outside the project passes when no file or link is in it and nothing in the call could fill it first.
+- writing-selectable-tests: when a session or module fixture set an environment variable or changed a module (a Spark session, for example), the first test of each process that used it passed its own later reads on to all tests of that process, so a change selected too many. Those reads now stay with that test; what the fixture itself was given still counts for all.
 
 ### Security
 - reviewing-dangerous-commands: a recursive delete that was not the first command of `bash -c`, `wsl` or `ssh` text, or stood in a loop, was allowed or only judged; it is reviewed like any other. So is one after a `cd` that ran in a subshell or may not have run.
@@ -28,9 +29,6 @@ All notable changes to this project are recorded here. The format follows [Keep 
 - reviewing-dangerous-commands: the generated judge rule matches commands over continued lines, and a `--dry-run` in a comment no longer hides one from it. Regenerate it.
 - reviewing-dangerous-commands: an option the reviewer does not know can no longer hide the verb of `oc` or `kubectl`.
 - reviewing-dangerous-commands: kubectl, oc and helm commands that passed or went to the judge because of how they are written now ask the owner: the value of grouped short flags (`get secret db -wo yaml`, `exec -itn other`, `helm -nother`), more objects behind `--`, and `--raw` paths of Secrets or of writes.
-
-### Fixed
-- writing-selectable-tests: when a session or module fixture set an environment variable or changed a module (a Spark session, for example), the first test of each process that used it passed its own later reads on to all tests of that process, so a change selected too many. Those reads now stay with that test; what the fixture itself was given still counts for all.
 
 ## [0.14.0] - 2026-12-31
 
