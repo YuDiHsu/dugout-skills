@@ -31,6 +31,8 @@ WEAK_KEYWORDS = (
     "unregister", "revoke", "overwrite",
 )
 UNKNOWN_KEYWORDS = STRONG_KEYWORDS + WEAK_KEYWORDS
+# strong words that are programs of their own; `drop` starts a line of SQL, the files of `truncate` follow the path rules (fs)
+WIPE_PROGRAMS = tuple(w for w in STRONG_KEYWORDS if w not in ("drop", "truncate", "erase"))
 FLAG_KEYWORDS = ("force",)
 # tools whose every subcommand the rules above model; the keyword rule leaves them to those rules
 KNOWN_TOOLS = frozenset({
@@ -154,6 +156,9 @@ def unknown_tool(seg: str, ad: dict[str, Any], depth: int = 0) -> list[Finding]:
         # gh deletes the head branch only after the merge succeeded, and GitHub restores the head branch of a
         # closed pull request: the flag is not a delete word here
         rest = [r for r in rest if r.lower() != "-d" and not r.lower().startswith("--delete-branch")]
+    if tool in WIPE_PROGRAMS:
+        out.append(Finding("ask", "unknown-tool-strong-keyword", f"{tool} is a program that deletes for good by its name, which the owner decides", tool))
+        return out
     weak = None
     after_flag = False
     for r in rest:
