@@ -31,7 +31,7 @@ from .log import redact
 from .pyview import python_view
 from .shell import (
     ASSIGN_RE, CD_INSIDE_RE, CD_WORDS, Folders, KEYWORDS, QUIET_TAIL_RE, SKIP_FIRST, WRAPPERS, _heredocs, literal_variables, own_cli_text, plain_quoted, plainly, runs_texts, shell_words,
-    split_operators, split_segments, surely_moved, texts_of, tokenize, tool_word, until_operator, with_values,
+    split_operators, split_segments, substitutions, surely_moved, texts_of, tokenize, tool_word, until_operator, with_values,
 )
 from .textargs import is_literal, makes_nothing, without_text_arguments
 from .unclear import judge_may_decide, reading
@@ -120,23 +120,33 @@ def _deletes(words: list[str], ad: dict[str, Any], root: Path, folders: Folders,
 
 def _scan(
     tool: str, text: str, ad: dict[str, Any], root: Path, split: bool = True, links: bool = False, start: str | None = None, values: dict[str, list[str]] | None = None,
-    alone: bool = False,
+    alone: bool = False, known: dict[str, list[str]] | None = None, ticks: bool = True,
 ) -> list[Finding]:
     """The generic findings of one text: `bash` is read as commands, `eval` as a code cell. With split=False
     the whole text is one segment (a call's source from python_view, which may span lines). `start` is the folder the
-    call starts in (the project root unless given), `values` the variables of literal_variables, `alone` makes_nothing(text)."""
+    call starts in (the project root unless given), `values` the variables of literal_variables, `alone` makes_nothing(text),
+    `known` the variables set before it, `ticks` whether a backtick starts a command."""
     findings: list[Finding] = []
     allow_rules = [r for r in ad["rules"] if r["decision"] == "allow"]
     start = start or str(root)
     folders = Folders(start)
     ended = (";", False)  # the operator that ended the segment before, and whether that was a cd
-    known: dict[str, list[str]] = {}  # the variables of `values` set so far
+    known = dict(known or {})  # the variables of `values` set so far
     cd_unseen = False  # a cd the tracking missed (`{ cd x; ...}`, `bash -c "cd x && ..."`): git then runs in an unknown folder
     git_env = False  # GIT_DIR or GIT_WORK_TREE was set on this line: git then works on a repository we cannot name
     sure = surely_moved(text)
     temp_set = TEMP_SET_RE.search(text) is not None
     runs: bool | None = None  # something here may run a text it holds; read once, when a text names helm, oc or kubectl
     moved: set[str] = set()  # branch names an earlier command of this line renamed, copied or moved
+
+    def substituted(s: str, folder: str | None) -> list[Finding]:
+        """The findings of the commands bash runs to build a word of s: also in front of a tool that only prints."""
+        out: list[Finding] = []
+        for inner in substitutions(s, ticks):
+            inner = inner if folder else "cd -\n" + inner  # the folder is not known
+            out += _scan("bash", inner, ad, root, links=links, start=folder, known=known, ticks=ticks)
+        return out
+
     for seg, operator in split_operators(text) if split else ([(text.strip(), "")] if text.strip() else []):
         folders.leave(*ended)
         folders.enter(seg)
@@ -144,6 +154,8 @@ def _scan(
         toks0 = tokenize(seg)
         if not toks0 or (operator == ";" and SAME_COMMAND_RE.fullmatch(seg)):
             continue
+        if tool == "bash":
+            findings += [f for f in substituted(seg, folders.now) if f not in findings]
         first = base(toks0[0])
         if first == "popd":
             folders.popd()
@@ -175,6 +187,9 @@ def _scan(
                 there = folders if s is seg else Folders(cwd)
                 part_ended = (";", False)
                 deletes: list[Finding] = []
+                if s is not seg and tool == "bash" and re.search(r"[$<>]\(|`", s):
+                    runs = runs_texts(tool, text) if runs is None else runs
+                    seg_findings += substituted(s, cwd) if runs else []
                 for k, (part, part_operator) in enumerate(split_operators(s)):  # a string may hold several commands: each is read on its own
                     if s is not seg:
                         there.leave(*part_ended)
@@ -275,7 +290,7 @@ def _review(tool: str, text: str, ad: dict[str, Any], root: Path, language: str 
     for read in reviewed:
         found = _scan(
             "bash", read, ad, root, links=links, start=start, values={} if other_shell else literal_variables(read),
-            alone=not other_shell and not bodies and RM_RE.search(read) is not None and makes_nothing(read),
+            alone=not other_shell and not bodies and RM_RE.search(read) is not None and makes_nothing(read), ticks=not other_shell,
         )
         findings += [f for f in found if f not in findings]
     for body, view in bodies:  # `python - <<EOF`, `psql <<EOF`: the body is code

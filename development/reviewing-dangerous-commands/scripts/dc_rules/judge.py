@@ -8,7 +8,7 @@ from typing import Any
 
 from .core import APPROVED, MARKER_GUARD, QUEUE_REL, REVIEWED
 from .shell import CD_WORDS, SHELLS, SKIP_FIRST, WRAPPERS, _tool_name
-from .unknown import FLAG_KEYWORDS, KNOWN_SUBCOMMANDS, KNOWN_TOOLS, UNKNOWN_KEYWORDS
+from .unknown import FLAG_KEYWORDS, KNOWN_SUBCOMMANDS, KNOWN_TOOLS, UNKNOWN_KEYWORDS, WIPE_PROGRAMS
 
 
 # Regexes shared with the harness. JavaScript-compatible, used with flag i. PREFILTER must match every
@@ -82,7 +82,7 @@ def _alt(words: Any) -> str:
 # where a command starts: the text start, a separator, `(`, or the quoted command of `bash -c`, `ssh host` or `hc send`;
 # then VAR=value words and wrappers with their flags
 _CMD_START = (
-    rf"(?:^|[\n;&|(]|\b(?:{_alt(SHELLS)}){_EXT}\s+(?:[-/]\S*\s+)*?(?:-[a-z]*c|/c|/k|-command)\s+[\"']"
+    rf"(?:^|[\n;&|(`]|\b(?:{_alt(SHELLS)}){_EXT}\s+(?:[-/]\S*\s+)*?(?:-[a-z]*c|/c|/k|-command)\s+[\"']"
     r"|\bssh(?:\.exe)?\s[^\n;&|\"']*[\"']|\b(?:hc|herdr-core)(?:\.exe)?\s[^\n;&|\"']*[\"']!*)\s*(?:\w+=\S*\s+)*"
     rf"(?:{_PATH}(?:{_alt(WRAPPERS)}){_EXT}(?:\s+(?:-\S*|\w+=\S*))*\s+)*"
 )
@@ -112,6 +112,8 @@ def unknown_tool_pattern(ad: dict[str, Any]) -> str:
     not_flag = r"(?:--?|-[^\s;&|\"'=]*=[^\s;&|\"']*|\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|\"'#-](?:[<>]&|[^\s;&|\"'])*)"
     word = rf"(?:{span}\s(?:{flag}|(?:{kw}))|(?:{span}\s{not_flag})?\s{verb})(?:=\S*?)?{_END}"
     parts = [rf"{_CMD_START}(?!{'|'.join(skip)}){tool}{word}"]
+    allowed = "".join(rf"(?!{_entry_re(e)})" for e in lists["allow"])
+    parts.append(rf"{_CMD_START}{allowed}[\"']?{_PATH}(?:{_alt(WIPE_PROGRAMS)}){_EXT}[\"']?{_END}")
     if lists["deny"]:
         parts.append(rf"{_CMD_START}(?:{'|'.join(_entry_re(e) for e in lists['deny'])})")
     return "|".join(parts)

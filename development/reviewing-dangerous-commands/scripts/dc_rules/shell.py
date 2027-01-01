@@ -480,6 +480,53 @@ def plainly(text: str) -> str:
     return "".join(out)
 
 
+def substitutions(text: str, ticks: bool = True) -> list[str]:
+    """The commands of every outermost `$( ... )`, `<( ... )`, `>( ... )` and backtick pair of text that bash runs: not in
+    single quotes, not behind a backslash, not `$(( ... ))`. One that stays open reaches to the end. `ticks`: a backtick
+    starts a command (in PowerShell it is an escape)."""
+    out: list[str] = []
+    quote = ""
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\" and quote != "'":
+            i += 2
+        elif quote == "'" or (c in "\"'" and quote in ("", c)):
+            quote = c if not quote else "" if c == quote else quote
+            i += 1
+        elif c == "`" and ticks:
+            end = re.compile(r"(?:[^\\`]|\\.)*", re.S).match(text, i + 1)
+            stop = end.end() if end else n
+            out.append(text[i + 1 : stop].replace("\\`", "`"))
+            i = stop + 1
+        elif text[i + 1 : i + 2] == "(" and (c == "$" or (c in "<>" and not quote)) and text[i : i + 3] != "$((":
+            stop = _closing(text, i + 2)
+            out.append(text[i + 2 : stop])
+            i = stop + 1
+        else:
+            i += 1
+    return [s for s in out if s.strip()]
+
+
+def _closing(text: str, i: int) -> int:
+    """Where the `)` stands that closes a group begun before i, len(text) when there is none."""
+    depth, quote = 1, ""
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'":
+            i += 1
+        elif quote:
+            quote = "" if c == quote else quote
+        elif c in "\"'":
+            quote = c
+        elif c in "()":
+            depth += 1 if c == "(" else -1
+            if not depth:
+                return i
+        i += 1
+    return len(text)
+
+
 class Folders:
     """The folder relative paths are read from along a line. `now` is None once a cd led somewhere unknown. `also` holds
     the folders the shell may be in instead: a `cd` behind `&&` did not run when the command before it failed, one behind

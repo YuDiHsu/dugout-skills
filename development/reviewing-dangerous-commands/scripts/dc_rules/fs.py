@@ -17,6 +17,7 @@ from .worktrees import glob_link, inside as _inside, nothing_there, placed, reso
 HOME_RE = re.compile(r"(?:~|\$home|\$\{home\}|\$env:userprofile|%userprofile%|%homepath%)(?:/\*?)?")
 RM_RECURSE = re.compile(r"-[a-zA-Z]*[rR][a-zA-Z]*|--recursive")
 PS_VALUE_FLAGS = {"-exclude", "-include", "-filter", "-credential", "-stream"}
+TRUNCATE_VALUE_FLAGS = ("-s", "-cs", "-r", "--size", "--reference")
 # tool caches that rebuild themselves; deleting them inside the project is routine
 CACHE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hypothesis", ".tox", ".nox", ".cache"}
 
@@ -275,6 +276,18 @@ def fs(toks: list[str], ad: dict[str, Any], root: Path, cwd: str | None, links: 
                     targets.append(x)
                     j += 1
             label = f"{b} recursive delete"
+        elif b == "truncate":
+            size = re.search(r"(?:^|\0)(?:-[co]*s\0?|--size[=\0])([^\0]*)", "\0".join(rest))
+            if size and size.group(1)[:1] in ("+", ">"):
+                continue  # the file only grows
+            j = 0
+            while j < len(rest):
+                if rest[j] in TRUNCATE_VALUE_FLAGS:
+                    j += 1
+                elif not rest[j].startswith("-"):
+                    targets.append(rest[j])
+                j += 1
+            label = "truncate (cuts the content)"
         elif b == "find" and "-delete" in rest:
             targets = rest[: next((k for k, x in enumerate(rest) if x.startswith("-")), len(rest))] or ["."]
             label = "find -delete"

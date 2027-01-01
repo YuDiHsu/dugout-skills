@@ -238,6 +238,38 @@ class PlainReadingTests(Case):
         self.verdicts("ask", ("rm >| grep -rf /srv/x", "oc >| grep delete ns other", f"awk >| grep 'BEGIN{{system(\"{T}\")}}'"))
 
 
+class SubstitutionTests(Case):
+    def test_a_command_that_builds_a_word_is_read(self) -> None:
+        for form in ("x=$(%s)", "echo $(%s)", "echo \"done: $(%s)\"", "ls ~%s~", "cat <(%s)", "x=$(ls; %s)", "echo $(echo $(%s))", "cd $(%s)", "x=$(%s 2>&1); echo \"$x\"", "bash -c 'x=$(%s)'", "git log $(%s)", "x=$(%s"):
+            form = form.replace("~", "`")
+            self.verdicts("ask", (form % "rm -rf /srv/x",), "fs-outside")
+            self.verdicts("ask", (form % "oc delete ns other",), "k8s-cluster-write")
+            self.verdicts("ask", (form % "terraform destroy",), "unknown-tool-strong-keyword")
+            self.verdicts("allow", (form % "oc get pods -n other",))
+
+    def test_what_bash_does_not_run_is_text(self) -> None:
+        self.verdicts("allow", (
+            "echo '$(rm -rf /srv/x)'", "echo \"\\$(rm -rf /srv/x)\"", "echo \"a \\`rm -rf /srv/x\\` b\"", "echo $((1 + 2))", "git commit -m 'fix $(rm -rf /srv/x)'", "echo $(date) 'rm -rf /srv/x'",
+        ))
+
+    def test_the_folder_and_the_variables_reach_it(self) -> None:
+        self.verdicts("allow", ("cd /tmp; x=$(rm -rf a)", 'n="-n demo-app"; x=$(oc $n get pods)'))
+        self.verdicts("ask", ("cd /srv; x=$(rm -rf a)",), "fs-outside")
+        self.verdicts("judge", ("cd \"$X\"; x=$(rm -rf a)",), "fs-after-cd")
+
+
+class ProgramNameTests(Case):
+    def test_a_program_that_wipes_by_its_name(self) -> None:
+        self.verdicts("ask", ("shred -u secrets.txt", "sudo shred x", "if true; then shred -u x; fi", "purge", "for f in a b; do wipe $f; done", "/usr/bin/shred x", "bash -c 'nuke --all'"), "unknown-tool-strong-keyword")
+        self.verdicts("allow", ("man shred", "which shred", "ls shred", "cat purge.md"))
+        self.assertEqual(classify("purge --all", adapter=adapter_with(unknown_tools={"allow": ["purge"], "deny": []}))["decision"], "allow")
+
+    def test_truncate_follows_the_path_rules(self) -> None:
+        self.verdicts("ask", ("truncate -s 0 /srv/x.log", "truncate --size=0 data/raw/a.csv", "truncate -s0 ~/x", "truncate -s 0 a.log /srv/x"))
+        self.verdicts("judge", ("truncate -s 0 a.log", "for f in a b; do truncate -s 0 a.log; done"), "fs-project-delete")
+        self.verdicts("allow", ("truncate -s 0 /tmp/x", "truncate -s +1M /srv/x", "truncate --size '>1M' /srv/x"))
+
+
 class NothingThereTests(unittest.TestCase):
     """A delete outside the project of folders that hold no file, the shells a removed worktree leaves behind."""
 
