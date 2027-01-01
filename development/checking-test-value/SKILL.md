@@ -7,7 +7,7 @@ description: "Finds tests that cannot fail for a reason a consumer would notice,
 
 A test is worth keeping when a consumer-visible break would make it fail. A test that passes for correct and for broken code alike, or fails only when someone edits the text of the code, costs time on every run and protects nothing. A scan finds the shapes that can be recognised from the files alone; the rest needs a reader.
 
-Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §2.7, §3.5, §4.3, §4.5.
+Principles relied on: [PRINCIPLES](references/PRINCIPLES.md) §2.7, §3.5, §4.3, §4.5, §4.6.
 
 ## Project adapter
 First read the adapter (default `.agents/adapters/checking-test-value/adapter.md`, or the path this skill's AGENTS.md entry names) and each AGENTS.md from the project root down to the folders you will change that is not in your context yet (a harness may load nested files only later). If an item is missing, discover it from the repository (test folders, an existing baseline, the hook config); if it is still unknown, ask the user once and offer to record the answer. Never invent a path or a command.
@@ -27,7 +27,7 @@ Needs from the adapter (template: `assets/adapter-template.md`): where `check_te
 1. Read the adapter. Vendor the script (`install.py project <project> --vendor-dest checking-test-value=<folder>`, or copy it by hand where the project keeps tools).
 2. Adopt on an existing suite: `check_test_value.py --list --audit`, fix the clear cases (delete the tautology, parse the YAML instead of searching it), put each knowing exception in the baseline with a reason.
 3. Wire the blocking run, without `--audit`, in pre-commit on test files and the baseline (a hook entry is in [references/test-value.md](references/test-value.md)) and in the project's check command. Show once that it fires: add a test that asserts a constant; the run must exit 1.
-4. Reviewing or writing a test: apply the three questions; read the audit list for new tests; replace a weak test with one that runs the code and asserts its result or side effect.
+4. Reviewing or writing a test: apply the three questions; read the audit list for new tests; replace a weak test with one that runs the code and asserts its result or side effect. Give a one-time comparison with a replaced program its end in writing.
 5. Success: the blocking run exits 0 on the whole suite, a crafted constant-assert test makes it exit 1, and every baseline entry has a reason.
 
 ## Rules

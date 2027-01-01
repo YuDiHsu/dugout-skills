@@ -22,5 +22,14 @@
 - Random order, one of two plugins: `pytest-randomly` shuffles every run as soon as it is installed, prints its seed, takes `--randomly-seed=<n>` to repeat an order and `-p no:randomly` to turn it off, also resets `random.seed()` per test, and works with xdist; `pytest-random-order` shuffles only with `--random-order` and repeats with `--random-order-seed=<n>`. Check the plugin's supported Python versions against the project's.
 - Proving an existing suite: record the serial run's passed and skipped counts, run at least three times with `-n auto` and shuffling, compare the counts each time, repeat a failing order with its seed, fix the test (not the order), then add `-n auto` to the pytest options. Keep the shuffle plugin only if the project wants every run shuffled.
 
+## A slow test made faster without losing its check
+Measure first (`--durations=10`, or the notice of `slow_test_seconds`), then take the first that fits:
+- No real waiting: make intervals, timeouts and retry delays settings and set them near zero in the test, or wait for the event instead of a fixed time.
+- Start a heavy process (a JVM, a database, a browser) once per file or session and give each test its own names or schema in it.
+- Count what costs: a job or a query per row is slow, one over all rows is not. Put the cases of one job into one input and check each in the output.
+- Shrink the data to the smallest set that still shows the behaviour, and keep the boundary values.
+
+Prove that the check is still there: put the fault back that the test was written for (for a test of concurrent writers, remove the lock) and see the faster test fail. A test that stays over `slow_test_seconds` says in the file why it must.
+
 ## Other ecosystems
 The recorder is for pytest. Other runners need their own recorder; the selector reads any store of the same shape (`version`, `fingerprint`, `tests` with `file`, `outcome`, `deps`, `dirs`, `watches`), so one could be written for another runner. Bazel, Pants, Nx, Jest and Go have their own selection; use it there.
