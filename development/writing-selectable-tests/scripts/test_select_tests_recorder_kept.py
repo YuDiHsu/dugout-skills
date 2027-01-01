@@ -205,6 +205,47 @@ class KeptResultTests(MiniCase):
             **{"tests/test_a.py": "import pytest\nfrom pkg import helper\n\n@pytest.mark.parametrize('c', [helper.get()])\ndef test_a(c):\n    assert c\n"},
         )
 
+    # A wider fixture that leaves something behind: what it was given before it ran counts, whoever read it.
+    def fixture_keeps(self, conftest: str, test_a: str, helper: str = "") -> None:
+        """The session fixture `svc` puts what it was given into the environment; test_b only looks there."""
+        self.both_selected({
+            "pkg/helper.py": READ + helper,
+            "tests/conftest.py": "import os\nimport pytest\nfrom pkg import helper\n\n" + conftest,
+            "tests/test_a.py": test_a,
+            "tests/test_b.py": "import os\n\ndef test_b():\n    assert os.environ['ST_SVC']\n",
+        })
+
+    def test_a_wider_fixture_keeps_the_value_of_another_fixture(self):
+        cfg = "@pytest.fixture(scope='session')\ndef cfg():\n    return helper.read('data/f.txt').strip()\n\n"
+        self.fixture_keeps(
+            cfg + "@pytest.fixture(scope='session')\ndef svc(cfg):\n    os.environ['ST_SVC'] = cfg\n", "def test_a(svc):\n    pass\n"
+        )
+        self.fixture_keeps(
+            cfg + "@pytest.fixture(scope='session')\ndef svc(request):\n    os.environ['ST_SVC'] = request.getfixturevalue('cfg')\n",
+            "def test_a(cfg, svc):\n    pass\n",
+        )
+
+    def test_a_wider_fixture_keeps_what_the_test_left_before_it(self):
+        svc = "@pytest.fixture(scope='session')\ndef svc():\n    os.environ['ST_SVC'] = helper.BOX[0]\n"
+        self.fixture_keeps(
+            svc, "from pkg import helper\n\ndef test_a(request):\n    helper.BOX.append(helper.read('data/f.txt').strip())\n    request.getfixturevalue('svc')\n",
+            "BOX = []\n",
+        )
+        self.fixture_keeps(
+            svc,
+            "from pkg import helper\n\nTEXT = helper.read('data/f.txt').strip()\n\ndef test_a(request):\n    helper.BOX.append(TEXT)\n    request.getfixturevalue('svc')\n",
+            "BOX = []\n",
+        )
+
+    def test_a_wider_fixture_of_a_test_module_keeps_what_the_module_read(self):
+        head = "import os\nimport pytest\nfrom pkg import helper\n\nTEXT = helper.read('data/f.txt').strip()\n\n"
+        use = "\ndef test_a(svc):\n    pass\n"
+        self.fixture_keeps("", head + "@pytest.fixture(scope='module')\ndef svc():\n    os.environ['ST_SVC'] = TEXT\n" + use)
+        self.fixture_keeps(
+            "@pytest.fixture(scope='session')\ndef svc(request):\n    os.environ['ST_SVC'] = request.param\n",
+            head + "@pytest.mark.parametrize('svc', [TEXT], indirect=True)" + use,
+        )
+
     # -- and nothing more than that
     def test_a_read_that_leaves_nothing_behind_stays_with_its_test(self):
         helper = READ + "import subprocess, sys\n\nTRACE = []\n\ndef run(path):\n    subprocess.run([sys.executable, path], check=True)\n"
@@ -221,6 +262,23 @@ class KeptResultTests(MiniCase):
         for rel in ("data/f.txt", "data/s.txt", "data/w.txt", "pkg/worker.py"):
             self.assertEqual(self.selected_after(root, rel, "x = 1\n"), ["tests/test_a.py"], rel)
         self.assertEqual(self.selected_after(root, "data/g.txt", "x\n"), ["tests/test_b.py"])
+
+    def test_what_a_test_reads_after_a_wider_fixture_changed_something_stays_with_it(self):
+        """A session fixture that sets an environment variable or starts a thread, as a Spark session does: the reads of the
+        test that happened to need it first are not the other tests' of the process."""
+        root = self.recorded({
+            "data/f.txt": "f\n", "data/s.txt": "s\n", "pkg/helper.py": READ,
+            "tests/conftest.py": (
+                "import os, threading, time\nimport pytest\nfrom pkg import helper\n\n@pytest.fixture(scope='session')\ndef svc():\n"
+                "    os.environ['ST_SVC'] = helper.read('data/s.txt')\n    threading.Thread(target=time.sleep, args=(60,), daemon=True).start()\n    yield object()\n\n"
+                "@pytest.fixture(autouse=True)\ndef started(request):\n    if 'svc' in request.fixturenames:\n        request.getfixturevalue('svc')\n    yield\n"
+            ),
+            "tests/test_a.py": "from pkg import helper\n\ndef test_a(svc):\n    assert helper.read('data/f.txt')\n",
+            "tests/test_b.py": "def test_b(svc):\n    assert svc\n",
+            "tests/test_c.py": "import os\n\ndef test_c():\n    assert os.environ['ST_SVC']\n",
+        })
+        self.assertEqual(self.selected_after(root, "data/f.txt", "x\n"), ["tests/test_a.py"])
+        self.assertEqual(self.selected_after(root, "data/s.txt", "x\n"), ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"])
 
     def test_a_script_one_test_module_loads_by_path_is_no_dependency_of_the_others(self):
         load = (

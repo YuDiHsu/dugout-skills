@@ -15,6 +15,7 @@ Attribution to code: a helper that read a file once and cached the result must s
 - Nothing changed: the reads, listings and program starts of the scope stay with the scope.
 - Something changed, or it cannot be told: they count for every test that reaches (imports, executed lines) a repository file that was on the call stack of the read. A changed module that had no part in any read was handed the result by other code and gets all of them; a changed test module that no other file imports gives them to its own tests only; a changed fixture value gives them to the tests that use the fixture.
 - What a module reads while it is imported counts for every test that reaches the module.
+- A session or module fixture that changes something (a Spark session that sets environment variables) is a scope of its own: with its own reads count those of the fixtures set up before it and what the test did until then, and not what the test that happened to need it first reads afterwards.
 
 | Where the result stays | Caught |
 | :--- | :--- |

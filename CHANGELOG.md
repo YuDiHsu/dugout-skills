@@ -18,6 +18,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ### Fixed
 - reviewing-dangerous-commands: fewer questions about calls that do nothing dangerous: search patterns (`grep`, `rg`, `git grep`, `ast-grep`), more reads of `oc`, the key names of a Secret, a namespace held in a variable, and tools inside a loop.
 - reviewing-dangerous-commands: temp folders are recognised after `cd /tmp` and in the Git Bash form `/c/...`, and `rm` of a folder outside the project passes when no file or link is in it and nothing in the call could fill it first.
+- writing-selectable-tests: when a session or module fixture set an environment variable or changed a module (a Spark session, for example), the first test of each process that used it passed its own later reads on to all tests of that process, so a change selected too many. Those reads now stay with that test; what the fixture itself was given still counts for all.
 
 ### Security
 - reviewing-dangerous-commands: a recursive delete that was not the first command of `bash -c`, `wsl` or `ssh` text, or stood in a loop, was allowed or only judged; it is reviewed like any other. So is one after a `cd` that ran in a subshell or may not have run.
