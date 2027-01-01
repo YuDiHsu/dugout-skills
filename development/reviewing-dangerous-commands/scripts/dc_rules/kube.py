@@ -117,6 +117,7 @@ class KubeArgs:
 
 def parse_kube(args: list[str]) -> KubeArgs:
     a = KubeArgs()
+    unknown = -1  # where the flag after this one may be the value of an unknown flag in front of the verb
     i = 0
     while i < len(args):
         t = args[i]
@@ -161,7 +162,7 @@ def parse_kube(args: list[str]) -> KubeArgs:
         elif name == "--template":
             a.template, i = True, i + (1 if eq else 2)
         elif name == "--dry-run":
-            a.dry_run, i = (not eq or val.lower() in DRY_RUN_VALUES), i + 1
+            a.dry_run, i = i != unknown and (not eq or val.lower() in DRY_RUN_VALUES), i + 1
         elif t == "--local":  # not when it may be the value of the flag before it
             a.local, i = i > 0 and not args[i - 1].startswith("-"), i + 1
         elif name in KUBE_VALUE_FLAGS:
@@ -169,6 +170,7 @@ def parse_kube(args: list[str]) -> KubeArgs:
         elif t.startswith("-") and len(t) > 1:
             if not eq and t not in KUBE_SWITCHES:
                 a.sure = min(a.sure, len(a.pos))
+                unknown = unknown if a.pos else i + 1
             i += 1
         else:
             a.pos.append(t)
@@ -236,7 +238,7 @@ _JSONPATH_RE = re.compile(
 )
 _COLUMNS_RE = re.compile(rf"[\w-]+:{_FIELD}(?:,[\w-]+:{_FIELD})*")
 _KEYS_RE = re.compile(r"range\s+\$(\w+)\s*,\s*\$(\w+)\s*:=\s*\.data")
-_ACTION_RE = re.compile(r"\{\{-?\s*(.*?)\s*-?\}\}", re.S)
+_ACTION_RE = re.compile(r"\{\{-?((?:[^}]|\}(?!\}))*)\}\}")
 _OUTPUT_RE = re.compile(r"(?:-o|--output)(?:=(.+)|$)|-o(.+)", re.S)
 _PLAIN_FLAG_RE = re.compile(r"--no-headers|--ignore-not-found|--show-managed-fields|--show-labels|-A|(?:-n|--namespace|-l|--selector)=\S+|\d?>&\d|[12&]?>/dev/null")
 
@@ -280,7 +282,7 @@ def _prints_no_value(command: str) -> bool:
         return _COLUMNS_RE.fullmatch(template) is not None
     if form != "go-template" or not quoted or "{" in _ACTION_RE.sub("", template):
         return False
-    actions = _ACTION_RE.findall(template)
+    actions = [a.removesuffix("-").strip() for a in _ACTION_RE.findall(template)]
     ranges = [m for m in map(_KEYS_RE.fullmatch, actions) if m]
     keys, values = {m.group(1) for m in ranges}, {m.group(2) for m in ranges}
     return not keys & values and all(
