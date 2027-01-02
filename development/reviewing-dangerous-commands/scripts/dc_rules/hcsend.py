@@ -25,6 +25,7 @@ from .commands import program, read
 from .core import Finding
 from .git import quiet_run
 from .shell import CD_WORDS, SKIP_FIRST, UNSURE_RE, plain_quoted, shell_words
+from .textargs import PRINTERS
 from .worktrees import in_repository
 
 
@@ -48,6 +49,7 @@ _FLAGS, _VALUE_FLAGS = ("--wait", "--json"), ("--if", "--timeout")  # not --forc
 _READS = ("get", "ls", "read")  # hc commands that leave the program in a terminal alone and end at once
 _BEFORE = {*CD_WORDS, *SKIP_FIRST, "git", "gh", "date", "true"}  # what may run on the line before a send
 _KUBECONFIG_RE = re.compile(r"KUBECONFIG=[\w./~:-]*", re.A)  # the one `export` that may: it means nothing to hc or a shell
+_SECONDS_RE = re.compile(r"\d+(?:\.\d+)?[smh]?", re.A)  # of `timeout 40 hc send ...`
 _THEN_RE = re.compile(r"[ \t\r]*(?:(?:;|&&|\|\||\n)\s*)?")  # the send has ended before what follows starts
 _REDIRECT_RE = re.compile(r"\d?>{1,2}(\S*)")
 # PowerShell ends a string at a curly quote too, and takes `\"` for a backslash and the end of the string
@@ -409,13 +411,15 @@ def without_agent_messages(text: str, root: Path) -> str:
             if _THEN_RE.fullmatch(gap):
                 return True
             k += 1
-            if gap.strip() != "|" or k == len(commands) or raws[k][0] not in SKIP_FIRST:
+            if gap.strip() != "|" or k == len(commands) or raws[k][0] not in SKIP_FIRST | PRINTERS:
                 return False
 
     out: list[str] = []
     done = 0
     sent: set[str] = set()
     for k, (spans, words) in enumerate(zip(commands, raws)):
+        if words[0] == "timeout" and len(words) > 2 and _SECONDS_RE.fullmatch(words[1]):
+            spans, words = spans[2:], words[2:]
         first = re.sub(r"\.exe$", "", words[0].lower())
         if first != "hc":
             exported = first == "export" and len(words) == 2 and _KUBECONFIG_RE.fullmatch(words[1])
