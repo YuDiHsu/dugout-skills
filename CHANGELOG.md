@@ -4,6 +4,9 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+### Fixed
+- `reviewing-dangerous-commands`: a message to a coding agent (`hc send`) is read as data also behind `timeout <duration>` and when its answer goes through `cut`, `tr`, `wc` or `nl`; before, the review asked the owner about commands that were only mentioned. Who receives it is still checked.
+
 ## [0.16.0] - 2027-01-02
 
 ### Changed

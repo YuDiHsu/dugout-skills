@@ -55,11 +55,11 @@ _AST_GREP = Tool("", "plCAB", _names("json"), _names("pattern lang globs strictn
 SEARCHES = {"grep": _GREP, "egrep": _GREP, "fgrep": _GREP, "rg": _RG, "ast-grep": _AST_GREP}
 
 # what may read the output of a search: programs that only print, with options that write no file
-_PRINTERS = frozenset(("head", "tail", "wc", "cut", "tr", "cat", "nl"))
+PRINTERS = frozenset(("head", "tail", "wc", "cut", "tr", "cat", "nl"))
 _SORTERS = ("sort", "uniq")
 _SORT_FLAG_RE = re.compile(r"-[bcdfghinruVkt0-9,.]+")
 # what may run before a search: it cannot change what the name `grep` means in this shell
-_BEFORE = _PRINTERS | _names("ls echo printf sed awk which where date true pwd git gh sort uniq") | frozenset(CD_WORDS)
+_BEFORE = PRINTERS | _names("ls echo printf sed awk which where date true pwd git gh sort uniq") | frozenset(CD_WORDS)
 
 _BARE_RE = re.compile(r"[\w./:,@%+^=-]+")
 
@@ -161,7 +161,7 @@ def _only_prints(words: list[str]) -> bool:
         return False
     if words[0] in _SORTERS:
         return all(_SORT_FLAG_RE.fullmatch(w) or REDIRECT_WORD_RE.fullmatch(w) for w in words[1:])
-    return words[0] in _PRINTERS or _search(words) is not None
+    return words[0] in PRINTERS or _search(words) is not None
 
 
 def _masked(text: str, commands: list[tuple[list[tuple[int, int]], str]]) -> str:
@@ -175,7 +175,7 @@ def _masked(text: str, commands: list[tuple[list[tuple[int, int]], str]]) -> str
 
 
 _GIT_LOOKS = ("status", "log", "show", "diff", "rev-parse", "ls-files")
-_LOOKERS = _PRINTERS | _names("ls echo stat du date true pwd test [") | frozenset(CD_WORDS)
+_LOOKERS = PRINTERS | _names("ls echo stat du date true pwd test [") | frozenset(CD_WORDS)
 
 
 def _makes_nothing(words: list[str]) -> bool:

@@ -82,6 +82,7 @@ class MessageTests(HcCase):
     def test_a_message_to_an_agent_is_data(self) -> None:
         for words, _rule in MESSAGES:
             for call in (f'hc send t42 "{words}"', f"hc send --wait --timeout 60 t7 '{words}'", f"hc send t42 '{words}' --if=idle --json 2>&1 | tail -1",
+                         f"timeout 40 hc send t42 '{words}' 2>&1 | cut -c1-40", f"hc send t42 '{words}' | tr -d x | wc -c", f"timeout 2.5m hc send t42 '{words}'; git status",
                          f"cd sub && git status && hc send t42 'first\n\n{words}'", f"export KUBECONFIG=~/.kube/lab.kubeconfig; hc send t42 '{words}'"):
                 with self.subTest(call=call):
                     res = classify(call)
@@ -92,7 +93,8 @@ class MessageTests(HcCase):
         for words, rule in MESSAGES:
             for call in (f'hc send t9 "{words}"', f'hc send ended "{words}"', f'hc send gone "{words}"', f'hc send nobody "{words}"', f'hc send broken "{words}"', f'hc send abroad "{words}"', f'hc send box/t7 "{words}"', f'hc send asks "{words}"',
                          f'hc send list "{words}"', f'hc send odd "{words}"', f'hc send --force t42 "{words}"', f'hc send t42 "{words}" --force',
-                         f"hc send '--force' t42 '{words}'", f'hc send --new t42 "{words}"', f'hc send $T "{words}"', f'hc exec "{words}"', f'hc run bash "{words}"'):
+                         f"hc send '--force' t42 '{words}'", f"timeout 40 hc send t9 '{words}' | cut -c1-40", f"timeout 40 hc send nobody '{words}'", f"timeout 40 hc send --force t42 '{words}'",
+                         f"timeout -s KILL 40 hc send t42 '{words}'", f"timeout $T hc send t42 '{words}'", f"sudo hc send t42 '{words}'", f"hc send t42 '{words}' | cut -c1-40 | sh", f'hc send --new t42 "{words}"', f'hc send $T "{words}"', f'hc exec "{words}"', f'hc run bash "{words}"'):
                 with self.subTest(call=call):
                     self.assertIn(rule, self.rules(call))
         for text in ("!deploy.sh --env prod", "$ deploy.sh --env prod"):
